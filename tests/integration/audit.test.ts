@@ -26,6 +26,9 @@ describe('audit log append-only', () => {
     await appClient.$disconnect();
     await db.$disconnect();
     await deleteTenantAsOwner(owner, tenant.id);
+    // registerHotel cria organization (tenant e audit_log caem em cascata), member e user.
+    await owner.query(`delete from organization where slug = 'pousada-audit'`);
+    await owner.query(`delete from "user" where email = 'audit-hotel@example.com'`);
     await owner.end();
   });
 
