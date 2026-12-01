@@ -66,6 +66,8 @@ test('convite: cria a conta, entra na equipe e vê o menu do seu papel', async (
   await sidebar.getByRole('link', { name: 'Equipe', exact: true }).click();
   await expect(page.getByRole('cell', { name: guestEmail })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Enviar convite' })).toHaveCount(0);
+  // Convites pendentes (e-mails) só para quem administra a equipe.
+  await expect(page.getByRole('heading', { name: 'Convites pendentes' })).toHaveCount(0);
 
   // Convite usado não pode ser reaproveitado.
   await page.goto(`/convite/${invitationId}`);

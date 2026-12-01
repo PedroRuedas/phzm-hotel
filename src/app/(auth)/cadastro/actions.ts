@@ -9,7 +9,9 @@ import {
   registerHotelSchema,
 } from '@/modules/tenants/register-hotel';
 import { slugify } from '@/modules/tenants/slug';
+import { enforceSignUpLimit } from '@/server/auth/attempt-limits';
 import { signInFromAction } from '@/server/auth/sign-in';
+import { RateLimitedError } from '@/server/security/rate-limit';
 
 export type SignupField = 'ownerName' | 'email' | 'password' | 'hotelName' | 'slug';
 
@@ -53,10 +55,15 @@ export async function signupAction(_prev: SignupState, formData: FormData): Prom
 
   let slug: string;
   try {
+    // Antes do Better Auth (registerHotel chama signUpEmail): 5 cadastros por IP/hora.
+    await enforceSignUpLimit();
     ({ slug } = await registerHotel(parsed.data));
   } catch (error) {
     if (error instanceof SlugTakenError) {
       return { fieldErrors: { slug: 'Este endereço não está disponível. Escolha outro.' } };
+    }
+    if (error instanceof RateLimitedError) {
+      return { fieldErrors: {}, formError: error.message };
     }
     if (error instanceof EmailTakenError) {
       return { fieldErrors: { email: 'E-mail já cadastrado. Entre com ele ou use outro.' } };
@@ -66,6 +73,13 @@ export async function signupAction(_prev: SignupState, formData: FormData): Prom
   }
 
   // autoSignIn está desligado no Better Auth: entra aqui (o cookie vai via nextCookies).
-  await signInFromAction(parsed.data.email, parsed.data.password);
-  redirect(`/${slug}`);
+  let signedIn = true;
+  try {
+    await signInFromAction(parsed.data.email, parsed.data.password);
+  } catch (error) {
+    // A conta e o hotel já existem: em vez de erro 500, manda entrar com aviso.
+    console.error('signupAction: conta criada, mas o login automático falhou', error);
+    signedIn = false;
+  }
+  redirect(signedIn ? `/${slug}` : '/entrar?conta-criada=1');
 }

@@ -1,0 +1,32 @@
+import { headers } from 'next/headers';
+
+import { RateLimitedError, consumeRateLimit } from '@/server/security/rate-limit';
+
+const SIGN_IN_WINDOW = 15 * 60;
+const SIGN_UP_WINDOW = 60 * 60;
+
+/** IP do cliente: primeiro item do x-forwarded-for (proxy da plataforma), senão 'unknown'. */
+export async function clientIp(): Promise<string> {
+  const forwarded = (await headers()).get('x-forwarded-for');
+  const first = forwarded?.split(',')[0]?.trim();
+  return first || 'unknown';
+}
+
+async function consumeOrThrow(key: string, limit: number, windowSeconds: number): Promise<void> {
+  const { allowed, retryAfterSeconds } = await consumeRateLimit(key, limit, windowSeconds);
+  if (!allowed) throw new RateLimitedError(retryAfterSeconds);
+}
+
+/**
+ * Antes de qualquer login com senha (o auth.api do servidor não passa pelo rate
+ * limiter HTTP do Better Auth): 5 por e-mail e 20 por IP a cada 15 min.
+ */
+export async function enforceSignInLimit(email: string): Promise<void> {
+  await consumeOrThrow(`signin:email:${email.trim().toLowerCase()}`, 5, SIGN_IN_WINDOW);
+  await consumeOrThrow(`signin:ip:${await clientIp()}`, 20, SIGN_IN_WINDOW);
+}
+
+/** Antes de criar conta: 5 cadastros por IP por hora. */
+export async function enforceSignUpLimit(): Promise<void> {
+  await consumeOrThrow(`signup:ip:${await clientIp()}`, 5, SIGN_UP_WINDOW);
+}

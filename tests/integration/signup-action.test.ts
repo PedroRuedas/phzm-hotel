@@ -1,0 +1,65 @@
+import { randomUUID } from 'node:crypto';
+
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+const requestHeaders = new Headers({ 'x-forwarded-for': '198.51.100.23' });
+vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
+
+import { signupAction } from '@/app/(auth)/cadastro/actions';
+import { getAuth } from '@/server/auth/auth';
+import { db } from '@/server/db/client';
+
+import { ownerUrl } from '../setup/db';
+
+/** redirect() do Next lança um erro cujo digest carrega o destino. */
+async function redirectTarget(run: () => Promise<unknown>): Promise<string> {
+  try {
+    await run();
+  } catch (error) {
+    const digest = (error as { digest?: string }).digest ?? '';
+    if (digest.startsWith('NEXT_REDIRECT')) return digest.split(';')[2] ?? '';
+    throw error;
+  }
+  throw new Error('esperava redirect');
+}
+
+describe('signupAction', () => {
+  let owner: pg.Client;
+  const tag = randomUUID().slice(0, 8);
+  const email = `signup-${tag}@example.com`;
+  const slug = `pousada-${tag}`;
+
+  beforeAll(async () => {
+    owner = new pg.Client(ownerUrl());
+    await owner.connect();
+  });
+
+  afterAll(async () => {
+    await owner.query('delete from organization where slug = $1', [slug]);
+    await owner.query('delete from "user" where email = $1', [email]);
+    await owner.query(`delete from rate_limit_hit where key in ($1, $2, $3)`, [
+      'signup:ip:198.51.100.23',
+      `signin:email:${email}`,
+      'signin:ip:198.51.100.23',
+    ]);
+    await owner.end();
+    await db.$disconnect();
+    vi.restoreAllMocks();
+  });
+
+  it('se o login automático falhar após criar a conta, manda para /entrar com aviso', async () => {
+    vi.spyOn(getAuth().api, 'signInEmail').mockRejectedValueOnce(new Error('falha simulada'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const form = new FormData();
+    form.set('ownerName', 'Clara Menezes');
+    form.set('email', email);
+    form.set('password', 'senha-forte-123');
+    form.set('hotelName', `Pousada ${tag}`);
+
+    const target = await redirectTarget(() => signupAction({ fieldErrors: {} }, form));
+    expect(target).toBe('/entrar?conta-criada=1');
+    const { rows } = await owner.query('select 1 from organization where slug = $1', [slug]);
+    expect(rows).toHaveLength(1);
+  });
+});

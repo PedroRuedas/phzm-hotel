@@ -177,3 +177,13 @@ model AuditLog {
   @@index([tenantId, createdAt])
   @@map("audit_log")
 }
+
+/// Limitador de tentativas (login, cadastro). Global: sem tenant e sem RLS.
+model RateLimitHit {
+  id    BigInt   @id @default(autoincrement())
+  key   String
+  hitAt DateTime @default(now()) @map("hit_at") @db.Timestamptz(3)
+
+  @@index([key, hitAt])
+  @@map("rate_limit_hit")
+}

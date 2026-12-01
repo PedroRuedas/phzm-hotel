@@ -11,6 +11,7 @@ import {
   InvitationNotPendingError,
   acceptInvitation,
 } from '@/modules/invitations/invitations';
+import { enforceSignUpLimit } from '@/server/auth/attempt-limits';
 import { getAuth } from '@/server/auth/auth';
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@/server/auth/errors';
 import {
@@ -18,6 +19,7 @@ import {
   signInFromAction,
   signOutFromAction,
 } from '@/server/auth/sign-in';
+import { RateLimitedError } from '@/server/security/rate-limit';
 
 export interface AcceptState {
   fieldErrors: { name?: string; password?: string };
@@ -66,6 +68,7 @@ export async function acceptInviteAction(
         }
         return { fieldErrors };
       }
+      await enforceSignUpLimit();
       await getAuth().api.signUpEmail({
         body: { name: parsed.data.name, email: preview.email, password: parsed.data.password },
       });
@@ -76,6 +79,9 @@ export async function acceptInviteAction(
       sessionHeaders = await headers();
     }
   } catch (error) {
+    if (error instanceof RateLimitedError) {
+      return { fieldErrors: {}, formError: error.message };
+    }
     if (error instanceof InvalidCredentialsError) {
       return { fieldErrors: { password: 'Senha incorreta.' } };
     }

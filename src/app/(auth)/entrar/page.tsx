@@ -1,3 +1,4 @@
+import { CircleCheck } from 'lucide-react';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -13,7 +14,7 @@ export const metadata: Metadata = {
 };
 
 export default async function SignInPage({ searchParams }: PageProps<'/entrar'>) {
-  const { next } = await searchParams;
+  const { next, 'conta-criada': accountCreated } = await searchParams;
   const nextPath = safeNextPath(next) ?? undefined;
 
   // Já com sessão: não pede login de novo.
@@ -26,6 +27,15 @@ export default async function SignInPage({ searchParams }: PageProps<'/entrar'>)
         <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Bem-vindo de volta</h1>
         <p className="text-base text-muted-foreground">Entre para abrir a recepção do dia.</p>
       </header>
+      {accountCreated === '1' ? (
+        <p
+          role="status"
+          className="flex items-start gap-2 rounded-lg bg-success-soft px-3.5 py-3 text-sm text-success"
+        >
+          <CircleCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          Sua conta foi criada. Entre com seu e-mail e senha para abrir a recepção.
+        </p>
+      ) : null}
       <SignInForm next={nextPath} />
     </div>
   );

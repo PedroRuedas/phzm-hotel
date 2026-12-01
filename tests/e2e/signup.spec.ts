@@ -68,4 +68,10 @@ test('entrar leva ao hotel; sem sessão o hotel redireciona para /entrar', async
   await expect(page).toHaveURL(/\/pousada-agua-viva\/equipe$/);
   await expect(page.getByRole('cell', { name: OWNER.email })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Enviar convite' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Convites pendentes' })).toBeVisible();
+});
+
+test('aviso de conta criada quando o login automático falha', async ({ page }) => {
+  await page.goto('/entrar?conta-criada=1');
+  await expect(page.getByRole('status')).toContainText('Sua conta foi criada');
 });

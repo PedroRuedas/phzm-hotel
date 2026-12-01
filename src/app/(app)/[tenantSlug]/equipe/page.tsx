@@ -113,34 +113,37 @@ export default async function TeamPage({ params }: PageProps<'/[tenantSlug]/equi
         </div>
       </section>
 
-      <section aria-labelledby="convites-titulo" className="flex flex-col gap-4">
-        <h2 id="convites-titulo" className="text-xl font-semibold tracking-tight">
-          Convites pendentes
-        </h2>
-        {invitations.length === 0 ? (
-          <p className="flex items-center gap-2.5 rounded-2xl border border-dashed border-input/60 px-5 py-5 text-sm text-muted-foreground">
-            <MailCheck aria-hidden="true" className="size-5 shrink-0" strokeWidth={1.75} />
-            Nenhum convite esperando resposta.
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {invitations.map((invitation) => (
-              <li
-                key={invitation.invitationId}
-                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-border bg-card px-4 py-3.5 sm:px-5"
-              >
-                <div className="min-w-0">
-                  <p className="truncate font-medium">{invitation.email}</p>
-                  <p className="text-sm text-muted-foreground tabular-nums">
-                    Aguardando resposta · vale até {EXPIRES_FORMAT.format(invitation.expiresAt)}
-                  </p>
-                </div>
-                <RoleTag role={invitation.role} />
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      {/* E-mails de convites pendentes: só para quem administra a equipe. */}
+      {canManage ? (
+        <section aria-labelledby="convites-titulo" className="flex flex-col gap-4">
+          <h2 id="convites-titulo" className="text-xl font-semibold tracking-tight">
+            Convites pendentes
+          </h2>
+          {invitations.length === 0 ? (
+            <p className="flex items-center gap-2.5 rounded-2xl border border-dashed border-input/60 px-5 py-5 text-sm text-muted-foreground">
+              <MailCheck aria-hidden="true" className="size-5 shrink-0" strokeWidth={1.75} />
+              Nenhum convite esperando resposta.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {invitations.map((invitation) => (
+                <li
+                  key={invitation.invitationId}
+                  className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-border bg-card px-4 py-3.5 sm:px-5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{invitation.email}</p>
+                    <p className="text-sm text-muted-foreground tabular-nums">
+                      Aguardando resposta · vale até {EXPIRES_FORMAT.format(invitation.expiresAt)}
+                    </p>
+                  </div>
+                  <RoleTag role={invitation.role} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      ) : null}
     </div>
   );
 }

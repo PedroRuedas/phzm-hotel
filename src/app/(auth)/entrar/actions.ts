@@ -9,6 +9,7 @@ import {
   signInFromAction,
   signOutFromAction,
 } from '@/server/auth/sign-in';
+import { RateLimitedError } from '@/server/security/rate-limit';
 
 export interface SignInState {
   error?: string;
@@ -32,6 +33,7 @@ export async function signInAction(_prev: SignInState, formData: FormData): Prom
     sessionHeaders = await signInFromAction(email, password);
   } catch (error) {
     if (error instanceof InvalidCredentialsError) return { email, error: error.message };
+    if (error instanceof RateLimitedError) return { email, error: error.message };
     console.error('signInAction: falha ao entrar', error);
     return { email, error: 'Não foi possível entrar agora. Tente de novo.' };
   }
