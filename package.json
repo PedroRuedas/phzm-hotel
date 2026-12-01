@@ -12,10 +12,17 @@
     "test:unit": "vitest run --project unit",
     "test:int": "vitest run --project integration",
     "db:dev": "tsx scripts/dev-db.ts",
+    "db:migrate": "prisma migrate dev",
+    "db:generate": "prisma generate",
+    "postinstall": "prisma generate",
     "format": "prettier --write ."
   },
   "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "dotenv": "18.0.10",
     "next": "16.4.6",
+    "prisma": "7.10.1",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },

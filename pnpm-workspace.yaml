@@ -3,3 +3,5 @@ allowBuilds:
   unrs-resolver: false
   '@embedded-postgres/windows-x64': true
   esbuild: true
+  '@prisma/engines': true
+  prisma: true
