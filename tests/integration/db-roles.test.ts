@@ -35,10 +35,27 @@ describe('papéis do banco', () => {
     expect(owner).not.toBe('phzm_web');
   });
 
-  it('app role can read and write business tables through phzm_app grants', async () => {
+  it('app role can insert, update and delete through phzm_app grants', async () => {
+    // `verification` não tem RLS: prova os grants DML sem depender de contexto de tenant.
     await withClient(appUrl(), async (client) => {
-      const { rows } = await client.query<{ count: string }>('select count(*) from tenant');
-      expect(rows[0]?.count).toBe('0');
+      const id = `roles-test-${Date.now()}`;
+      await client.query(
+        `insert into verification (id, identifier, value, expires_at, updated_at)
+         values ($1, 'x', 'v1', now() + interval '1 day', now())`,
+        [id],
+      );
+      try {
+        const upd = await client.query(`update verification set value = 'v2' where id = $1`, [id]);
+        expect(upd.rowCount).toBe(1);
+        const sel = await client.query<{ value: string }>(
+          'select value from verification where id = $1',
+          [id],
+        );
+        expect(sel.rows[0]?.value).toBe('v2');
+      } finally {
+        const del = await client.query('delete from verification where id = $1', [id]);
+        expect(del.rowCount).toBe(1);
+      }
     });
   });
 
@@ -49,7 +66,17 @@ describe('papéis do banco', () => {
     });
   });
 
-  it('owner url is a different role than the app url', async () => {
-    expect(ownerUrl()).not.toBe(appUrl());
+  it('owner and app connections are distinct database roles', async () => {
+    const [ownerRole, appRole] = await Promise.all(
+      [ownerUrl(), appUrl()].map((url) =>
+        withClient(url, async (client) => {
+          const { rows } = await client.query<{ u: string }>('select current_user as u');
+          return rows[0]?.u;
+        }),
+      ),
+    );
+    expect(ownerRole).toBeDefined();
+    expect(appRole).toBe('phzm_web');
+    expect(ownerRole).not.toBe(appRole);
   });
 });

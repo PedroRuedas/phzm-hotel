@@ -5,6 +5,28 @@ import nextTs from 'eslint-config-next/typescript';
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
+  // Dados de tenant só via withTenant (src/server/db/tenant.ts): o client cru
+  // não pode ser importado fora do servidor, dos módulos e dos testes.
+  {
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@/server/db/client',
+              message:
+                'Use withTenant (src/server/db/tenant.ts). O client cru só é permitido em src/server/** e src/modules/**.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/server/**', 'src/modules/**', 'tests/**'],
+    rules: { 'no-restricted-imports': 'off' },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:

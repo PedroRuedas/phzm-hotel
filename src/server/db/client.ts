@@ -2,8 +2,13 @@ import { PrismaPg } from '@prisma/adapter-pg';
 
 import { PrismaClient } from '@/generated/prisma/client';
 
-export function createPrismaClient(url: string): PrismaClient {
-  return new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+export interface PoolOptions {
+  /** Tamanho máximo do pool de conexões (padrão do `pg`: 10). */
+  max?: number;
+}
+
+export function createPrismaClient(url: string, pool: PoolOptions = {}): PrismaClient {
+  return new PrismaClient({ adapter: new PrismaPg({ connectionString: url, ...pool }) });
 }
 
 const globalForDb = globalThis as unknown as { __phzmDb?: PrismaClient };

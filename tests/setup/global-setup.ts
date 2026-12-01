@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 
 import type EmbeddedPostgres from 'embedded-postgres';
 import pg from 'pg';
@@ -31,10 +32,11 @@ async function recreateTestDatabase(adminUrl: string): Promise<void> {
 }
 
 function migrateDeploy(ownerDbUrl: string): void {
-  const result = spawnSync('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], {
+  // Sem `shell: true` (DEP0190): chama o JS do CLI do prisma direto com o Node.
+  const prismaCli = createRequire(import.meta.url).resolve('prisma/build/index.js');
+  const result = spawnSync(process.execPath, [prismaCli, 'migrate', 'deploy'], {
     env: { ...process.env, DATABASE_URL_OWNER: ownerDbUrl },
     encoding: 'utf8',
-    shell: true,
   });
   if (result.status !== 0) {
     throw new Error(`prisma migrate deploy falhou:\n${result.stdout}\n${result.stderr}`);
