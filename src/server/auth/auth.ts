@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
+import { nextCookies } from 'better-auth/next-js';
 import { organization } from 'better-auth/plugins';
 
 import { getEnv } from '@/env';
@@ -33,6 +34,8 @@ function createAuth() {
         creatorRole: 'owner',
         allowUserToCreateOrganization: false,
       }),
+      // Deve ser o último plugin (exigência do Better Auth): grava cookies em Server Actions.
+      nextCookies(),
     ],
   });
 }
