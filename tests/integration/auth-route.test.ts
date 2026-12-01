@@ -79,7 +79,12 @@ describe('auth HTTP surface', () => {
       body: { name: 'Staff', email: 'bia-staff@example.com', password },
     });
     const staffMember = await db.member.create({
-      data: { id: randomUUID(), organizationId: hotel.tenantId, userId: staff.user.id, role: 'front_desk' },
+      data: {
+        id: randomUUID(),
+        organizationId: hotel.tenantId,
+        userId: staff.user.id,
+        role: 'front_desk',
+      },
     });
 
     const invitee = await auth.api.signUpEmail({

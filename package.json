@@ -18,7 +18,9 @@
     "db:migrate": "prisma migrate dev",
     "db:generate": "prisma generate",
     "postinstall": "prisma generate",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:setup": "tsx scripts/db-setup-cli.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",
