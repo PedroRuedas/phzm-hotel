@@ -27,10 +27,17 @@ const eslintConfig = defineConfig([
     files: ['src/server/**', 'src/modules/**', 'tests/**'],
     rules: { 'no-restricted-imports': 'off' },
   },
+  // O heartbeat só toca worker_heartbeat (global, sem tenant). Jobs com dados de
+  // tenant devem usar withTenant, então o resto de src/worker segue restrito.
+  {
+    files: ['src/worker/jobs/heartbeat.ts'],
+    rules: { 'no-restricted-imports': 'off' },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:
     '.next/**',
+    'dist/**',
     'out/**',
     'build/**',
     'next-env.d.ts',

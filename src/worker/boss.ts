@@ -1,0 +1,43 @@
+import { PgBoss } from 'pg-boss';
+
+import { runHeartbeat } from './jobs/heartbeat';
+
+/** Filas do worker. As próximas fases adicionam as suas aqui. */
+export const QUEUES = {
+  heartbeat: 'system.heartbeat',
+} as const;
+
+/** Dependências injetadas nos handlers (relógio, e nas próximas fases, clientes externos). */
+export type JobDeps = { now: () => Date };
+
+export type RegisterOptions = {
+  /** Intervalo de polling dos workers, em segundos (mínimo 0.5). Padrão do pg-boss: 2. */
+  pollingIntervalSeconds?: number;
+};
+
+/**
+ * Cria o pg-boss no schema `pgboss`. Precisa da conexão owner: o pg-boss cria e
+ * migra o próprio schema.
+ */
+export function createBoss(connectionString: string): PgBoss {
+  return new PgBoss({ connectionString, schema: 'pgboss' });
+}
+
+/** Cria as filas, registra os workers e agenda os crons. Idempotente. */
+export async function registerJobs(
+  boss: PgBoss,
+  deps: JobDeps,
+  options: RegisterOptions = {},
+): Promise<void> {
+  // pg-boss 10+: a fila precisa existir antes de send/work/schedule.
+  await boss.createQueue(QUEUES.heartbeat);
+  // O pg-boss rejeita `pollingIntervalSeconds: undefined`; só passa se definido.
+  const workOptions =
+    options.pollingIntervalSeconds === undefined
+      ? {}
+      : { pollingIntervalSeconds: options.pollingIntervalSeconds };
+  await boss.work(QUEUES.heartbeat, workOptions, async () => {
+    await runHeartbeat(deps);
+  });
+  await boss.schedule(QUEUES.heartbeat, '* * * * *');
+}

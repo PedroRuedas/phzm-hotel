@@ -2,7 +2,8 @@ import { z } from 'zod';
 
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
-  DATABASE_URL_OWNER: z.string().min(1),
+  // Só o worker (pg-boss) e as migrations usam o papel owner; ele valida a presença na entrada.
+  DATABASE_URL_OWNER: z.string().min(1).optional(),
   BETTER_AUTH_SECRET: z.string().min(32),
   BETTER_AUTH_URL: z.url(),
   APP_URL: z.url(),

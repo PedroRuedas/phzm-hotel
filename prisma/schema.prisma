@@ -187,3 +187,11 @@ model RateLimitHit {
   @@index([key, hitAt])
   @@map("rate_limit_hit")
 }
+
+/// Último batimento do worker de jobs (linha única, id = 1). Global: sem tenant e sem RLS.
+model WorkerHeartbeat {
+  id     Int      @id
+  beatAt DateTime @map("beat_at") @db.Timestamptz(3)
+
+  @@map("worker_heartbeat")
+}
