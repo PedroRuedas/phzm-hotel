@@ -11,7 +11,7 @@ export default defineConfig({
   workers: 1,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  reporter: process.env.CI ? 'github' : 'list',
+  reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'list',
   // Sobe o Postgres (embutido ou o do CI), recria o banco phzm_e2e e migra.
   globalSetup: './tests/e2e/support/global-setup.ts',
   use: {

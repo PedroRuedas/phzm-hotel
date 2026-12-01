@@ -45,7 +45,9 @@ export async function buildHealth(options: HealthOptions = {}): Promise<HealthRe
     );
     const fresh = beat !== null && now().getTime() - beat.beatAt.getTime() < WORKER_STALE_AFTER_MS;
     return { status: 200, body: { ok: true, db: 'up', worker: fresh ? 'up' : 'stale' } };
-  } catch {
+  } catch (err) {
+    // Só no log do servidor: a resposta pública continua sem texto de erro.
+    console.error('[health] db check failed:', err instanceof Error ? err.message : err);
     return { status: 503, body: { ok: false, db: 'down', worker: 'stale' } };
   }
 }

@@ -12,6 +12,8 @@ A especificação completa está em `docs/superpowers/specs/2026-12-01-phzm-hote
 
 - Node 24
 - pnpm 12 (versão fixada no campo `packageManager`; use `corepack enable`)
+- `psql` (cliente do Postgres) para criar o banco `phzm` no passo 3 do setup; o resto do setup
+  (`pnpm db:setup`) não o usa.
 - Docker **não é necessário**: o Postgres de desenvolvimento roda embutido (`pnpm db:dev`).
   Se preferir, `docker compose up -d db` sobe um Postgres 17 na mesma porta (54320) e com as
   mesmas credenciais.

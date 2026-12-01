@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PrismaClient } from '@/generated/prisma/client';
 import { createPrismaClient } from '@/server/db/client';
@@ -50,11 +50,17 @@ describe('buildHealth', () => {
 
   it('db down → 503', async () => {
     const unreachable = createPrismaClient('postgresql://nobody:nope@127.0.0.1:1/none');
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const result = await buildHealth({ now: () => NOW, client: unreachable });
       expect(result.status).toBe(503);
       expect(result.body).toEqual({ ok: false, db: 'down', worker: 'stale' });
+      // O motivo vai só para o log do servidor; a resposta pública não carrega texto de erro.
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect(String(logged.mock.calls[0]?.[0])).toContain('[health] db check failed:');
+      expect(JSON.stringify(result.body)).not.toMatch(/nobody|nope|127\.0\.0\.1|ECONN|error/i);
     } finally {
+      logged.mockRestore();
       await unreachable.$disconnect();
     }
   });
