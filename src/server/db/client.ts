@@ -2,13 +2,18 @@ import { PrismaPg } from '@prisma/adapter-pg';
 
 import { PrismaClient } from '@/generated/prisma/client';
 
+import { withUtcSession } from './utc-session';
+
 export interface PoolOptions {
   /** Tamanho máximo do pool de conexões (padrão do `pg`: 10). */
   max?: number;
 }
 
+/** Toda sessão do Prisma abre em UTC: o adapter-pg só acerta timestamptz assim (ver utc-session.ts). */
 export function createPrismaClient(url: string, pool: PoolOptions = {}): PrismaClient {
-  return new PrismaClient({ adapter: new PrismaPg({ connectionString: url, ...pool }) });
+  return new PrismaClient({
+    adapter: new PrismaPg({ connectionString: withUtcSession(url), ...pool }),
+  });
 }
 
 const globalForDb = globalThis as unknown as { __phzmDb?: PrismaClient };

@@ -45,6 +45,10 @@ export async function startEmbedded(options: EmbeddedOptions): Promise<EmbeddedP
     user,
     password,
     persistent: true,
+    // O initdb grava no postgresql.conf o fuso do sistema (ex.: America/Sao_Paulo).
+    // Flags na linha de comando valem também para diretórios de dados já criados
+    // e deixam dev e testes em UTC, como o Postgres de produção e o do CI.
+    postgresFlags: ['-c', 'timezone=UTC', '-c', 'log_timezone=UTC'],
     onLog: () => {},
     onError: () => {},
   });
