@@ -108,4 +108,100 @@ describe('registerHotel', () => {
     await expect(registerHotel(data, deps)).rejects.toBeInstanceOf(SlugTakenError);
     expect(await db.user.count({ where: { email: data.email } })).toBe(0);
   });
+
+  it('reserved slug is caught regardless of case and surrounding spaces', async () => {
+    await expect(registerHotel(input('caixa1', { slug: 'API' }), deps)).rejects.toBeInstanceOf(
+      SlugTakenError,
+    );
+    await expect(registerHotel(input('caixa2', { slug: ' Admin ' }), deps)).rejects.toBeInstanceOf(
+      SlugTakenError,
+    );
+    expect(
+      await db.user.count({
+        where: { email: { in: ['caixa1@example.com', 'caixa2@example.com'] } },
+      }),
+    ).toBe(0);
+  });
+
+  it.each([
+    ['spaces', 'meu hotel'],
+    ['slash', 'meu/hotel'],
+    ['empty string', ''],
+    ['49 characters', 'a'.repeat(49)],
+    ['leading hyphen', '-hotel'],
+    ['double hyphen', 'meu--hotel'],
+  ])('invalid slug (%s) → ZodError', async (_label, slug) => {
+    await expect(registerHotel(input('slugruim', { slug }), deps)).rejects.toBeInstanceOf(ZodError);
+    expect(await db.user.count({ where: { email: 'slugruim@example.com' } })).toBe(0);
+  });
+
+  it('accepts a 48-character slug and normalizes case', async () => {
+    const result = await registerHotel(input('limite', { slug: 'B'.repeat(48) }), deps);
+    expect(result.slug).toBe('b'.repeat(48));
+  });
+});
+
+async function withFailingTrigger(
+  table: 'tenant' | 'organization',
+  slug: string,
+  run: () => Promise<void>,
+): Promise<void> {
+  const fn = `boom_${table}`;
+  await owner.query(
+    `create function ${fn}() returns trigger language plpgsql as
+     $$ begin raise exception 'boom'; end $$`,
+  );
+  await owner.query(
+    `create trigger ${fn}_trg before insert on ${table} for each row
+     when (new.slug = '${slug}') execute function ${fn}()`,
+  );
+  try {
+    await run();
+  } finally {
+    await owner.query(`drop trigger if exists ${fn}_trg on ${table}`);
+    await owner.query(`drop function if exists ${fn}()`);
+  }
+}
+
+async function countRows(email: string, slug: string) {
+  const count = async (sql: string, param: string) =>
+    Number((await owner.query<{ n: string }>(sql, [param])).rows[0]!.n);
+  return {
+    users: await count('select count(*) n from "user" where email = $1', email),
+    orgs: await count('select count(*) n from organization where slug = $1', slug),
+    members: await count(
+      'select count(*) n from member m join organization o on o.id = m.organization_id where o.slug = $1',
+      slug,
+    ),
+    tenants: await count('select count(*) n from tenant where slug = $1', slug),
+    accounts: await count(
+      `select count(*) n from account a join "user" u on u.id = a.user_id where u.email = $1`,
+      email,
+    ),
+  };
+}
+
+describe('registerHotel compensation', () => {
+  const zero = { users: 0, orgs: 0, members: 0, tenants: 0, accounts: 0 };
+
+  it('tenant insert fails → user, organization, member and account are removed', async () => {
+    const data = input('comp-tenant', { slug: 'comp-tenant' });
+    await withFailingTrigger('tenant', 'comp-tenant', async () => {
+      await expect(registerHotel(data, deps)).rejects.toThrow(/boom/);
+    });
+    expect(await countRows(data.email, 'comp-tenant')).toEqual(zero);
+  });
+
+  it('organization insert fails → user is removed (no org exists yet)', async () => {
+    const data = input('comp-org', { slug: 'comp-org' });
+    await withFailingTrigger('organization', 'comp-org', async () => {
+      await expect(registerHotel(data, deps)).rejects.toThrow();
+    });
+    expect(await countRows(data.email, 'comp-org')).toEqual(zero);
+  });
+
+  it('can register again after a compensated failure', async () => {
+    const result = await registerHotel(input('comp-tenant', { slug: 'comp-tenant' }), deps);
+    expect(result.slug).toBe('comp-tenant');
+  });
 });

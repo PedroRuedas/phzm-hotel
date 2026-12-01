@@ -24,7 +24,16 @@ function createAuth() {
       minPasswordLength: MIN_PASSWORD_LENGTH,
       autoSignIn: false,
     },
-    plugins: [organization({ ac, roles: organizationRoles, creatorRole: 'owner' })],
+    // Organizations só nascem em registerHotel (com Tenant), nunca pela HTTP.
+    disabledPaths: ['/organization/create'],
+    plugins: [
+      organization({
+        ac,
+        roles: organizationRoles,
+        creatorRole: 'owner',
+        allowUserToCreateOrganization: false,
+      }),
+    ],
   });
 }
 

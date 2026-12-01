@@ -16,7 +16,13 @@ export const registerHotelSchema = z.object({
   email: z.email(),
   password: z.string().min(10).max(128),
   hotelName: z.string().min(2).max(80),
-  slug: z.string().optional(),
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(48)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    .optional(),
 });
 
 export type RegisterHotelInput = z.infer<typeof registerHotelSchema>;
@@ -97,11 +103,11 @@ export async function registerHotel(
   } catch (error) {
     // Compensação (tudo ou nada). Tabelas do Better Auth não têm RLS.
     if (orgId) {
-      await db.member.deleteMany({ where: { organizationId: orgId } }).catch(() => undefined);
-      await db.organization.deleteMany({ where: { id: orgId } }).catch(() => undefined);
+      await db.member.deleteMany({ where: { organizationId: orgId } }).catch(logCleanupFailure);
+      await db.organization.deleteMany({ where: { id: orgId } }).catch(logCleanupFailure);
     }
     if (userId) {
-      await db.user.deleteMany({ where: { id: userId } }).catch(() => undefined);
+      await db.user.deleteMany({ where: { id: userId } }).catch(logCleanupFailure);
     }
     if (isUniqueViolation(error)) throw new SlugTakenError(slug);
     throw error;
@@ -110,4 +116,9 @@ export async function registerHotel(
 
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
+}
+
+function logCleanupFailure(cause: unknown): void {
+  // A compensação não pode mascarar o erro original, mas a falha não some em silêncio.
+  console.error('registerHotel: falha ao desfazer o cadastro parcial', cause);
 }
