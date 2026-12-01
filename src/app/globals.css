@@ -1,26 +1,184 @@
 @import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+/*
+ * Phzm Hotel: tokens da identidade visual (docs/design/design-system.md).
+ * Base areia/linho, texto verde-mata, ação em terracota, status em sálvia e mostarda.
+ * Todos os pares texto/fundo conferidos em AA (ver relatório da Task 10).
+ */
+
+@custom-variant dark (&:is(.dark *));
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-inter);
+  --font-heading: var(--font-fraunces);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-soft: var(--warning-soft);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+:root {
+  /* Linho (fundo) e verde-mata (texto). */
+  --background: oklch(0.965 0.014 82);
+  --foreground: oklch(0.28 0.045 158);
+  --card: oklch(0.985 0.008 85);
+  --card-foreground: oklch(0.28 0.045 158);
+  --popover: oklch(0.985 0.008 85);
+  --popover-foreground: oklch(0.28 0.045 158);
+  /* Terracota: a única cor de ação. */
+  --primary: oklch(0.54 0.135 40);
+  --primary-foreground: oklch(0.985 0.008 85);
+  --secondary: oklch(0.925 0.024 80);
+  --secondary-foreground: oklch(0.28 0.045 158);
+  --muted: oklch(0.935 0.018 80);
+  --muted-foreground: oklch(0.46 0.03 150);
+  --accent: oklch(0.925 0.03 145);
+  --accent-foreground: oklch(0.28 0.045 158);
+  --destructive: oklch(0.5 0.17 27);
+  /* Status: sálvia (ok) e mostarda (atenção). Sempre com texto ou ícone junto. */
+  --success: oklch(0.47 0.075 150);
+  --success-soft: oklch(0.92 0.04 148);
+  --warning: oklch(0.82 0.12 85);
+  --warning-foreground: oklch(0.32 0.06 70);
+  --warning-soft: oklch(0.94 0.05 90);
+  --border: oklch(0.87 0.02 80);
+  /* Borda de campo com 3:1 sobre o fundo (WCAG 1.4.11). */
+  --input: oklch(0.62 0.025 120);
+  --ring: oklch(0.54 0.135 40);
+  --chart-1: oklch(0.54 0.135 40);
+  --chart-2: oklch(0.47 0.075 150);
+  --chart-3: oklch(0.82 0.12 85);
+  --chart-4: oklch(0.28 0.045 158);
+  --chart-5: oklch(0.7 0.04 120);
+  --radius: 0.75rem;
+  /* Lateral do desktop em verde-mata, como a recepção de madeira escura. */
+  --sidebar: oklch(0.28 0.045 158);
+  --sidebar-foreground: oklch(0.93 0.02 85);
+  --sidebar-muted: oklch(0.78 0.03 120);
+  --sidebar-primary: oklch(0.74 0.11 48);
+  --sidebar-primary-foreground: oklch(0.2 0.022 160);
+  --sidebar-accent: oklch(0.35 0.05 158);
+  --sidebar-accent-foreground: oklch(0.97 0.012 85);
+  --sidebar-border: oklch(0.36 0.04 158);
+  --sidebar-ring: oklch(0.74 0.11 48);
+}
+
+.dark {
+  /* Noite na mata: mesmo calor, sem preto puro. */
+  --background: oklch(0.2 0.022 160);
+  --foreground: oklch(0.93 0.02 85);
+  --card: oklch(0.235 0.024 160);
+  --card-foreground: oklch(0.93 0.02 85);
+  --popover: oklch(0.235 0.024 160);
+  --popover-foreground: oklch(0.93 0.02 85);
+  --primary: oklch(0.72 0.125 45);
+  --primary-foreground: oklch(0.2 0.022 160);
+  --secondary: oklch(0.29 0.025 158);
+  --secondary-foreground: oklch(0.93 0.02 85);
+  --muted: oklch(0.27 0.022 158);
+  --muted-foreground: oklch(0.76 0.025 100);
+  --accent: oklch(0.3 0.035 150);
+  --accent-foreground: oklch(0.93 0.02 85);
+  --destructive: oklch(0.7 0.16 27);
+  --success: oklch(0.78 0.08 150);
+  --success-soft: oklch(0.3 0.045 150);
+  --warning: oklch(0.82 0.12 85);
+  --warning-foreground: oklch(0.25 0.04 70);
+  --warning-soft: oklch(0.32 0.05 85);
+  --border: oklch(0.33 0.022 158);
+  --input: oklch(0.52 0.025 140);
+  --ring: oklch(0.72 0.125 45);
+  --chart-1: oklch(0.72 0.125 45);
+  --chart-2: oklch(0.78 0.08 150);
+  --chart-3: oklch(0.82 0.12 85);
+  --chart-4: oklch(0.93 0.02 85);
+  --chart-5: oklch(0.6 0.04 120);
+  --sidebar: oklch(0.17 0.02 160);
+  --sidebar-foreground: oklch(0.93 0.02 85);
+  --sidebar-muted: oklch(0.76 0.025 100);
+  --sidebar-primary: oklch(0.74 0.11 48);
+  --sidebar-primary-foreground: oklch(0.2 0.022 160);
+  --sidebar-accent: oklch(0.26 0.03 158);
+  --sidebar-accent-foreground: oklch(0.97 0.012 85);
+  --sidebar-border: oklch(0.28 0.025 158);
+  --sidebar-ring: oklch(0.74 0.11 48);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
   }
-}
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  html {
+    @apply font-sans;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  /*
+   * Números tabulares em dados (datas, valores, quartos, contagens): use .tabular-nums
+   * no elemento de dado. Não vai no body: no Inter, o tnum também alarga o hífen
+   * ("E-mail", "check-out", slugs).
+   */
+  time {
+    font-variant-numeric: tabular-nums;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-heading;
+    font-optical-sizing: auto;
+    text-wrap: balance;
+  }
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+  /* Foco sempre visível: anel terracota de 3px com folga. */
+  :focus-visible {
+    outline: 3px solid var(--ring);
+    outline-offset: 2px;
+  }
 }

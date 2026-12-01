@@ -1,7 +1,8 @@
 import type { Role } from '@/server/auth/permissions';
 import type { EmailMessage } from '@/server/email/email';
 
-const ROLE_LABELS_PT: Record<Role, string> = {
+/** Rótulos dos papéis em pt-BR (e-mail de convite e telas de equipe). */
+export const ROLE_LABELS_PT: Record<Role, string> = {
   owner: 'Dono',
   manager: 'Gerente',
   front_desk: 'Recepção',

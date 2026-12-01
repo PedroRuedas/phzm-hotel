@@ -4,6 +4,8 @@ export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
     passWithNoTests: true,
+    // Specs do Playwright (tests/e2e) rodam com `pnpm exec playwright test`, nunca no Vitest.
+    exclude: ['**/node_modules/**', '**/.next/**', 'tests/e2e/**'],
     projects: [
       {
         extends: true,
