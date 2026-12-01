@@ -11,6 +11,7 @@ import { db } from '@/server/db/client';
 import { getEmailSender } from '@/server/email/email';
 
 import { ac, organizationRoles } from './access-control';
+import type { Role } from './permissions';
 
 export const MIN_PASSWORD_LENGTH = 10;
 
@@ -28,7 +29,15 @@ function createAuth() {
       autoSignIn: false,
     },
     // Organizations só nascem em registerHotel (com Tenant), nunca pela HTTP.
-    disabledPaths: ['/organization/create'],
+    // Convites e mudanças de membro só passam por wrappers auditados no servidor
+    // (disabledPaths bloqueia só a HTTP; chamadas `auth.api` seguem funcionando).
+    disabledPaths: [
+      '/organization/create',
+      '/organization/invite-member',
+      '/organization/accept-invitation',
+      '/organization/update-member-role',
+      '/organization/remove-member',
+    ],
     plugins: [
       organization({
         ac,
@@ -46,7 +55,7 @@ function createAuth() {
             buildInvitationEmail({
               to: data.email,
               hotelName: data.organization.name,
-              role: data.role,
+              role: data.role as Role, // inviteMember já validou o papel com Zod
               invitationId: data.id,
               appUrl: env.APP_URL,
             }),

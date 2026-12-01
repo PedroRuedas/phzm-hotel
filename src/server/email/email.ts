@@ -42,7 +42,9 @@ function createResendSender(apiKey: string, from: string): EmailSender {
 /** Resend quando há RESEND_API_KEY; senão, console (desenvolvimento e testes). */
 export function getEmailSender(): EmailSender {
   const env = getEnv();
-  return env.RESEND_API_KEY
-    ? createResendSender(env.RESEND_API_KEY, env.EMAIL_FROM)
-    : consoleSender;
+  if (env.RESEND_API_KEY) return createResendSender(env.RESEND_API_KEY, env.EMAIL_FROM);
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('RESEND_API_KEY é obrigatória em produção (e-mails não podem ir ao console).');
+  }
+  return consoleSender;
 }

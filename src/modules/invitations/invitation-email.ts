@@ -1,6 +1,7 @@
+import type { Role } from '@/server/auth/permissions';
 import type { EmailMessage } from '@/server/email/email';
 
-const ROLE_LABELS_PT: Record<string, string> = {
+const ROLE_LABELS_PT: Record<Role, string> = {
   owner: 'Dono',
   manager: 'Gerente',
   front_desk: 'Recepção',
@@ -18,11 +19,11 @@ function escapeHtml(value: string): string {
 export function buildInvitationEmail(params: {
   to: string;
   hotelName: string;
-  role: string;
+  role: Role;
   invitationId: string;
   appUrl: string;
 }): EmailMessage {
-  const roleLabel = ROLE_LABELS_PT[params.role] ?? params.role;
+  const roleLabel = ROLE_LABELS_PT[params.role];
   const link = `${params.appUrl}/convite/${params.invitationId}`;
   const subject = `Você foi convidado para ${params.hotelName} no Phzm Hotel`;
   const text = [
