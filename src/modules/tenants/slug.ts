@@ -1,0 +1,32 @@
+const MAX_SLUG_LENGTH = 48;
+
+const RESERVED_SLUGS: ReadonlySet<string> = new Set([
+  'api',
+  'app',
+  'entrar',
+  'cadastro',
+  'admin',
+  'ical',
+  'webhooks',
+  '_next',
+  'static',
+  'planos',
+  'privacidade',
+  'termos',
+]);
+
+/** Minúsculas, sem acento, só `a-z0-9` e hífens simples, até 48 caracteres. */
+export function slugify(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_SLUG_LENGTH)
+    .replace(/-+$/g, '');
+}
+
+export function isReservedSlug(slug: string): boolean {
+  return RESERVED_SLUGS.has(slug);
+}

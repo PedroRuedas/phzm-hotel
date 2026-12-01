@@ -19,7 +19,9 @@ enum TenantStatus {
 
 // ---------------------------------------------------------------------------
 // Better Auth (núcleo + plugin organization). Ids de texto; organization.id é
-// uuid porque é igual a tenant.id. Task 6 reconcilia com o gerador do CLI.
+// uuid porque é igual a tenant.id. Conferido com `auth generate` (Better Auth
+// 1.7.29): sem diferenças além de `member.role @default("member")`, que o
+// Better Auth sempre preenche explicitamente.
 // ---------------------------------------------------------------------------
 
 model User {

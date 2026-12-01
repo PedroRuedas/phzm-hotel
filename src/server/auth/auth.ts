@@ -1,0 +1,47 @@
+import { randomUUID } from 'node:crypto';
+
+import { betterAuth } from 'better-auth';
+import { prismaAdapter } from 'better-auth/adapters/prisma';
+import { organization } from 'better-auth/plugins';
+
+import { getEnv } from '@/env';
+import { db } from '@/server/db/client';
+
+import { ac, organizationRoles } from './access-control';
+
+export const MIN_PASSWORD_LENGTH = 10;
+
+function createAuth() {
+  const env = getEnv();
+  return betterAuth({
+    secret: env.BETTER_AUTH_SECRET,
+    baseURL: env.BETTER_AUTH_URL,
+    database: prismaAdapter(db, { provider: 'postgresql' }),
+    // Todos os ids são UUID (organization.id precisa ser, pois é igual a tenant.id).
+    advanced: { database: { generateId: () => randomUUID() } },
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: MIN_PASSWORD_LENGTH,
+      autoSignIn: false,
+    },
+    plugins: [organization({ ac, roles: organizationRoles, creatorRole: 'owner' })],
+  });
+}
+
+export type Auth = ReturnType<typeof createAuth>;
+
+let instance: Auth | undefined;
+
+/** Instância preguiçosa: importar o módulo (build, testes) não exige as variáveis. */
+export function getAuth(): Auth {
+  instance ??= createAuth();
+  return instance;
+}
+
+export const auth: Auth = new Proxy({} as Auth, {
+  get(_target, prop) {
+    const real = getAuth();
+    const value: unknown = Reflect.get(real, prop, real);
+    return typeof value === 'function' ? value.bind(real) : value;
+  },
+});

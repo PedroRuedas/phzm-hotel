@@ -1,0 +1,113 @@
+import { randomUUID } from 'node:crypto';
+
+import { z } from 'zod';
+
+import { getAuth } from '@/server/auth/auth';
+import { db } from '@/server/db/client';
+import { withTenant } from '@/server/db/tenant';
+
+import { isReservedSlug, slugify } from './slug';
+
+const TRIAL_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const registerHotelSchema = z.object({
+  ownerName: z.string().min(2).max(80),
+  email: z.email(),
+  password: z.string().min(10).max(128),
+  hotelName: z.string().min(2).max(80),
+  slug: z.string().optional(),
+});
+
+export type RegisterHotelInput = z.infer<typeof registerHotelSchema>;
+
+export class SlugTakenError extends Error {
+  constructor(public readonly slug: string) {
+    super(`O endereço "${slug}" não está disponível.`);
+    this.name = 'SlugTakenError';
+  }
+}
+
+export class EmailTakenError extends Error {
+  constructor() {
+    super('Já existe uma conta com este e-mail.');
+    this.name = 'EmailTakenError';
+  }
+}
+
+interface RegisterHotelDeps {
+  now?: () => Date;
+}
+
+async function isSlugAvailable(slug: string): Promise<boolean> {
+  if (isReservedSlug(slug)) return false;
+  // tenant tem RLS; a função SECURITY DEFINER enxerga todos os tenants.
+  const rows = await db.$queryRaw<
+    { id: string | null }[]
+  >`select public.tenant_id_by_slug(${slug}) as id`;
+  if (rows[0]?.id) return false;
+  return (await db.organization.findUnique({ where: { slug }, select: { id: true } })) === null;
+}
+
+export async function registerHotel(
+  rawInput: RegisterHotelInput,
+  deps: RegisterHotelDeps = {},
+): Promise<{ userId: string; tenantId: string; slug: string }> {
+  const input = registerHotelSchema.parse(rawInput);
+  const now = (deps.now ?? (() => new Date()))();
+  const email = input.email.toLowerCase();
+  const slug = input.slug ?? (slugify(input.hotelName) || `hotel-${randomUUID().slice(0, 8)}`);
+
+  if (!(await isSlugAvailable(slug))) throw new SlugTakenError(slug);
+  if ((await db.user.findUnique({ where: { email }, select: { id: true } })) !== null) {
+    throw new EmailTakenError();
+  }
+
+  const auth = getAuth();
+  let userId: string | undefined;
+  let orgId: string | undefined;
+  try {
+    const signUp = await auth.api.signUpEmail({
+      body: { name: input.ownerName, email, password: input.password },
+    });
+    userId = signUp.user.id;
+
+    // Cria a organization e o membro `owner` (creatorRole) para o userId dado.
+    const org = await auth.api.createOrganization({
+      body: { name: input.hotelName, slug, userId },
+    });
+    orgId = org.id;
+
+    const trialEndsAt = new Date(now.getTime() + TRIAL_DAYS * DAY_MS);
+    await withTenant(org.id, (tx) =>
+      tx.tenant.create({
+        data: {
+          id: org.id,
+          slug,
+          name: input.hotelName,
+          status: 'TRIAL',
+          trialEndsAt,
+          timezone: 'America/Sao_Paulo',
+          checkInTime: '14:00',
+          checkOutTime: '11:00',
+        },
+      }),
+    );
+    return { userId, tenantId: org.id, slug };
+  } catch (error) {
+    // Compensação (tudo ou nada). Tabelas do Better Auth não têm RLS.
+    if (orgId) {
+      await db.member.deleteMany({ where: { organizationId: orgId } }).catch(() => undefined);
+      await db.organization.deleteMany({ where: { id: orgId } }).catch(() => undefined);
+    }
+    if (userId) {
+      await db.user.deleteMany({ where: { id: userId } }).catch(() => undefined);
+    }
+    if (isUniqueViolation(error)) throw new SlugTakenError(slug);
+    throw error;
+  }
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
+}
