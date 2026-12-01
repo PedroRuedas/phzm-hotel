@@ -6,6 +6,9 @@ const envSchema = z.object({
   BETTER_AUTH_SECRET: z.string().min(32),
   BETTER_AUTH_URL: z.url(),
   APP_URL: z.url(),
+  // Sem chave, os e-mails vão para o console (desenvolvimento e testes).
+  RESEND_API_KEY: z.string().min(1).optional(),
+  EMAIL_FROM: z.string().min(1).default('Phzm Hotel <nao-responda@phzm.com.br>'),
 });
 
 export type Env = z.infer<typeof envSchema>;

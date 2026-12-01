@@ -6,7 +6,9 @@ import { nextCookies } from 'better-auth/next-js';
 import { organization } from 'better-auth/plugins';
 
 import { getEnv } from '@/env';
+import { buildInvitationEmail } from '@/modules/invitations/invitation-email';
 import { db } from '@/server/db/client';
+import { getEmailSender } from '@/server/email/email';
 
 import { ac, organizationRoles } from './access-control';
 
@@ -33,6 +35,23 @@ function createAuth() {
         roles: organizationRoles,
         creatorRole: 'owner',
         allowUserToCreateOrganization: false,
+        // 7 dias (em segundos).
+        invitationExpiresIn: 60 * 60 * 24 * 7,
+        // Ids são UUID aleatórios (não adivinháveis) e o convite exige o e-mail
+        // do destinatário; sem isto o Better Auth exigiria e-mail verificado,
+        // pois enxerga o generateId customizado como "não opaco".
+        requireEmailVerificationOnInvitation: false,
+        async sendInvitationEmail(data) {
+          await getEmailSender().send(
+            buildInvitationEmail({
+              to: data.email,
+              hotelName: data.organization.name,
+              role: data.role,
+              invitationId: data.id,
+              appUrl: env.APP_URL,
+            }),
+          );
+        },
       }),
       // Deve ser o último plugin (exigência do Better Auth): grava cookies em Server Actions.
       nextCookies(),

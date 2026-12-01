@@ -1,0 +1,48 @@
+import { Resend } from 'resend';
+
+import { getEnv } from '@/env';
+
+export interface EmailMessage {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}
+
+export interface EmailSender {
+  send(msg: EmailMessage): Promise<void>;
+}
+
+/** Caixa de saída do remetente de console; os testes leem e limpam este array. */
+export const sentEmails: EmailMessage[] = [];
+
+const consoleSender: EmailSender = {
+  async send(msg) {
+    sentEmails.push(msg);
+    console.info(`[email] para=${msg.to} assunto="${msg.subject}"`);
+  },
+};
+
+function createResendSender(apiKey: string, from: string): EmailSender {
+  const resend = new Resend(apiKey);
+  return {
+    async send(msg) {
+      const { error } = await resend.emails.send({
+        from,
+        to: msg.to,
+        subject: msg.subject,
+        html: msg.html,
+        text: msg.text,
+      });
+      if (error) throw new Error(`Falha ao enviar e-mail: ${error.message}`);
+    },
+  };
+}
+
+/** Resend quando há RESEND_API_KEY; senão, console (desenvolvimento e testes). */
+export function getEmailSender(): EmailSender {
+  const env = getEnv();
+  return env.RESEND_API_KEY
+    ? createResendSender(env.RESEND_API_KEY, env.EMAIL_FROM)
+    : consoleSender;
+}
