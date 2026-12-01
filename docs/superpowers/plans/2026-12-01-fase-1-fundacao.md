@@ -5,11 +5,13 @@
 **Objetivo:** ao fim desta fase existe um repositório Next.js com Postgres e RLS, autenticação com hotéis (tenants), papéis e convites, log de auditoria, worker de jobs e CI verde. A prova central é um teste mostrando que um hotel não acessa dados de outro.
 
 **Arquitetura:**
+
 - Um monolito modular com dois processos (`web` Next.js e `worker` pg-boss) sobre o mesmo PostgreSQL.
 - O Better Auth gerencia usuários e organizações. Cada `organization` corresponde 1:1 a um `Tenant` (mesmo id).
 - Os dados de negócio ficam em tabelas com `tenant_id` e RLS forçado. A aplicação conecta com um papel sem `BYPASSRLS` e só acessa esses dados via `withTenant`.
 
 **Stack:**
+
 - Next.js 16.4 (App Router), TypeScript 5 estrito, pnpm.
 - Prisma 7.10 com `@prisma/adapter-pg`.
 - Better Auth 1.7 (plugin `organization`).
@@ -81,14 +83,16 @@ docs/design/design-system.md
 
 ---
 
-### Tarefa 1: Scaffold Next.js + qualidade
+### Task 1: Scaffold Next.js + qualidade
 
 **Arquivos:**
+
 - Criar (via create-next-app): `package.json`, `tsconfig.json`, `next.config.ts`, `src/app/*`
 - Criar: `vitest.config.ts`, `prettier.config.mjs`, `tests/unit/smoke.test.ts`
 - Modificar: `.gitignore` (já existe; manter as entradas e adicionar `src/generated/`, `playwright-report/`, `test-results/`)
 
 **Interfaces:**
+
 - Produz os scripts do `package.json` que todas as tarefas usam: `dev`, `build`, `start`, `lint`, `typecheck` (`tsc --noEmit`), `test` (`vitest run`), `test:unit` (`vitest run tests/unit`), `test:int` (`vitest run tests/integration`), `format`.
 
 - [ ] **Passo 1:** Rodar `pnpm dlx create-next-app@16.4.6 . --ts --app --src-dir --tailwind --eslint --import-alias "@/*" --use-pnpm --turbopack --yes` na raiz (a pasta já tem `docs/` e `.gitignore`; se o CLI recusar a pasta não vazia, gerar num diretório temporário do scratchpad e mover os arquivos). Ativar `strict` e `noUncheckedIndexedAccess` no `tsconfig.json`.
@@ -97,20 +101,26 @@ docs/design/design-system.md
   ```ts
   import { describe, it, expect } from 'vitest';
   import { APP_NAME } from '@/config/app';
-  describe('smoke', () => { it('exposes app name', () => { expect(APP_NAME).toBe('Phzm Hotel'); }); });
+  describe('smoke', () => {
+    it('exposes app name', () => {
+      expect(APP_NAME).toBe('Phzm Hotel');
+    });
+  });
   ```
 - [ ] **Passo 4:** `pnpm test:unit`. Esperado: FAIL (não encontra o módulo `@/config/app`).
 - [ ] **Passo 5:** Criar `src/config/app.ts` com `export const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME ?? 'Phzm Hotel'` (o nome é configurável, spec §17).
 - [ ] **Passo 6:** `pnpm test:unit && pnpm lint && pnpm typecheck && pnpm build`. Esperado: tudo passa.
 - [ ] **Passo 7:** Commit `chore: scaffold Next.js 16 com TS estrito, Vitest e Prettier`.
 
-### Tarefa 2: Postgres local e de teste sem Docker
+### Task 2: Postgres local e de teste sem Docker
 
 **Arquivos:**
+
 - Criar: `scripts/dev-db.ts`, `docker-compose.yml`, `tests/setup/global-setup.ts`, `tests/setup/db.ts`, `tests/integration/db-connection.test.ts`
 - Modificar: `vitest.config.ts` (adicionar o `globalSetup`, `fileParallelism: false` e `testTimeout: 30000` só para integração), `package.json` (scripts `db:dev`)
 
 **Interfaces:**
+
 - Produz:
   - `tests/setup/global-setup.ts`: se `TEST_DATABASE_URL` estiver definida (CI), usa essa URL. Senão, sobe o `embedded-postgres` em `.pg-data/test` na porta `54329`, usuário `postgres`, senha `postgres`, e define `process.env.TEST_DATABASE_OWNER_URL`. O teardown para o servidor.
   - `tests/setup/db.ts`: `ownerUrl(): string` e `appUrl(): string` (este último a partir da Tarefa 3).
@@ -122,13 +132,15 @@ docs/design/design-system.md
 - [ ] **Passo 5:** `pnpm test:int`. Esperado: PASS. Se `btree_gist` faltar nos binários, **parar e usar superpowers:systematic-debugging** antes de trocar de abordagem.
 - [ ] **Passo 6:** Commit `chore: postgres embutido para dev e testes`.
 
-### Tarefa 3: Prisma 7, schema inicial e papéis do banco
+### Task 3: Prisma 7, schema inicial e papéis do banco
 
 **Arquivos:**
+
 - Criar: `prisma.config.ts`, `prisma/schema.prisma`, `prisma/migrations/*_init/migration.sql`, `scripts/db-setup.sql`, `src/server/db/client.ts`, `tests/integration/db-roles.test.ts`
 - Modificar: `tests/setup/global-setup.ts` (rodar `db-setup.sql` + `prisma migrate deploy` contra o banco de teste), `package.json` (scripts `db:migrate`, `db:generate`, `postinstall: prisma generate`)
 
 **Interfaces:**
+
 - Produz:
   - `src/server/db/client.ts`: `export const db: PrismaClient`, usando `DATABASE_URL` (o papel da aplicação). Singleton em `globalThis` fora de produção.
   - `createPrismaClient(url: string): PrismaClient` para os testes.
@@ -150,18 +162,21 @@ docs/design/design-system.md
 - [ ] **Passo 5:** `pnpm test:int`. Esperado: PASS.
 - [ ] **Passo 6:** Commit `feat(db): prisma 7, schema inicial e papel de app sem bypass de RLS`.
 
-### Tarefa 4: RLS e `withTenant` (a prova de isolamento)
+### Task 4: RLS e `withTenant` (a prova de isolamento)
 
 **Arquivos:**
+
 - Criar: `src/server/db/tenant.ts`, `prisma/migrations/*_rls/migration.sql`, `tests/integration/tenant-isolation.test.ts`, `tests/setup/factories.ts`
 
 **Interfaces:**
+
 - Consome: `createPrismaClient`, `appUrl`, `ownerUrl`.
 - Produz:
   - `withTenant<T>(tenantId: string, fn: (tx: TenantTx) => Promise<T>, client?: PrismaClient): Promise<T>`. Abre `client.$transaction` interativa, executa `select set_config('app.tenant_id', ${tenantId}, true)` via `$executeRaw` (com parâmetro, nunca interpolando string) e chama `fn(tx)`.
   - `type TenantTx`: o client da transação.
   - `tests/setup/factories.ts`: `createTenantAsOwner(owner: pg.Client, overrides?): Promise<{id, slug}>`, que insere uma `organization` e um `tenant` pela conexão owner.
 - SQL (migration `rls`), aplicado a **toda** tabela com `tenant_id`, que nesta fase são `tenant` (comparando `id`) e `audit_log`:
+
   ```sql
   ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
   ALTER TABLE audit_log FORCE ROW LEVEL SECURITY;
@@ -169,6 +184,7 @@ docs/design/design-system.md
     USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
   ```
+
   Para `tenant`, a policy usa `id = current_setting(...)::uuid`.
   - Função `public.tenant_id_by_slug(p_slug text) returns uuid`, `SECURITY DEFINER`, `STABLE`, com `set search_path = public` e `GRANT EXECUTE ... TO phzm_app`. É usada por fluxos sem sessão.
 
@@ -188,12 +204,14 @@ docs/design/design-system.md
 - [ ] **Passo 5:** Adicionar uma regra ESLint `no-restricted-imports` proibindo importar `@/server/db/client` fora de `src/server/**` e `src/modules/**`. Documentar no `README` (seção Arquitetura) a regra "dados de tenant só via `withTenant`".
 - [ ] **Passo 6:** Commit `feat(db): RLS forçado por tenant e withTenant com testes de isolamento`.
 
-### Tarefa 5: Permissões por papel
+### Task 5: Permissões por papel
 
 **Arquivos:**
+
 - Criar: `src/server/auth/permissions.ts`, `tests/unit/permissions.test.ts`
 
 **Interfaces:**
+
 - Produz:
   - `type Role = 'owner' | 'manager' | 'front_desk' | 'housekeeping'`
   - `type Action = 'billing.manage' | 'members.manage' | 'members.manage_owner' | 'settings.manage' | 'finance.view' | 'reservations.write' | 'refunds.approve' | 'refunds.request' | 'guests.view_documents' | 'frontdesk.operate' | 'housekeeping.update' | 'guests.export_delete'`
@@ -216,13 +234,15 @@ docs/design/design-system.md
 - [ ] **Passo 4:** `pnpm test:unit`. Esperado: PASS (48 casos).
 - [ ] **Passo 5:** Commit `feat(auth): matriz de permissões por papel`.
 
-### Tarefa 6: Better Auth e cadastro do hotel
+### Task 6: Better Auth e cadastro do hotel
 
 **Arquivos:**
+
 - Criar: `src/server/auth/auth.ts`, `src/app/api/auth/[...all]/route.ts`, `src/modules/tenants/slug.ts`, `src/modules/tenants/register-hotel.ts`, `src/env.ts`, `tests/unit/slug.test.ts`, `tests/integration/register-hotel.test.ts`
 - Modificar: `prisma/schema.prisma` (conferir com `@better-auth/cli generate` e gerar uma migration se houver diferença)
 
 **Interfaces:**
+
 - Consome: `db`, `withTenant`, `Role`.
 - Produz:
   - `auth` (Better Auth). Plugins: `emailAndPassword` (mínimo de 10 caracteres) e `organization`, com papéis `owner`, `manager`, `front_desk` e `housekeeping` via `createAccessControl`. O `creatorRole` é `owner`.
@@ -252,12 +272,14 @@ docs/design/design-system.md
 - [ ] **Passo 4:** `pnpm test`. Esperado: PASS.
 - [ ] **Passo 5:** Commit `feat(auth): Better Auth com organizações e cadastro de hotel em trial de 30 dias`.
 
-### Tarefa 7: Sessão e contexto do hotel no servidor
+### Task 7: Sessão e contexto do hotel no servidor
 
 **Arquivos:**
+
 - Criar: `src/server/auth/session.ts`, `src/server/auth/errors.ts`, `tests/integration/session.test.ts`
 
 **Interfaces:**
+
 - Consome: `auth`, `can`, `Action`, `Role`.
 - Produz:
   - `requireSession(headers: Headers): Promise<{ userId: string; email: string }>`. Lança `UnauthorizedError`.
@@ -276,13 +298,15 @@ docs/design/design-system.md
 - [ ] **Passo 4:** Rodar. Esperado: PASS.
 - [ ] **Passo 5:** Commit `feat(auth): requireMembership com checagem de papel no servidor`.
 
-### Tarefa 8: Log de auditoria append-only
+### Task 8: Log de auditoria append-only
 
 **Arquivos:**
+
 - Criar: `src/modules/audit/audit.ts`, `prisma/migrations/*_audit_append_only/migration.sql`, `tests/integration/audit.test.ts`
 - Modificar: `src/modules/tenants/register-hotel.ts` (chamar `recordAudit`)
 
 **Interfaces:**
+
 - Consome: `withTenant`, `TenantTx`.
 - Produz: `recordAudit(tx: TenantTx, entry: { actorUserId: string | null; action: string; entity: string; entityId?: string; metadata?: Record<string, unknown>; ip?: string }): Promise<void>`. Recebe o `tx` para gravar na **mesma transação** da ação auditada.
 - SQL: `REVOKE UPDATE, DELETE ON audit_log FROM phzm_app;`
@@ -297,13 +321,15 @@ docs/design/design-system.md
 - [ ] **Passo 4:** Rodar. Esperado: PASS.
 - [ ] **Passo 5:** Commit `feat(audit): log de auditoria append-only na mesma transação`.
 
-### Tarefa 9: Convites de equipe e e-mail
+### Task 9: Convites de equipe e e-mail
 
 **Arquivos:**
+
 - Criar: `src/server/email/email.ts`, `src/modules/invitations/invitations.ts`, `tests/integration/invitations.test.ts`
 - Modificar: `src/env.ts` (`RESEND_API_KEY` opcional, `EMAIL_FROM`), `src/server/auth/auth.ts` (`sendInvitationEmail` usa `EmailSender`)
 
 **Interfaces:**
+
 - Consome: `auth`, `requireMembership`, `can`, `recordAudit`.
 - Produz:
   - `interface EmailSender { send(msg: { to: string; subject: string; html: string; text: string }): Promise<void> }`.
@@ -325,14 +351,16 @@ docs/design/design-system.md
 - [ ] **Passo 4:** Rodar. Esperado: PASS.
 - [ ] **Passo 5:** Commit `feat(team): convites por papel com e-mail e expiração`.
 
-### Tarefa 10: Identidade visual e telas de entrada
+### Task 10: Identidade visual e telas de entrada
 
 **Use a skill `frontend-design`** (pedido do usuário; se não estiver instalada, usar `design-taste-frontend`) antes desta tarefa, seguindo a direção da spec §13.
 
 **Arquivos:**
+
 - Criar: `docs/design/design-system.md`, `src/app/globals.css` (tokens), `components.json` + componentes shadcn (`button`, `input`, `label`, `card`, `form`, `sonner`), `src/app/(public)/page.tsx` (placeholder da landing), `src/app/(auth)/cadastro/page.tsx` + `actions.ts`, `src/app/(auth)/entrar/page.tsx`, `src/app/(app)/[tenantSlug]/layout.tsx` (shell: barra lateral no desktop, barra inferior no mobile, seletor de hotel), `src/app/(app)/[tenantSlug]/page.tsx` ("Hoje" vazio), `src/app/(app)/[tenantSlug]/equipe/page.tsx` (listar e convidar), `tests/e2e/signup.spec.ts`, `playwright.config.ts`
 
 **Interfaces:**
+
 - Consome: `registerHotel`, `requireMembership`, `listMyTenants`, `inviteMember`.
 - Produz:
   - Tokens CSS em `:root` e `.dark`: `--background` (areia/linho), `--foreground` (verde-mata), `--primary` (terracota), `--success` (sálvia), `--warning` (mostarda), `--radius`.
@@ -343,25 +371,27 @@ docs/design/design-system.md
   - preenche nome, e-mail, senha, "Pousada Água Viva";
   - envia;
   - espera a URL `/pousada-agua-viva`, o título com "Pousada Água Viva" e o texto "30 dias de teste".
-  Em seguida, num viewport de 390×844, confere que a barra inferior está visível e a lateral está oculta.
+    Em seguida, num viewport de 390×844, confere que a barra inferior está visível e a lateral está oculta.
 - [ ] **Passo 2:** `pnpm exec playwright test`. Esperado: FAIL.
 - [ ] **Passo 3:** Implementar as telas. A Server Action de cadastro valida com o mesmo schema Zod do `registerHotel` e mostra os erros de campo em português ("Este endereço já está em uso", "E-mail já cadastrado").
 - [ ] **Passo 4:** Rodar o E2E. Esperado: PASS. Depois, rodar `pnpm lint && pnpm typecheck && pnpm build`.
 - [ ] **Passo 5:** Commit `feat(ui): identidade visual, cadastro, login e shell responsivo`.
 
-### Tarefa 11: Worker de jobs (pg-boss)
+### Task 11: Worker de jobs (pg-boss)
 
 **Arquivos:**
+
 - Criar: `src/worker/boss.ts`, `src/worker/index.ts`, `src/worker/jobs/heartbeat.ts`, `tests/integration/worker.test.ts`
 - Modificar: `package.json` (scripts `worker:dev` = `tsx watch src/worker/index.ts`, `worker:build`, `worker:start`)
 
 **Interfaces:**
+
 - Produz:
   - `createBoss(connectionString: string): PgBoss` (schema `pgboss`, conexão owner, porque o pg-boss cria o próprio schema);
   - `registerJobs(boss: PgBoss, deps: JobDeps): Promise<void>`;
   - `type JobDeps = { now: () => Date }`;
   - `const QUEUES = { heartbeat: 'system.heartbeat' } as const`.
-  As próximas fases adicionam filas aqui. O `heartbeat` grava o último horário de execução numa tabela global `worker_heartbeat(id int pk, beat_at timestamptz)`, usada para o health check.
+    As próximas fases adicionam filas aqui. O `heartbeat` grava o último horário de execução numa tabela global `worker_heartbeat(id int pk, beat_at timestamptz)`, usada para o health check.
 
 - [ ] **Passo 1: Escrever o teste que falha:** `heartbeat job runs and updates worker_heartbeat` (iniciar o boss, `send(QUEUES.heartbeat)`, aguardar com polling até 10 s e conferir que `beat_at` está preenchido); `stop() resolves cleanly`.
 - [ ] **Passo 2:** Rodar. Esperado: FAIL.
@@ -369,13 +399,15 @@ docs/design/design-system.md
 - [ ] **Passo 4:** Rodar. Esperado: PASS.
 - [ ] **Passo 5:** Commit `feat(worker): pg-boss com heartbeat agendado`.
 
-### Tarefa 12: Variáveis de ambiente, README e CI
+### Task 12: Variáveis de ambiente, README e CI
 
 **Arquivos:**
+
 - Criar: `.env.example`, `README.md`, `.github/workflows/ci.yml`, `src/app/api/health/route.ts`, `tests/integration/health.test.ts`
 - Modificar: `tests/setup/global-setup.ts` (aceitar `TEST_DATABASE_URL` da CI)
 
 **Interfaces:**
+
 - Produz: `GET /api/health`, que responde `{ ok: true, db: 'up', worker: 'up' | 'stale' }`, com `stale` se o heartbeat tiver mais de 3 min.
 
 - [ ] **Passo 1: Escrever o teste que falha** `health.test.ts`, chamando o handler `GET` diretamente:
