@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { z } from 'zod';
 
+import { recordAudit } from '@/modules/audit/audit';
 import { getAuth } from '@/server/auth/auth';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
@@ -85,8 +86,9 @@ export async function registerHotel(
     orgId = org.id;
 
     const trialEndsAt = new Date(now.getTime() + TRIAL_DAYS * DAY_MS);
-    await withTenant(org.id, (tx) =>
-      tx.tenant.create({
+    // A auditoria entra na mesma transação do tenant: ou grava os dois, ou nenhum.
+    await withTenant(org.id, async (tx) => {
+      await tx.tenant.create({
         data: {
           id: org.id,
           slug,
@@ -97,8 +99,15 @@ export async function registerHotel(
           checkInTime: '14:00',
           checkOutTime: '11:00',
         },
-      }),
-    );
+      });
+      await recordAudit(tx, {
+        actorUserId: signUp.user.id,
+        action: 'tenant.created',
+        entity: 'tenant',
+        entityId: org.id,
+        metadata: { slug },
+      });
+    });
     return { userId, tenantId: org.id, slug };
   } catch (error) {
     // Compensação (tudo ou nada). Tabelas do Better Auth não têm RLS.

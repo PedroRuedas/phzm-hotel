@@ -48,23 +48,22 @@ describe('isolamento de tenant (RLS forçado)', () => {
   });
 
   it('cannot update other tenant rows', async () => {
-    const res = await withTenant(
-      A.id,
-      (tx) => tx.auditLog.updateMany({ where: { tenantId: B.id }, data: { action: 'hacked' } }),
-      appClient,
-    );
-    expect(res.count).toBe(0);
+    // audit_log é append-only (migration audit_append_only): o UPDATE nem chega ao RLS.
+    await expect(
+      withTenant(
+        A.id,
+        (tx) => tx.auditLog.updateMany({ where: { tenantId: B.id }, data: { action: 'hacked' } }),
+        appClient,
+      ),
+    ).rejects.toThrow(/permission denied/i);
     const { rows } = await owner.query('select action from audit_log where tenant_id = $1', [B.id]);
     expect(rows).toEqual([{ action: 'seed' }]);
   });
 
   it('cannot delete other tenant rows', async () => {
-    const res = await withTenant(
-      A.id,
-      (tx) => tx.auditLog.deleteMany({ where: { tenantId: B.id } }),
-      appClient,
-    );
-    expect(res.count).toBe(0);
+    await expect(
+      withTenant(A.id, (tx) => tx.auditLog.deleteMany({ where: { tenantId: B.id } }), appClient),
+    ).rejects.toThrow(/permission denied/i);
     const { rows } = await owner.query('select 1 from audit_log where tenant_id = $1', [B.id]);
     expect(rows).toHaveLength(1);
   });
