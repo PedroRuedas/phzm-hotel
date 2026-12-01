@@ -7,3 +7,10 @@ dist/
 coverage/
 .pg-data/
 *.log
+.claude/
+.superpowers/
+src/generated/
+playwright-report/
+test-results/
+*.tsbuildinfo
+next-env.d.ts
