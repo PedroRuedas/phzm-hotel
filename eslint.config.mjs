@@ -27,10 +27,11 @@ const eslintConfig = defineConfig([
     files: ['src/server/**', 'src/modules/**', 'tests/**'],
     rules: { 'no-restricted-imports': 'off' },
   },
-  // O heartbeat só toca worker_heartbeat (global, sem tenant). Jobs com dados de
-  // tenant devem usar withTenant, então o resto de src/worker segue restrito.
+  // O heartbeat e a purga só tocam tabelas globais (worker_heartbeat, rate_limit_hit; sem
+  // tenant). Jobs com dados de tenant devem usar withTenant, então o resto de src/worker
+  // segue restrito.
   {
-    files: ['src/worker/jobs/heartbeat.ts'],
+    files: ['src/worker/jobs/heartbeat.ts', 'src/worker/jobs/purge-rate-limit.ts'],
     rules: { 'no-restricted-imports': 'off' },
   },
   // Override default ignores of eslint-config-next.

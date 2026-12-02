@@ -43,6 +43,11 @@ describe('slugs reservados x rotas do app (I3)', () => {
       'reservas',
       'r',
       'p',
+      'icon',
+      'apple-icon',
+      'opengraph-image',
+      'twitter-image',
+      'manifest',
     ]) {
       expect(isReservedSlug(s), s).toBe(true);
     }
@@ -56,14 +61,14 @@ describe('slugs reservados x rotas do app (I3)', () => {
       readdirSync(p, { withFileTypes: true })
         .filter((d) => d.isDirectory())
         .map((d) => d.name);
-    const topLevel: string[] = [];
-    for (const name of dirs(appDir)) {
-      if (/^\(.*\)$/.test(name)) topLevel.push(...dirs(join(appDir, name)));
-      else topLevel.push(name);
-    }
-    const routes = topLevel.filter(
-      (n) => !n.startsWith('[') && !n.startsWith('_') && !n.startsWith('('),
-    );
+    // Desce recursivamente em pastas (grupo); as demais, exceto @slot, são segmentos de URL.
+    const topLevelRoutes = (p: string): string[] =>
+      dirs(p).flatMap((name) => {
+        if (/^\(.*\)$/.test(name)) return topLevelRoutes(join(p, name));
+        if (name.startsWith('@')) return [];
+        return [name];
+      });
+    const routes = topLevelRoutes(appDir).filter((n) => !n.startsWith('[') && !n.startsWith('_'));
     // Guarda do instrumento: uma listagem vazia não prova nada.
     expect(routes).toEqual(expect.arrayContaining(['api', 'cadastro', 'entrar', 'convite']));
     for (const r of routes) expect(isReservedSlug(r), r).toBe(true);

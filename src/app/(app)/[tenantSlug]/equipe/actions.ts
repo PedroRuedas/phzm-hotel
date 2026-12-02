@@ -52,7 +52,7 @@ export async function inviteAction(
     }
     if (error instanceof APIError && error.status === 'BAD_REQUEST') {
       return {
-        fieldErrors: { email: 'Este e-mail já está na equipe ou já tem um convite pendente.' },
+        fieldErrors: { email: 'Este e-mail já está na equipe.' },
       };
     }
     console.error('inviteAction: falha ao convidar', error);

@@ -27,6 +27,12 @@ const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'reservas',
   'r',
   'p',
+  // Arquivos de metadados do Next (`icon.tsx` etc.) viram rotas de topo.
+  'icon',
+  'apple-icon',
+  'opengraph-image',
+  'twitter-image',
+  'manifest',
 ]);
 
 /** Minúsculas, sem acento, só `a-z0-9` e hífens simples, até 48 caracteres. */

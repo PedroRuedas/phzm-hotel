@@ -39,20 +39,36 @@ export async function inviteMember(
   const input = inviteSchema.parse(rawInput);
   if (input.role === 'owner' && !can(role, 'members.manage_owner')) throw new ForbiddenError();
 
+  // O Better Auth cancela o convite pendente ao reconvidar (cancelPendingInvitationsOnReInvite);
+  // buscamos antes para auditar o cancelamento, já que a biblioteca não nos devolve quais foram.
+  const replaced = await db.invitation.findMany({
+    where: { organizationId: tenantId, email: input.email, status: 'pending' },
+    select: { id: true },
+  });
+
   const invitation = await getAuth().api.createInvitation({
     headers,
     body: { email: input.email, role: input.role, organizationId: tenantId },
   });
 
-  await withTenant(tenantId, (tx) =>
-    recordAudit(tx, {
+  await withTenant(tenantId, async (tx) => {
+    for (const old of replaced) {
+      await recordAudit(tx, {
+        actorUserId: userId,
+        action: 'member.invitation_canceled',
+        entity: 'invitation',
+        entityId: old.id,
+        metadata: { email: input.email, replacedBy: invitation.id },
+      });
+    }
+    await recordAudit(tx, {
       actorUserId: userId,
       action: 'member.invited',
       entity: 'invitation',
       entityId: invitation.id,
       metadata: { email: input.email, role: input.role },
-    }),
-  );
+    });
+  });
   return { invitationId: invitation.id };
 }
 

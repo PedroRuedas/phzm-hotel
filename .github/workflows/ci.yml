@@ -36,12 +36,12 @@ jobs:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # A versão do pnpm vem do campo packageManager do package.json.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -55,6 +55,14 @@ jobs:
       - run: pnpm typecheck
 
       - run: pnpm test
+
+      # Drift: o schema.prisma tem de bater com o que as migrations produzem (exit 2 se não).
+      - name: Criar banco shadow
+        run: psql "$TEST_DATABASE_URL" -c 'CREATE DATABASE phzm_shadow'
+
+      - run: pnpm db:drift
+        env:
+          SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/phzm_shadow
 
       - run: pnpm exec playwright install --with-deps chromium
 

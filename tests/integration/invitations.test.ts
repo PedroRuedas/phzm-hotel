@@ -202,4 +202,47 @@ describe('team invitations', () => {
     expect(rows.find((r) => r.id === second.invitationId)?.status).toBe('pending');
     expect(sentEmails).toHaveLength(2);
   });
+
+  it('owner can invite owner', async () => {
+    const h = await hotel('inv-oo');
+    const { invitationId } = await inviteMember(h.headers, h.slug, {
+      email: 'co-owner@example.com',
+      role: 'owner',
+    });
+    const { rows } = await owner.query<{ role: string; status: string }>(
+      'select role, status from invitation where id = $1',
+      [invitationId],
+    );
+    expect(rows).toEqual([{ role: 'owner', status: 'pending' }]);
+  });
+
+  it('re-invite writes invitation.canceled audit for the replaced invitation', async () => {
+    const h = await hotel('inv-rc');
+    const first = await inviteMember(h.headers, h.slug, {
+      email: 'again@example.com',
+      role: 'front_desk',
+    });
+    const second = await inviteMember(h.headers, h.slug, {
+      email: 'Again@Example.com',
+      role: 'manager',
+    });
+
+    const { rows } = await owner.query<{
+      actor_user_id: string;
+      entity: string;
+      entity_id: string;
+      metadata: unknown;
+    }>(
+      `select actor_user_id, entity, entity_id, metadata from audit_log
+       where tenant_id = $1 and action = 'member.invitation_canceled'`,
+      [h.tenantId],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      actor_user_id: h.userId,
+      entity: 'invitation',
+      entity_id: first.invitationId,
+      metadata: { email: 'again@example.com', replacedBy: second.invitationId },
+    });
+  });
 });

@@ -1,10 +1,12 @@
 import { PgBoss } from 'pg-boss';
 
 import { runHeartbeat } from './jobs/heartbeat';
+import { runPurgeRateLimit } from './jobs/purge-rate-limit';
 
 /** Filas do worker. As próximas fases adicionam as suas aqui. */
 export const QUEUES = {
   heartbeat: 'system.heartbeat',
+  purgeRateLimit: 'system.purge-rate-limit',
 } as const;
 
 /** Dependências injetadas nos handlers (relógio, e nas próximas fases, clientes externos). */
@@ -40,4 +42,10 @@ export async function registerJobs(
     await runHeartbeat(deps);
   });
   await boss.schedule(QUEUES.heartbeat, '* * * * *');
+
+  await boss.createQueue(QUEUES.purgeRateLimit);
+  await boss.work(QUEUES.purgeRateLimit, workOptions, async () => {
+    await runPurgeRateLimit(deps);
+  });
+  await boss.schedule(QUEUES.purgeRateLimit, '0 * * * *');
 }
