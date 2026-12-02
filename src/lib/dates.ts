@@ -23,6 +23,9 @@ function toUtcMs(d: string): number {
 
 function fromUtcMs(ms: number): LocalDate {
   const dt = new Date(ms);
+  if (!Number.isFinite(dt.getTime()) || dt.getUTCFullYear() < 0 || dt.getUTCFullYear() > 9999) {
+    throw new RangeError('Data fora do intervalo suportado');
+  }
   const y = String(dt.getUTCFullYear()).padStart(4, '0');
   const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
   const d = String(dt.getUTCDate()).padStart(2, '0');
@@ -35,6 +38,7 @@ export function parseLocalDate(s: string): LocalDate {
 }
 
 export function addDays(d: LocalDate, n: number): LocalDate {
+  if (!Number.isInteger(n)) throw new RangeError(`n deve ser inteiro: ${n}`);
   return fromUtcMs(toUtcMs(d) + n * DAY_MS);
 }
 

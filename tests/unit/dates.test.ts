@@ -36,6 +36,27 @@ describe('parseLocalDate', () => {
     expect(() => parseLocalDate('2026-1-01')).toThrow(RangeError);
     expect(() => parseLocalDate('2026-12-01T00:00')).toThrow(RangeError);
     expect(() => parseLocalDate('')).toThrow(RangeError);
+    expect(() => parseLocalDate(' 2026-01-01')).toThrow(RangeError);
+    expect(() => parseLocalDate('2026-1-5')).toThrow(RangeError);
+    expect(() => parseLocalDate('2026-01-01\n')).toThrow(RangeError);
+  });
+});
+
+describe('entradas inválidas nunca viram LocalDate', () => {
+  it('addDays recusa n não inteiro, NaN, Infinity e resultado fora do intervalo', () => {
+    const base = parseLocalDate('2026-12-02');
+    expect(() => addDays(base, 0.5)).toThrow(RangeError);
+    expect(() => addDays(base, NaN)).toThrow(RangeError);
+    expect(() => addDays(base, Infinity)).toThrow(RangeError);
+    expect(() => addDays(base, 1e12)).toThrow(RangeError);
+  });
+
+  it('fromDbDate recusa Date inválida', () => {
+    expect(() => fromDbDate(new Date(NaN))).toThrow(RangeError);
+  });
+
+  it('todayIn recusa fuso inexistente', () => {
+    expect(() => todayIn('Invalid/Zone', new Date('2026-12-02T00:00:00Z'))).toThrow(RangeError);
   });
 });
 
@@ -109,6 +130,7 @@ describe('toDbDate / fromDbDate', () => {
       expect(new Date('2026-12-02T00:00:00Z').getDate()).toBe(1);
 
       expect(fromDbDate(toDbDate(d('2026-12-02')))).toBe('2026-12-02');
+      expect(weekday(d('2026-12-04'))).toBe(5);
     });
   });
 });
