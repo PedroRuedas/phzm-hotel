@@ -45,6 +45,8 @@
 | D15 | Tarifas | Preço por noite pela regra mais específica (data manual > feriado > temporada > fim de semana > base). Adicional por hóspede extra, estadia mínima, planos tarifários, valores em centavos e snapshot por noite. |
 | D16 | Página pública | `https://<domínio>/<slug-do-hotel>`, mais um widget/botão "Reservar" para colar no site, no Instagram e no Google Perfil. Domínio próprio do hotel fica para depois do MVP. |
 | D17 | Autenticação | **Better Auth** no lugar de Auth.js (justificativa na seção 4). |
+| D18 | Ordem das fases (adendo de 2026-12-02, substitui parte de D1) | Sem cliente piloto, o núcleo vendável vem primeiro: **WhatsApp sai da Fase 4 e vai para a Fase 5**. A Fase 4 fica só com iCal e jobs (expiração, sync, alertas). A verificação da Meta leva semanas e corre em paralelo. Assim que o mapa e o iCal funcionarem, o dono do produto mostra o sistema a 3 a 5 pousadas; o que elas disserem reordena as Fases 5 e 6. |
+| D19 | Escolha da unidade (adendo de 2026-12-02) | O hóspede reserva por **tipo de quarto** e o sistema atribui a unidade. O hotel pode marcar um tipo como `guestPicksUnit` (ex.: chalés únicos): aí o site lista as unidades livres e o hóspede escolhe uma. |
 
 ## 3. Arquitetura
 
@@ -133,7 +135,7 @@ Convenções:
 
 | Entidade | Campos principais |
 |---|---|
-| `RoomType` | `name`, `description`, `photos[]`, `baseOccupancy`, `maxOccupancy`, `basePrice`, `extraAdultPrice`, `extraChildPrice`, `childMaxAge` |
+| `RoomType` | `name`, `description`, `photos[]`, `baseOccupancy`, `maxOccupancy`, `basePrice`, `extraAdultPrice`, `extraChildPrice`, `childMaxAge`, `guestPicksUnit` (D19) |
 | `Room` | `roomTypeId`, `name/number`, `floor?`, `active`, `housekeepingStatus` (CLEAN/DIRTY/CLEANING/MAINTENANCE) |
 | `RatePlan` | `roomTypeId`, `name`, `cancellationPolicy` (tipo, dias, % de reembolso), `discountPct`, `active`, `publicVisible` |
 | `PriceRule` | `roomTypeId`, `kind` (DATE_OVERRIDE/HOLIDAY/SEASON/WEEKEND), `startDate`, `endDate`, `weekdays?`, `amount` ou `pctAdjust`, `minStay?`, `name` |
@@ -408,7 +410,7 @@ A interface deve ter a cara de hospitalidade brasileira, acolhedora e calma, e n
   - `SENTRY_DSN`.
 - O README explica o setup local (Postgres embutido ou docker compose), as seeds de demonstração, como rodar o worker e o deploy.
 
-## 16. Fases de entrega (ordem mantida, D1)
+## 16. Fases de entrega (D1, ajustada por D18)
 
 1. **Fundação:**
    - repositório, Next.js, Tailwind e shadcn com tokens visuais;
@@ -430,11 +432,11 @@ A interface deve ter a cara de hospitalidade brasileira, acolhedora e calma, e n
    - OAuth MP e Pix MP com webhook idempotente;
    - Pix manual;
    - expiração, pagamento tardio, cancelamento, estorno e no-show.
-4. **iCal, WhatsApp e jobs:**
+4. **iCal e jobs:**
    - import/export iCal, conflitos e alerta de calendário desatualizado;
-   - templates e envio de WhatsApp com webhook de status;
-   - lembretes.
-5. **Check-in/out, governança e dashboard:**
+   - jobs agendados restantes (no-show sugerido, limpeza de rate limit).
+5. **WhatsApp, check-in/out, governança e dashboard:**
+   - templates e envio de WhatsApp com webhook de status, lembretes (D18);
    - pré-check-in, uploads e ficha;
    - integração FNRH;
    - folio;
