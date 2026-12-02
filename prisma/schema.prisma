@@ -157,6 +157,8 @@ model Tenant {
 
   organization Organization @relation(fields: [id], references: [id], onDelete: Cascade)
   auditLogs    AuditLog[]
+  roomTypes    RoomType[]
+  rooms        Room[]
 
   @@map("tenant")
 }
@@ -187,6 +189,57 @@ model RateLimitHit {
 
   @@index([key, hitAt])
   @@map("rate_limit_hit")
+}
+
+enum HousekeepingStatus {
+  CLEAN
+  DIRTY
+  CLEANING
+  MAINTENANCE
+
+  @@map("housekeeping_status")
+}
+
+/// Tipo de quarto (categoria vendável). Preços em centavos.
+model RoomType {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  name            String
+  description     String?
+  photos          String[]
+  baseOccupancy   Int      @map("base_occupancy")
+  maxOccupancy    Int      @map("max_occupancy")
+  basePrice       Int      @map("base_price")
+  extraAdultPrice Int      @default(0) @map("extra_adult_price")
+  extraChildPrice Int      @default(0) @map("extra_child_price")
+  childMaxAge     Int      @default(12) @map("child_max_age")
+  guestPicksUnit  Boolean  @default(false) @map("guest_picks_unit")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  rooms  Room[]
+
+  @@unique([tenantId, name])
+  @@map("room_type")
+}
+
+/// Unidade física (quarto). O nome é único por hotel.
+model Room {
+  id                 String             @id @default(uuid()) @db.Uuid
+  tenantId           String             @map("tenant_id") @db.Uuid
+  roomTypeId         String             @map("room_type_id") @db.Uuid
+  name               String
+  floor              String?
+  active             Boolean            @default(true)
+  housekeepingStatus HousekeepingStatus @default(CLEAN) @map("housekeeping_status")
+  sortOrder          Int                @default(0) @map("sort_order")
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  roomType RoomType @relation(fields: [roomTypeId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, name])
+  @@index([roomTypeId])
+  @@map("room")
 }
 
 /// Último batimento do worker de jobs (linha única, id = 1). Global: sem tenant e sem RLS.

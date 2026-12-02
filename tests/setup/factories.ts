@@ -35,6 +35,9 @@ export async function createTenantAsOwner(
  * então o owner apaga o log de auditoria antes, de propósito.
  */
 export async function deleteTenantAsOwner(owner: pg.Client, id: string): Promise<void> {
+  // room -> room_type -> tenant são RESTRICT: apaga dos filhos para os pais.
+  await owner.query('delete from room where tenant_id = $1', [id]);
+  await owner.query('delete from room_type where tenant_id = $1', [id]);
   await owner.query('delete from audit_log where tenant_id = $1', [id]);
   await owner.query('delete from organization where id = $1', [id]);
 }
@@ -46,4 +49,66 @@ export async function deleteTenantBySlugAsOwner(owner: pg.Client, slug: string):
     [slug],
   );
   for (const r of rows) await deleteTenantAsOwner(owner, r.id);
+}
+
+export interface RoomTypeOverrides {
+  name?: string;
+  basePrice?: number;
+  baseOccupancy?: number;
+  maxOccupancy?: number;
+}
+
+/** Cria um tipo de quarto pela conexão owner (ignora RLS). */
+export async function createRoomTypeAsOwner(
+  owner: pg.Client,
+  tenantId: string,
+  overrides: RoomTypeOverrides = {},
+): Promise<{ id: string; name: string }> {
+  const id = randomUUID();
+  const name = overrides.name ?? `Tipo ${id.slice(0, 8)}`;
+  await owner.query(
+    `insert into room_type (id, tenant_id, name, base_occupancy, max_occupancy, base_price)
+     values ($1, $2, $3, $4, $5, $6)`,
+    [
+      id,
+      tenantId,
+      name,
+      overrides.baseOccupancy ?? 2,
+      overrides.maxOccupancy ?? 3,
+      overrides.basePrice ?? 20000,
+    ],
+  );
+  return { id, name };
+}
+
+export interface RoomOverrides {
+  name?: string;
+  floor?: string | null;
+  active?: boolean;
+  sortOrder?: number;
+}
+
+/** Cria um quarto pela conexão owner (ignora RLS). */
+export async function createRoomAsOwner(
+  owner: pg.Client,
+  tenantId: string,
+  roomTypeId: string,
+  overrides: RoomOverrides = {},
+): Promise<{ id: string; name: string }> {
+  const id = randomUUID();
+  const name = overrides.name ?? `Quarto ${id.slice(0, 8)}`;
+  await owner.query(
+    `insert into room (id, tenant_id, room_type_id, name, floor, active, sort_order)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      id,
+      tenantId,
+      roomTypeId,
+      name,
+      overrides.floor ?? null,
+      overrides.active ?? true,
+      overrides.sortOrder ?? 0,
+    ],
+  );
+  return { id, name };
 }

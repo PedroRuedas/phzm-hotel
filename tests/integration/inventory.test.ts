@@ -1,0 +1,173 @@
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ZodError } from 'zod';
+
+import {
+  DuplicateNameError,
+  RoomHasFutureStaysError,
+  RoomTypeInUseError,
+  createRoom,
+  createRoomType,
+  deleteRoomType,
+  listInventory,
+  updateRoom,
+} from '@/modules/inventory/inventory';
+import { registerHotel } from '@/modules/tenants/register-hotel';
+import { getAuth } from '@/server/auth/auth';
+import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
+import { db } from '@/server/db/client';
+
+import { signInHeaders } from '../setup/auth';
+import { ownerUrl } from '../setup/db';
+import { createRoomAsOwner, createRoomTypeAsOwner } from '../setup/factories';
+
+const PASSWORD = 'senha-super-segura';
+let owner: pg.Client;
+
+beforeAll(async () => {
+  owner = new pg.Client(ownerUrl());
+  await owner.connect();
+});
+
+afterAll(async () => {
+  await owner.end();
+  await db.$disconnect();
+});
+
+async function hotel(tag: string) {
+  const email = `${tag}@example.com`;
+  const result = await registerHotel({
+    ownerName: 'Maria Souza',
+    email,
+    password: PASSWORD,
+    hotelName: `Hotel ${tag}`,
+    slug: `hotel-${tag}`,
+  });
+  return { ...result, slug: `hotel-${tag}`, headers: await signInHeaders(email, PASSWORD) };
+}
+
+async function member(tag: string, tenantId: string, role: string) {
+  const email = `${tag}@example.com`;
+  const res = await getAuth().api.signUpEmail({ body: { name: tag, email, password: PASSWORD } });
+  await owner.query(
+    `insert into member (id, organization_id, user_id, role, created_at) values (gen_random_uuid(), $1, $2, $3, now())`,
+    [tenantId, res.user.id, role],
+  );
+  return signInHeaders(email, PASSWORD);
+}
+
+const typeInput = {
+  name: 'Standard',
+  baseOccupancy: 2,
+  maxOccupancy: 3,
+  basePrice: 25000,
+};
+
+describe('inventory', () => {
+  it('owner creates room type and rooms, listInventory returns them grouped', async () => {
+    const h = await hotel('rooms-a');
+    const type = await createRoomType(h.headers, h.slug, typeInput);
+    await createRoom(h.headers, h.slug, { roomTypeId: type.id, name: '102', sortOrder: 2 });
+    await createRoom(h.headers, h.slug, { roomTypeId: type.id, name: '101', sortOrder: 1 });
+    await createRoom(h.headers, h.slug, { roomTypeId: type.id, name: '100', sortOrder: 2 });
+
+    const list = await listInventory(h.headers, h.slug);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ name: 'Standard', basePrice: 25000, extraAdultPrice: 0 });
+    expect(list[0]!.rooms.map((r) => r.name)).toEqual(['101', '100', '102']);
+    expect(list[0]!.rooms[0]).toMatchObject({ active: true, housekeepingStatus: 'CLEAN' });
+  });
+
+  it('front_desk cannot create room type → ForbiddenError', async () => {
+    const h = await hotel('rooms-b');
+    const fd = await member('rooms-b-fd', h.tenantId, 'front_desk');
+    await expect(createRoomType(fd, h.slug, typeInput)).rejects.toBeInstanceOf(ForbiddenError);
+    // mas pode listar
+    await expect(listInventory(fd, h.slug)).resolves.toEqual([]);
+  });
+
+  it("tenant B cannot see or update A's rooms", async () => {
+    const a = await hotel('rooms-c-a');
+    const b = await hotel('rooms-c-b');
+    const type = await createRoomTypeAsOwner(owner, a.tenantId);
+    const room = await createRoomAsOwner(owner, a.tenantId, type.id, { name: '1' });
+
+    expect(await listInventory(b.headers, b.slug)).toEqual([]);
+    await expect(
+      updateRoom(b.headers, b.slug, { id: room.id, name: 'hack' }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(deleteRoomType(b.headers, b.slug, type.id)).rejects.toBeInstanceOf(NotFoundError);
+    const { rows } = await owner.query('select name from room where id = $1', [room.id]);
+    expect(rows[0].name).toBe('1');
+  });
+
+  it('maxOccupancy < baseOccupancy → ZodError', async () => {
+    const h = await hotel('rooms-d');
+    await expect(
+      createRoomType(h.headers, h.slug, { ...typeInput, baseOccupancy: 3, maxOccupancy: 2 }),
+    ).rejects.toBeInstanceOf(ZodError);
+  });
+
+  it('duplicate room name in same hotel → friendly error; allowed in another hotel', async () => {
+    const a = await hotel('rooms-e-a');
+    const b = await hotel('rooms-e-b');
+    const ta = await createRoomType(a.headers, a.slug, typeInput);
+    const tb = await createRoomType(b.headers, b.slug, typeInput);
+    await createRoom(a.headers, a.slug, { roomTypeId: ta.id, name: '101' });
+
+    const err = await createRoom(a.headers, a.slug, { roomTypeId: ta.id, name: '101' }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(DuplicateNameError);
+    expect((err as Error).message).toBe('Já existe um quarto com esse nome.');
+    await expect(createRoomType(a.headers, a.slug, typeInput)).rejects.toThrow(
+      'Já existe um tipo de quarto com esse nome.',
+    );
+
+    await expect(
+      createRoom(b.headers, b.slug, { roomTypeId: tb.id, name: '101' }),
+    ).resolves.toBeDefined();
+  });
+
+  it('deleteRoomType with rooms → RoomTypeInUseError; without rooms → ok', async () => {
+    const h = await hotel('rooms-f');
+    const used = await createRoomType(h.headers, h.slug, typeInput);
+    const free = await createRoomType(h.headers, h.slug, { ...typeInput, name: 'Suíte' });
+    await createRoom(h.headers, h.slug, { roomTypeId: used.id, name: '1' });
+
+    await expect(deleteRoomType(h.headers, h.slug, used.id)).rejects.toBeInstanceOf(
+      RoomTypeInUseError,
+    );
+    await deleteRoomType(h.headers, h.slug, free.id);
+    const list = await listInventory(h.headers, h.slug);
+    expect(list.map((t) => t.name)).toEqual(['Standard']);
+  });
+
+  it('audit room_type.created written', async () => {
+    const h = await hotel('rooms-g');
+    const type = await createRoomType(h.headers, h.slug, typeInput);
+    const { rows } = await owner.query(
+      `select entity, entity_id from audit_log where tenant_id = $1 and action = 'room_type.created'`,
+      [h.tenantId],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ entity: 'room_type', entity_id: type.id });
+  });
+
+  it('database CHECKs reject invalid occupancy and negative prices', async () => {
+    const h = await hotel('rooms-h');
+    const insert = (base: number, max: number, price: number) =>
+      owner.query(
+        `insert into room_type (id, tenant_id, name, base_occupancy, max_occupancy, base_price)
+         values (gen_random_uuid(), $1, gen_random_uuid()::text, $2, $3, $4)`,
+        [h.tenantId, base, max, price],
+      );
+    await expect(insert(0, 2, 100)).rejects.toThrow(/room_type_base_occupancy_check/);
+    await expect(insert(3, 2, 100)).rejects.toThrow(/room_type_max_occupancy_check/);
+    await expect(insert(1, 2, -1)).rejects.toThrow(/room_type_prices_check/);
+  });
+
+  it('declares RoomHasFutureStaysError', () => {
+    expect(new RoomHasFutureStaysError().code).toBe('ROOM_HAS_FUTURE_STAYS');
+  });
+});

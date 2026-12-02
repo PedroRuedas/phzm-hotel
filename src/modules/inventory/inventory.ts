@@ -1,0 +1,244 @@
+import { z } from 'zod';
+
+import { recordAudit } from '@/modules/audit/audit';
+import { NotFoundError } from '@/server/auth/errors';
+import { requireMembership } from '@/server/auth/session';
+import { withTenant } from '@/server/db/tenant';
+
+export class RoomTypeInUseError extends Error {
+  readonly code = 'ROOM_TYPE_IN_USE' as const;
+  constructor(message = 'Este tipo de quarto ainda tem quartos. Mova ou remova os quartos antes.') {
+    super(message);
+    this.name = 'RoomTypeInUseError';
+  }
+}
+
+/** Lançado ao desativar/remover um quarto com estadias futuras (checagem entra na Tarefa 8). */
+export class RoomHasFutureStaysError extends Error {
+  readonly code = 'ROOM_HAS_FUTURE_STAYS' as const;
+  constructor(message = 'Este quarto tem reservas futuras. Mova ou cancele as reservas antes.') {
+    super(message);
+    this.name = 'RoomHasFutureStaysError';
+  }
+}
+
+export class DuplicateNameError extends Error {
+  readonly code = 'DUPLICATE_NAME' as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'DuplicateNameError';
+  }
+}
+
+const ROOM_DUPLICATE = 'Já existe um quarto com esse nome.';
+const ROOM_TYPE_DUPLICATE = 'Já existe um tipo de quarto com esse nome.';
+
+const cents = z.number().int().min(0);
+
+const roomTypeBase = z.object({
+  name: z.string().trim().min(1).max(80),
+  description: z.string().trim().max(2000).nullish(),
+  photos: z.array(z.url()).max(20).default([]),
+  baseOccupancy: z.number().int().min(1).max(50),
+  maxOccupancy: z.number().int().min(1).max(50),
+  basePrice: cents,
+  extraAdultPrice: cents.default(0),
+  extraChildPrice: cents.default(0),
+  childMaxAge: z.number().int().min(0).max(17).default(12),
+  guestPicksUnit: z.boolean().default(false),
+});
+
+const maxAtLeastBase = {
+  message: 'A ocupação máxima não pode ser menor que a ocupação base.',
+  path: ['maxOccupancy'],
+};
+
+const roomTypeSchema = roomTypeBase.refine(
+  (v) => v.maxOccupancy >= v.baseOccupancy,
+  maxAtLeastBase,
+);
+
+const roomFields = z.object({
+  roomTypeId: z.uuid(),
+  name: z.string().trim().min(1).max(40),
+  floor: z.string().trim().max(20).nullish(),
+  sortOrder: z.number().int().min(0).max(100000).default(0),
+});
+
+export type RoomTypeInput = z.input<typeof roomTypeSchema>;
+export type RoomInput = z.input<typeof roomFields>;
+export type RoomTypeUpdateInput = Partial<RoomTypeInput> & { id: string };
+export type RoomUpdateInput = Partial<RoomInput> & { id: string; active?: boolean };
+
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
+}
+
+async function mapUnique<T>(message: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (isUniqueViolation(error)) throw new DuplicateNameError(message);
+    throw error;
+  }
+}
+
+export async function createRoomType(
+  headers: Headers,
+  tenantSlug: string,
+  rawInput: RoomTypeInput,
+): Promise<{ id: string }> {
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
+  const input = roomTypeSchema.parse(rawInput);
+  return mapUnique(ROOM_TYPE_DUPLICATE, () =>
+    withTenant(tenantId, async (tx) => {
+      const created = await tx.roomType.create({
+        data: { ...input, description: input.description ?? null, tenantId },
+        select: { id: true },
+      });
+      await recordAudit(tx, {
+        actorUserId: userId,
+        action: 'room_type.created',
+        entity: 'room_type',
+        entityId: created.id,
+        metadata: { name: input.name },
+      });
+      return created;
+    }),
+  );
+}
+
+export async function updateRoomType(
+  headers: Headers,
+  tenantSlug: string,
+  rawInput: RoomTypeUpdateInput,
+): Promise<void> {
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
+  const { id, ...patch } = z.object({ id: z.uuid() }).and(roomTypeBase.partial()).parse(rawInput);
+  await mapUnique(ROOM_TYPE_DUPLICATE, () =>
+    withTenant(tenantId, async (tx) => {
+      const current = await tx.roomType.findUnique({ where: { id } });
+      if (!current) throw new NotFoundError();
+      // O resultado mesclado precisa continuar válido (ex.: max >= base).
+      // (o schema descarta as chaves que não são dele: id, tenantId, createdAt.)
+      const merged = roomTypeSchema.parse({ ...current, ...patch });
+      await tx.roomType.update({
+        where: { id },
+        data: { ...merged, description: merged.description ?? null },
+      });
+      await recordAudit(tx, {
+        actorUserId: userId,
+        action: 'room_type.updated',
+        entity: 'room_type',
+        entityId: id,
+        metadata: { fields: Object.keys(patch) },
+      });
+    }),
+  );
+}
+
+export async function deleteRoomType(
+  headers: Headers,
+  tenantSlug: string,
+  roomTypeId: string,
+): Promise<void> {
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
+  const id = z.uuid().parse(roomTypeId);
+  await withTenant(tenantId, async (tx) => {
+    const type = await tx.roomType.findUnique({ where: { id }, select: { name: true } });
+    if (!type) throw new NotFoundError();
+    if ((await tx.room.count({ where: { roomTypeId: id } })) > 0) throw new RoomTypeInUseError();
+    await tx.roomType.delete({ where: { id } });
+    await recordAudit(tx, {
+      actorUserId: userId,
+      action: 'room_type.deleted',
+      entity: 'room_type',
+      entityId: id,
+      metadata: { name: type.name },
+    });
+  });
+}
+
+export async function createRoom(
+  headers: Headers,
+  tenantSlug: string,
+  rawInput: RoomInput,
+): Promise<{ id: string }> {
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
+  const input = roomFields.parse(rawInput);
+  return mapUnique(ROOM_DUPLICATE, () =>
+    withTenant(tenantId, async (tx) => {
+      // Sob RLS, um tipo de outro hotel é invisível.
+      const type = await tx.roomType.findUnique({
+        where: { id: input.roomTypeId },
+        select: { id: true },
+      });
+      if (!type) throw new NotFoundError();
+      const created = await tx.room.create({
+        data: { ...input, floor: input.floor ?? null, tenantId },
+        select: { id: true },
+      });
+      await recordAudit(tx, {
+        actorUserId: userId,
+        action: 'room.created',
+        entity: 'room',
+        entityId: created.id,
+        metadata: { name: input.name, roomTypeId: input.roomTypeId },
+      });
+      return created;
+    }),
+  );
+}
+
+export async function updateRoom(
+  headers: Headers,
+  tenantSlug: string,
+  rawInput: RoomUpdateInput,
+): Promise<void> {
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
+  const { id, active, ...patch } = z
+    .object({ id: z.uuid(), active: z.boolean().optional() })
+    .and(roomFields.partial())
+    .parse(rawInput);
+  await mapUnique(ROOM_DUPLICATE, () =>
+    withTenant(tenantId, async (tx) => {
+      const current = await tx.room.findUnique({ where: { id }, select: { id: true } });
+      if (!current) throw new NotFoundError();
+      if (patch.roomTypeId) {
+        const type = await tx.roomType.findUnique({
+          where: { id: patch.roomTypeId },
+          select: { id: true },
+        });
+        if (!type) throw new NotFoundError();
+      }
+      await tx.room.update({
+        where: { id },
+        data: {
+          ...patch,
+          ...(patch.floor !== undefined ? { floor: patch.floor ?? null } : {}),
+          ...(active !== undefined ? { active } : {}),
+        },
+      });
+      await recordAudit(tx, {
+        actorUserId: userId,
+        action: 'room.updated',
+        entity: 'room',
+        entityId: id,
+        metadata: {
+          fields: Object.keys({ ...patch, ...(active !== undefined ? { active } : {}) }),
+        },
+      });
+    }),
+  );
+}
+
+/** Tipos com seus quartos; quartos por `sortOrder` e depois `name`. Exige só vínculo ao hotel. */
+export async function listInventory(headers: Headers, tenantSlug: string) {
+  const { tenantId } = await requireMembership(headers, tenantSlug);
+  return withTenant(tenantId, (tx) =>
+    tx.roomType.findMany({
+      orderBy: { name: 'asc' },
+      include: { rooms: { orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] } },
+    }),
+  );
+}
