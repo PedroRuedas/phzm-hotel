@@ -82,7 +82,7 @@ tests/setup/factories.ts                              (createRoomTypeAsOwner, cr
 
 ---
 
-### Tarefa 0: Pendências da Fase 1 que a revisão empurrou para cá
+### Task 0: Pendências da Fase 1 que a revisão empurrou para cá
 
 **Arquivos:** `.github/workflows/ci.yml`, `package.json`, `tests/unit/slug.test.ts`, `src/modules/tenants/slug.ts`, `src/modules/invitations/invitations.ts`, `tests/integration/invitations.test.ts`, `src/app/(app)/[tenantSlug]/equipe/actions.ts`, `src/worker/jobs/purge-rate-limit.ts`, `src/worker/index.ts`, `tests/integration/worker.test.ts`
 
@@ -96,7 +96,7 @@ tests/setup/factories.ts                              (createRoomTypeAsOwner, cr
 - [ ] **Passo 6:** Implementar `QUEUES.purgeRateLimit = 'system.purge-rate-limit'`, agendado de hora em hora (`'0 * * * *'`), com o handler recebendo `JobDeps.now`.
 - [ ] **Passo 7:** `pnpm lint && pnpm typecheck && pnpm test`. Commit `chore: pendências da revisão da Fase 1 (CI, drift, slugs, auditoria de reconvite, purga do rate limit)`.
 
-### Tarefa 1: Guarda estrutural de RLS
+### Task 1: Guarda estrutural de RLS
 
 **Arquivos:** `tests/integration/rls-structure.test.ts`
 
@@ -108,7 +108,7 @@ tests/setup/factories.ts                              (createRoomTypeAsOwner, cr
 - [ ] **Passo 2:** Rodar. Esperado: o primeiro já passa (audit_log e tenant cumprem as regras depois do I1). O segundo falha até o checker existir.
 - [ ] **Passo 3:** Implementar o checker com consultas a `pg_class`, `pg_policy` e `pg_constraint`. Rodar: PASS. Commit `test(db): guarda estrutural de RLS e FK RESTRICT para toda tabela de tenant`.
 
-### Tarefa 2: Datas locais
+### Task 2: Datas locais
 
 **Arquivos:** `src/lib/dates.ts`, `tests/unit/dates.test.ts`
 
@@ -133,7 +133,7 @@ tests/setup/factories.ts                              (createRoomTypeAsOwner, cr
   - ida e volta `toDbDate`/`fromDbDate` mantém a data **com `process.env.TZ = 'Asia/Tokyo'`** (obs. 0050: observar sob ambiente não padrão).
 - [ ] **Passo 2:** Rodar (FAIL), implementar, rodar (PASS). Commit `feat(dates): LocalDate e aritmética de datas sem fuso`.
 
-### Tarefa 3: Feriados nacionais
+### Task 3: Feriados nacionais
 
 **Arquivos:** `src/modules/rates/holidays.ts`, `tests/unit/holidays.test.ts`
 
@@ -152,7 +152,7 @@ tests/setup/factories.ts                              (createRoomTypeAsOwner, cr
   - `2026-11-20` está presente.
 - [ ] **Passo 2:** Rodar (FAIL), implementar, rodar (PASS). Commit `feat(rates): feriados nacionais calculados (fixos e móveis)`.
 
-### Tarefa 4: Inventário (tipos de quarto e quartos)
+### Task 4: Inventário (tipos de quarto e quartos)
 
 **Arquivos:** `prisma/schema.prisma`, `prisma/migrations/<ts>_inventory/migration.sql`, `src/modules/inventory/inventory.ts`, `tests/integration/inventory.test.ts`, `tests/setup/factories.ts`
 
@@ -181,7 +181,7 @@ tests/setup/factories.ts                              (createRoomTypeAsOwner, cr
 - [ ] **Passo 4:** Rodar estes testes, `rls-structure` e `pnpm db:drift`. Esperado: PASS e drift vazio.
 - [ ] **Passo 5:** Commit `feat(inventory): tipos de quarto e quartos com RLS`.
 
-### Tarefa 5: Planos tarifários, regras de preço e feriados locais
+### Task 5: Planos tarifários, regras de preço e feriados locais
 
 **Arquivos:** `prisma/schema.prisma`, `prisma/migrations/<ts>_rates/migration.sql`, `src/modules/rates/rates.ts`, `tests/integration/rates.test.ts`
 
@@ -209,7 +209,7 @@ tests/setup/factories.ts                              (createRoomTypeAsOwner, cr
   - `isolation: B cannot list A's rules`.
 - [ ] **Passo 2:** FAIL → implementar → PASS, mais `rls-structure` e `db:drift`. Commit `feat(rates): planos tarifários, regras de preço e feriados locais`.
 
-### Tarefa 6: Motor de tarifas `quoteStay`
+### Task 6: Motor de tarifas `quoteStay`
 
 **Arquivos:** `src/modules/rates/quote.ts`, `tests/unit/quote.test.ts`
 
@@ -254,7 +254,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
 - [ ] **Passo 3:** Implementar `quoteStay` como função pura, sem I/O.
 - [ ] **Passo 4:** PASS. Commit `feat(rates): motor de tarifas quoteStay`.
 
-### Tarefa 7: Schema de reservas e a trava anti-overbooking
+### Task 7: Schema de reservas e a trava anti-overbooking
 
 **Arquivos:** `prisma/schema.prisma`, `prisma/migrations/<ts>_reservations/migration.sql`, `tests/integration/occupancy-constraint.test.ts`
 
@@ -297,7 +297,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
   - `pg_constraint has no_overlap of type 'x'`.
 - [ ] **Passo 2:** FAIL → schema e migration → PASS, mais `rls-structure` e `db:drift`. Commit `feat(db): reservas, estadias, bloqueios e EXCLUDE anti-overbooking`.
 
-### Tarefa 8: Serviço de ocupação e disponibilidade
+### Task 8: Serviço de ocupação e disponibilidade
 
 **Arquivos:** `src/modules/reservations/occupancy.ts`, `tests/integration/occupancy.test.ts`, `src/modules/inventory/inventory.ts` (checagem de estadias futuras)
 
@@ -319,7 +319,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
   - `deactivating a room with a future stay → RoomHasFutureStaysError; with only past stays → ok` (Review Focus 4).
 - [ ] **Passo 2:** FAIL → implementar → PASS. Commit `feat(reservations): ocupação com savepoint, reshape e disponibilidade`.
 
-### Tarefa 9: Reserva de balcão (inclusive grupo)
+### Task 9: Reserva de balcão (inclusive grupo)
 
 **Arquivos:** `src/modules/reservations/code.ts`, `src/modules/reservations/desk.ts`, `tests/unit/reservation-code.test.ts`, `tests/integration/desk-reservations.test.ts`
 
@@ -346,7 +346,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
   - `audit reservation.created with code in metadata`.
 - [ ] **Passo 2:** FAIL → implementar → PASS. Commit `feat(reservations): reserva de balcão com grupo tudo-ou-nada e snapshot de preço`.
 
-### Tarefa 10: Mover, estender e cancelar
+### Task 10: Mover, estender e cancelar
 
 **Arquivos:** `src/modules/reservations/desk.ts`, `tests/integration/desk-reservations.test.ts`
 
@@ -368,7 +368,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
   - `cannot move a CANCELLED reservation`.
 - [ ] **Passo 2:** FAIL → implementar → PASS. Commit `feat(reservations): mover, estender e cancelar com prévia de preço`.
 
-### Tarefa 11: Bloqueios de manutenção
+### Task 11: Bloqueios de manutenção
 
 **Arquivos:** `src/modules/reservations/blocks.ts`, `tests/integration/blocks.test.ts`
 
@@ -384,7 +384,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
   - `housekeeping → ForbiddenError`.
 - [ ] **Passo 2:** FAIL → implementar → PASS. Commit `feat(reservations): bloqueios de manutenção`.
 
-### Tarefa 12: Pagamentos manuais no balcão
+### Task 12: Pagamentos manuais no balcão
 
 **Arquivos:** `src/modules/reservations/payments.ts`, `tests/integration/payments.test.ts`
 
@@ -400,7 +400,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
   - `isolation: B cannot record on A's reservation → NotFoundError`.
 - [ ] **Passo 2:** FAIL → implementar → PASS. Commit `feat(reservations): pagamentos manuais e saldo`.
 
-### Tarefa 13: Consulta do mapa
+### Task 13: Consulta do mapa
 
 **Arquivos:** `src/modules/reservations/map-view.ts`, `tests/integration/map-view.test.ts`
 
@@ -430,7 +430,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
   - `housekeeping → ForbiddenError`.
 - [ ] **Passo 2:** FAIL → implementar → PASS. Commit `feat(reservations): consulta do mapa no fuso do hotel`.
 
-### Tarefa 14: Telas de quartos e tarifas
+### Task 14: Telas de quartos e tarifas
 
 **Antes da tarefa, usar a skill `frontend-design`** (ou `design-taste-frontend`), seguindo `docs/design/design-system.md`.
 
@@ -452,7 +452,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
   - E2E: o owner cria o tipo "Suíte Mar" (base R$ 250, 2 a 3 pessoas), os quartos "101" e "102" e uma regra de fim de semana de R$ 320, e vê R$ 320 numa sexta da prévia. No viewport de 390×844, os formulários continuam usáveis.
 - [ ] **Passo 2:** FAIL → implementar → PASS; depois `pnpm lint && pnpm typecheck && pnpm build`. Commit `feat(ui): telas de quartos e tarifas com prévia de preço`.
 
-### Tarefa 15: Mapa de reservas (desktop e celular)
+### Task 15: Mapa de reservas (desktop e celular)
 
 **Usar `frontend-design`.** Seguir a spec §9.3 e §13.
 
@@ -481,7 +481,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
   - num viewport de 390×844, a lista mostra a reserva no dia 10 com a ação "Mover".
 - [ ] **Passo 2:** FAIL → implementar → PASS, mais `actions-auth`, lint, typecheck e build. Commit `feat(ui): mapa de reservas com arrastar, bloqueios e lista mobile`.
 
-### Tarefa 16: Nova reserva e ficha da reserva
+### Task 16: Nova reserva e ficha da reserva
 
 **Usar `frontend-design`.**
 
@@ -498,7 +498,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
 - [ ] **Passo 1: Escrever o E2E que falha:** pelo mapa, arrastar uma faixa vazia em 102 → o formulário vem preenchido → informar o hóspede → criar → a ficha mostra o código e o saldo igual ao total → registrar um pagamento em dinheiro do valor total → saldo R$ 0,00 → voltar ao mapa e ver a barra com a borda de "pago".
 - [ ] **Passo 2:** FAIL → implementar → PASS, mais `actions-auth`, lint, typecheck e build. Commit `feat(ui): nova reserva de balcão e ficha com pagamentos`.
 
-### Tarefa 17: Verificação da fase e documentação
+### Task 17: Verificação da fase e documentação
 
 **Arquivos:** `README.md`, `.env.example` (sem variáveis novas esperadas; conferir) e `scripts/seed-demo.ts`, com o script `db:seed` (hotel demo com 2 tipos, 6 quartos, regras e 5 reservas, para mostrar às pousadas).
 
