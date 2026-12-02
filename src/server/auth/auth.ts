@@ -44,6 +44,10 @@ function createAuth() {
         roles: organizationRoles,
         creatorRole: 'owner',
         allowUserToCreateOrganization: false,
+        // Excluir hotel é um job deliberado de offboarding (LGPD: anonimizar), nunca uma chamada de API.
+        disableOrganizationDeletion: true,
+        // Reenviar convite para um e-mail pendente cancela o anterior (permite tentar de novo se o e-mail falhou).
+        cancelPendingInvitationsOnReInvite: true,
         // 7 dias (em segundos).
         invitationExpiresIn: 60 * 60 * 24 * 7,
         // Ids são UUID aleatórios (não adivinháveis) e o convite exige o e-mail

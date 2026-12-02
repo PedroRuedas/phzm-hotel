@@ -11,6 +11,7 @@ import { getAuth } from '@/server/auth/auth';
 import { db } from '@/server/db/client';
 
 import { ownerUrl } from '../setup/db';
+import { deleteTenantBySlugAsOwner } from '../setup/factories';
 
 /** redirect() do Next lança um erro cujo digest carrega o destino. */
 async function redirectTarget(run: () => Promise<unknown>): Promise<string> {
@@ -36,7 +37,7 @@ describe('signupAction', () => {
   });
 
   afterAll(async () => {
-    await owner.query('delete from organization where slug = $1', [slug]);
+    await deleteTenantBySlugAsOwner(owner, slug);
     await owner.query('delete from "user" where email = $1', [email]);
     await owner.query(`delete from rate_limit_hit where key in ($1, $2, $3)`, [
       'signup:ip:198.51.100.23',

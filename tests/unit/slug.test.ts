@@ -26,3 +26,46 @@ describe('isReservedSlug', () => {
     expect(isReservedSlug('pousada-agua-viva')).toBe(false);
   });
 });
+
+describe('slugs reservados x rotas do app (I3)', () => {
+  it('reserva convite e os nomes de rota futuros', () => {
+    for (const s of [
+      'convite',
+      'conta',
+      'ajuda',
+      'suporte',
+      'login',
+      'signup',
+      'www',
+      'health',
+      'robots',
+      'sitemap',
+      'reservas',
+      'r',
+      'p',
+    ]) {
+      expect(isReservedSlug(s), s).toBe(true);
+    }
+  });
+
+  it('todo diretório de rota de topo em src/app (inclusive dentro de grupos) é reservado', async () => {
+    const { readdirSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const appDir = join(process.cwd(), 'src', 'app');
+    const dirs = (p: string) =>
+      readdirSync(p, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name);
+    const topLevel: string[] = [];
+    for (const name of dirs(appDir)) {
+      if (/^\(.*\)$/.test(name)) topLevel.push(...dirs(join(appDir, name)));
+      else topLevel.push(name);
+    }
+    const routes = topLevel.filter(
+      (n) => !n.startsWith('[') && !n.startsWith('_') && !n.startsWith('('),
+    );
+    // Guarda do instrumento: uma listagem vazia não prova nada.
+    expect(routes).toEqual(expect.arrayContaining(['api', 'cadastro', 'entrar', 'convite']));
+    for (const r of routes) expect(isReservedSlug(r), r).toBe(true);
+  });
+});

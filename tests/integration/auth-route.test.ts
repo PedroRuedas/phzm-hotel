@@ -134,14 +134,61 @@ describe('auth HTTP surface', () => {
     );
   });
 
-  it('sign-up over HTTP stays enabled (invited members need it)', async () => {
-    const res = await getAuth().handler(
-      post('/sign-up/email', {
-        name: 'Convidado',
-        email: 'convidado@example.com',
-        password: 'senha-super-segura',
-      }),
-    );
+  it('route handler only serves the allowlist: every other Better Auth endpoint is 404 (C1/I2)', async () => {
+    const { GET, POST } = await import('@/app/api/auth/[...all]/route');
+    const { AUTH_HTTP_ALLOWLIST } = await import('@/server/auth/http-allowlist');
+    const paths = new Set<string>();
+    for (const ep of Object.values(getAuth().api) as Array<{ path?: unknown }>) {
+      if (typeof ep?.path === 'string') paths.add(ep.path);
+    }
+    // Guarda do instrumento: se a enumeração quebrar, o teste não pode passar vazio.
+    expect(paths.size).toBeGreaterThan(40);
+    expect(paths).toContain('/organization/delete');
+    expect(paths).toContain('/sign-up/email');
+
+    const orgsBefore = await db.organization.count();
+    for (const path of paths) {
+      if (AUTH_HTTP_ALLOWLIST.has(path)) continue;
+      const p = await POST(post(path, {}));
+      expect(p.status, `POST ${path}`).toBe(404);
+      const g = await GET(
+        new Request(`http://localhost:3000/api/auth${path}`, {
+          headers: { origin: 'http://localhost:3000' },
+        }),
+      );
+      expect(g.status, `GET ${path}`).toBe(404);
+    }
+    expect(await db.organization.count()).toBe(orgsBefore);
+  });
+
+  it('allowlisted paths still reach Better Auth', async () => {
+    const { GET } = await import('@/app/api/auth/[...all]/route');
+    const res = await GET(new Request('http://localhost:3000/api/auth/ok'));
     expect(res.status).toBe(200);
+  });
+
+  it('organization deletion is disabled even server-side (C1 defence in depth)', async () => {
+    const auth = getAuth();
+    const h = await registerHotel({
+      ownerName: 'Cleo Dona',
+      email: 'cleo@example.com',
+      password: 'senha-super-segura',
+      hotelName: 'Hotel Cleo',
+      slug: 'hotel-cleo',
+    });
+    const signIn = await auth.handler(
+      post('/sign-in/email', { email: 'cleo@example.com', password: 'senha-super-segura' }),
+    );
+    const cookie = signIn.headers
+      .getSetCookie()
+      .map((c) => c.split(';')[0])
+      .join('; ');
+    await expect(
+      auth.api.deleteOrganization({
+        headers: new Headers({ cookie }),
+        body: { organizationId: h.tenantId },
+      }),
+    ).rejects.toThrow();
+    expect(await db.organization.findUnique({ where: { id: h.tenantId } })).not.toBeNull();
   });
 });

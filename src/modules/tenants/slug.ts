@@ -13,6 +13,20 @@ const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'planos',
   'privacidade',
   'termos',
+  // Rotas de topo existentes ou previstas (um hotel com esse slug ficaria inalcançável).
+  'convite',
+  'conta',
+  'ajuda',
+  'suporte',
+  'login',
+  'signup',
+  'www',
+  'health',
+  'robots',
+  'sitemap',
+  'reservas',
+  'r',
+  'p',
 ]);
 
 /** Minúsculas, sem acento, só `a-z0-9` e hífens simples, até 48 caracteres. */

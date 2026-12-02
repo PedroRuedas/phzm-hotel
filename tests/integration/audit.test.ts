@@ -8,7 +8,11 @@ import { createPrismaClient, db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
 import { appUrl, ownerUrl } from '../setup/db';
-import { createTenantAsOwner, deleteTenantAsOwner } from '../setup/factories';
+import {
+  createTenantAsOwner,
+  deleteTenantAsOwner,
+  deleteTenantBySlugAsOwner,
+} from '../setup/factories';
 
 describe('audit log append-only', () => {
   let owner: pg.Client;
@@ -27,7 +31,7 @@ describe('audit log append-only', () => {
     await db.$disconnect();
     await deleteTenantAsOwner(owner, tenant.id);
     // registerHotel cria organization (tenant e audit_log caem em cascata), member e user.
-    await owner.query(`delete from organization where slug = 'pousada-audit'`);
+    await deleteTenantBySlugAsOwner(owner, 'pousada-audit');
     await owner.query(`delete from "user" where email = 'audit-hotel@example.com'`);
     await owner.end();
   });
@@ -158,5 +162,24 @@ describe('audit log append-only', () => {
         metadata: { slug: 'pousada-audit' },
       },
     ]);
+  });
+
+  it('deleting an organization with audit rows is refused (RESTRICT, not CASCADE) — I1', async () => {
+    const t = await createTenantAsOwner(owner);
+    await withTenant(
+      t.id,
+      (tx) => recordAudit(tx, { actorUserId: null, action: 'probe.kept', entity: 'tenant' }),
+      appClient,
+    );
+    await expect(
+      appClient.$executeRaw`delete from organization where id = ${t.id}::uuid`,
+    ).rejects.toThrow(/foreign key|violates|restrict/i);
+    // Observador independente: conexão owner, SQL cru.
+    const left = await owner.query<{ n: string }>(
+      'select count(*) n from audit_log where tenant_id = $1',
+      [t.id],
+    );
+    expect(Number(left.rows[0]!.n)).toBe(1);
+    await deleteTenantAsOwner(owner, t.id);
   });
 });

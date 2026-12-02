@@ -182,4 +182,24 @@ describe('team invitations', () => {
       InvitationNotPendingError,
     );
   });
+
+  it('re-inviting a pending address works and cancels the old invitation (send failure is retryable) — I4', async () => {
+    const h = await hotel('inv-re');
+    const first = await inviteMember(h.headers, h.slug, {
+      email: 'retry@example.com',
+      role: 'front_desk',
+    });
+    const second = await inviteMember(h.headers, h.slug, {
+      email: 'retry@example.com',
+      role: 'front_desk',
+    });
+    expect(second.invitationId).not.toBe(first.invitationId);
+    const { rows } = await owner.query<{ id: string; status: string }>(
+      'select id, status from invitation where email = $1 order by created_at',
+      ['retry@example.com'],
+    );
+    expect(rows.find((r) => r.id === first.invitationId)?.status).toBe('canceled');
+    expect(rows.find((r) => r.id === second.invitationId)?.status).toBe('pending');
+    expect(sentEmails).toHaveLength(2);
+  });
 });
