@@ -167,6 +167,31 @@ describe('auth HTTP surface', () => {
     expect(res.status).toBe(200);
   });
 
+  it('allowlisted /get-session returns the signed-in user through the route', async () => {
+    const { GET } = await import('@/app/api/auth/[...all]/route');
+    await registerHotel({
+      ownerName: 'Duda Dona',
+      email: 'duda@example.com',
+      password: 'senha-super-segura',
+      hotelName: 'Hotel Duda',
+      slug: 'hotel-duda',
+    });
+    const signIn = await getAuth().api.signInEmail({
+      body: { email: 'duda@example.com', password: 'senha-super-segura' },
+      asResponse: true,
+    });
+    const cookie = signIn.headers
+      .getSetCookie()
+      .map((c) => c.split(';')[0])
+      .join('; ');
+    const res = await GET(
+      new Request('http://localhost:3000/api/auth/get-session', { headers: { cookie } }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { user?: { email?: string } } | null;
+    expect(body?.user?.email).toBe('duda@example.com');
+  });
+
   it('organization deletion is disabled even server-side (C1 defence in depth)', async () => {
     const auth = getAuth();
     const h = await registerHotel({

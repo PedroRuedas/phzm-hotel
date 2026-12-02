@@ -31,6 +31,8 @@ function createAuth() {
     // Organizations só nascem em registerHotel (com Tenant), nunca pela HTTP.
     // Convites e mudanças de membro só passam por wrappers auditados no servidor
     // (disabledPaths bloqueia só a HTTP; chamadas `auth.api` seguem funcionando).
+    // A guarda principal é a allowlist de src/server/auth/http-allowlist.ts (todo o resto é 404);
+    // esta lista é só defesa em profundidade. Nunca confie apenas nela.
     disabledPaths: [
       '/organization/create',
       '/organization/invite-member',
