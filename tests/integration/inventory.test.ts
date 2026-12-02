@@ -11,6 +11,7 @@ import {
   deleteRoomType,
   listInventory,
   updateRoom,
+  updateRoomType,
 } from '@/modules/inventory/inventory';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
@@ -165,6 +166,80 @@ describe('inventory', () => {
     await expect(insert(0, 2, 100)).rejects.toThrow(/room_type_base_occupancy_check/);
     await expect(insert(3, 2, 100)).rejects.toThrow(/room_type_max_occupancy_check/);
     await expect(insert(1, 2, -1)).rejects.toThrow(/room_type_prices_check/);
+  });
+
+  it('partial updateRoomType keeps fields not sent; audit lists only sent keys', async () => {
+    const h = await hotel('rooms-i');
+    const type = await createRoomType(h.headers, h.slug, {
+      ...typeInput,
+      photos: ['https://example.com/a.jpg'],
+      extraAdultPrice: 5000,
+      extraChildPrice: 2500,
+      childMaxAge: 10,
+      guestPicksUnit: true,
+    });
+    await updateRoomType(h.headers, h.slug, { id: type.id, name: 'Luxo' });
+
+    const { rows } = await owner.query('select * from room_type where id = $1', [type.id]);
+    expect(rows[0]).toMatchObject({
+      name: 'Luxo',
+      photos: ['https://example.com/a.jpg'],
+      extra_adult_price: 5000,
+      extra_child_price: 2500,
+      child_max_age: 10,
+      guest_picks_unit: true,
+    });
+    const audit = await owner.query(
+      `select metadata from audit_log where tenant_id = $1 and action = 'room_type.updated'`,
+      [h.tenantId],
+    );
+    expect(audit.rows[0].metadata).toEqual({ fields: ['name'] });
+  });
+
+  it('partial updateRoom keeps sortOrder; active:false works; audit lists sent keys', async () => {
+    const h = await hotel('rooms-j');
+    const type = await createRoomType(h.headers, h.slug, typeInput);
+    const room = await createRoom(h.headers, h.slug, {
+      roomTypeId: type.id,
+      name: '1',
+      sortOrder: 7,
+    });
+    await updateRoom(h.headers, h.slug, { id: room.id, name: '1A' });
+    await updateRoom(h.headers, h.slug, { id: room.id, active: false });
+
+    const { rows } = await owner.query('select name, sort_order, active from room where id = $1', [
+      room.id,
+    ]);
+    expect(rows[0]).toEqual({ name: '1A', sort_order: 7, active: false });
+    const audit = await owner.query(
+      `select metadata from audit_log where tenant_id = $1 and action = 'room.updated' order by created_at`,
+      [h.tenantId],
+    );
+    expect(audit.rows.map((r) => r.metadata)).toEqual([
+      { fields: ['name'] },
+      { fields: ['active'] },
+    ]);
+  });
+
+  it("room cannot reference another tenant's room type (DB FK and service)", async () => {
+    const a = await hotel('rooms-k-a');
+    const b = await hotel('rooms-k-b');
+    const typeA = await createRoomTypeAsOwner(owner, a.tenantId);
+    const typeB = await createRoomType(b.headers, b.slug, typeInput);
+
+    await expect(
+      owner.query(
+        `insert into room (id, tenant_id, room_type_id, name) values (gen_random_uuid(), $1, $2, 'x')`,
+        [b.tenantId, typeA.id],
+      ),
+    ).rejects.toThrow(/room_tenant_id_room_type_id_fkey/);
+    await expect(
+      createRoom(b.headers, b.slug, { roomTypeId: typeA.id, name: 'x' }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    const room = await createRoom(b.headers, b.slug, { roomTypeId: typeB.id, name: 'y' });
+    await expect(
+      updateRoom(b.headers, b.slug, { id: room.id, roomTypeId: typeA.id }),
+    ).rejects.toBeInstanceOf(NotFoundError);
   });
 
   it('declares RoomHasFutureStaysError', () => {

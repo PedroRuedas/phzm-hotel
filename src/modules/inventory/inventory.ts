@@ -35,16 +35,26 @@ const ROOM_TYPE_DUPLICATE = 'Já existe um tipo de quarto com esse nome.';
 
 const cents = z.number().int().min(0);
 
-const roomTypeBase = z.object({
+// Campos SEM default: o patch de update é `.partial()` deles (um default em campo ausente
+// sobrescreveria o valor gravado). Os defaults entram só nos schemas de criação.
+const roomTypeFields = z.object({
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().max(2000).nullish(),
-  photos: z.array(z.url()).max(20).default([]),
+  photos: z.array(z.url()).max(20),
   baseOccupancy: z.number().int().min(1).max(50),
   maxOccupancy: z.number().int().min(1).max(50),
   basePrice: cents,
+  extraAdultPrice: cents,
+  extraChildPrice: cents,
+  childMaxAge: z.number().int().min(0).max(17),
+  guestPicksUnit: z.boolean(),
+});
+
+const roomTypeCreate = roomTypeFields.extend({
+  photos: roomTypeFields.shape.photos.default([]),
   extraAdultPrice: cents.default(0),
   extraChildPrice: cents.default(0),
-  childMaxAge: z.number().int().min(0).max(17).default(12),
+  childMaxAge: roomTypeFields.shape.childMaxAge.default(12),
   guestPicksUnit: z.boolean().default(false),
 });
 
@@ -53,7 +63,7 @@ const maxAtLeastBase = {
   path: ['maxOccupancy'],
 };
 
-const roomTypeSchema = roomTypeBase.refine(
+const roomTypeSchema = roomTypeCreate.refine(
   (v) => v.maxOccupancy >= v.baseOccupancy,
   maxAtLeastBase,
 );
@@ -62,11 +72,13 @@ const roomFields = z.object({
   roomTypeId: z.uuid(),
   name: z.string().trim().min(1).max(40),
   floor: z.string().trim().max(20).nullish(),
-  sortOrder: z.number().int().min(0).max(100000).default(0),
+  sortOrder: z.number().int().min(0).max(100000),
 });
 
+const roomCreate = roomFields.extend({ sortOrder: roomFields.shape.sortOrder.default(0) });
+
 export type RoomTypeInput = z.input<typeof roomTypeSchema>;
-export type RoomInput = z.input<typeof roomFields>;
+export type RoomInput = z.input<typeof roomCreate>;
 export type RoomTypeUpdateInput = Partial<RoomTypeInput> & { id: string };
 export type RoomUpdateInput = Partial<RoomInput> & { id: string; active?: boolean };
 
@@ -114,16 +126,16 @@ export async function updateRoomType(
   rawInput: RoomTypeUpdateInput,
 ): Promise<void> {
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
-  const { id, ...patch } = z.object({ id: z.uuid() }).and(roomTypeBase.partial()).parse(rawInput);
+  const { id, ...patch } = z.object({ id: z.uuid() }).and(roomTypeFields.partial()).parse(rawInput);
   await mapUnique(ROOM_TYPE_DUPLICATE, () =>
     withTenant(tenantId, async (tx) => {
-      const current = await tx.roomType.findUnique({ where: { id } });
+      const current = await tx.roomType.findFirst({ where: { id, tenantId } });
       if (!current) throw new NotFoundError();
       // O resultado mesclado precisa continuar válido (ex.: max >= base).
       // (o schema descarta as chaves que não são dele: id, tenantId, createdAt.)
       const merged = roomTypeSchema.parse({ ...current, ...patch });
       await tx.roomType.update({
-        where: { id },
+        where: { id, tenantId },
         data: { ...merged, description: merged.description ?? null },
       });
       await recordAudit(tx, {
@@ -145,10 +157,25 @@ export async function deleteRoomType(
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
   const id = z.uuid().parse(roomTypeId);
   await withTenant(tenantId, async (tx) => {
-    const type = await tx.roomType.findUnique({ where: { id }, select: { name: true } });
+    const type = await tx.roomType.findFirst({ where: { id, tenantId }, select: { name: true } });
     if (!type) throw new NotFoundError();
-    if ((await tx.room.count({ where: { roomTypeId: id } })) > 0) throw new RoomTypeInUseError();
-    await tx.roomType.delete({ where: { id } });
+    if ((await tx.room.count({ where: { roomTypeId: id, tenantId } })) > 0) {
+      throw new RoomTypeInUseError();
+    }
+    try {
+      await tx.roomType.delete({ where: { id, tenantId } });
+    } catch (error) {
+      // FK RESTRICT: um quarto criado em paralelo entre a contagem e o delete.
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 'P2003'
+      ) {
+        throw new RoomTypeInUseError();
+      }
+      throw error;
+    }
     await recordAudit(tx, {
       actorUserId: userId,
       action: 'room_type.deleted',
@@ -165,12 +192,12 @@ export async function createRoom(
   rawInput: RoomInput,
 ): Promise<{ id: string }> {
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
-  const input = roomFields.parse(rawInput);
+  const input = roomCreate.parse(rawInput);
   return mapUnique(ROOM_DUPLICATE, () =>
     withTenant(tenantId, async (tx) => {
       // Sob RLS, um tipo de outro hotel é invisível.
-      const type = await tx.roomType.findUnique({
-        where: { id: input.roomTypeId },
+      const type = await tx.roomType.findFirst({
+        where: { id: input.roomTypeId, tenantId },
         select: { id: true },
       });
       if (!type) throw new NotFoundError();
@@ -202,17 +229,17 @@ export async function updateRoom(
     .parse(rawInput);
   await mapUnique(ROOM_DUPLICATE, () =>
     withTenant(tenantId, async (tx) => {
-      const current = await tx.room.findUnique({ where: { id }, select: { id: true } });
+      const current = await tx.room.findFirst({ where: { id, tenantId }, select: { id: true } });
       if (!current) throw new NotFoundError();
       if (patch.roomTypeId) {
-        const type = await tx.roomType.findUnique({
-          where: { id: patch.roomTypeId },
+        const type = await tx.roomType.findFirst({
+          where: { id: patch.roomTypeId, tenantId },
           select: { id: true },
         });
         if (!type) throw new NotFoundError();
       }
       await tx.room.update({
-        where: { id },
+        where: { id, tenantId },
         data: {
           ...patch,
           ...(patch.floor !== undefined ? { floor: patch.floor ?? null } : {}),
@@ -237,8 +264,11 @@ export async function listInventory(headers: Headers, tenantSlug: string) {
   const { tenantId } = await requireMembership(headers, tenantSlug);
   return withTenant(tenantId, (tx) =>
     tx.roomType.findMany({
+      where: { tenantId },
       orderBy: { name: 'asc' },
-      include: { rooms: { orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] } },
+      include: {
+        rooms: { where: { tenantId }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] },
+      },
     }),
   );
 }

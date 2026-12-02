@@ -220,6 +220,7 @@ model RoomType {
   rooms  Room[]
 
   @@unique([tenantId, name])
+  @@unique([tenantId, id])
   @@map("room_type")
 }
 
@@ -235,7 +236,8 @@ model Room {
   sortOrder          Int                @default(0) @map("sort_order")
 
   tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  roomType RoomType @relation(fields: [roomTypeId], references: [id], onDelete: Restrict)
+  // FK composta: o tipo precisa ser do mesmo hotel (FK ignora RLS, então a garantia é estrutural).
+  roomType RoomType @relation(fields: [tenantId, roomTypeId], references: [tenantId, id], onDelete: Restrict)
 
   @@unique([tenantId, name])
   @@index([roomTypeId])

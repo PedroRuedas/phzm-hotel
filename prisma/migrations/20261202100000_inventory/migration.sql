@@ -38,6 +38,9 @@ CREATE TABLE "room" (
 CREATE UNIQUE INDEX "room_type_tenant_id_name_key" ON "room_type"("tenant_id", "name");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "room_type_tenant_id_id_key" ON "room_type"("tenant_id", "id");
+
+-- CreateIndex
 CREATE INDEX "room_room_type_id_idx" ON "room"("room_type_id");
 
 -- CreateIndex
@@ -50,7 +53,7 @@ ALTER TABLE "room_type" ADD CONSTRAINT "room_type_tenant_id_fkey" FOREIGN KEY ("
 ALTER TABLE "room" ADD CONSTRAINT "room_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenant"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "room" ADD CONSTRAINT "room_room_type_id_fkey" FOREIGN KEY ("room_type_id") REFERENCES "room_type"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "room" ADD CONSTRAINT "room_tenant_id_room_type_id_fkey" FOREIGN KEY ("tenant_id", "room_type_id") REFERENCES "room_type"("tenant_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- ---------------------------------------------------------------------------
 -- Manual: CHECKs de domínio e RLS forçado por tenant (padrão de 20261201150000_rls).
