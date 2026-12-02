@@ -1,0 +1,6 @@
+# Força LF em todo checkout (Windows com core.autocrlf=true gerava CRLF e quebrava o prettier).
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.jpg binary
+*.woff2 binary

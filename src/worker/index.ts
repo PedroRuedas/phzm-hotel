@@ -14,7 +14,9 @@ async function main(): Promise<void> {
 
   await boss.start();
   await registerJobs(boss, { now: () => new Date() });
-  console.log('[worker] iniciado: filas system.heartbeat (a cada minuto) e system.purge-rate-limit (de hora em hora) agendadas');
+  console.log(
+    '[worker] iniciado: filas system.heartbeat (a cada minuto) e system.purge-rate-limit (de hora em hora) agendadas',
+  );
 
   let stopping = false;
   const shutdown = (signal: string): void => {
