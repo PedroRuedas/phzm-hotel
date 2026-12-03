@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 
 import type { LocalDate } from '@/lib/dates';
-import { createRoomType, deleteRoomType, DuplicateNameError } from '@/modules/inventory/inventory';
+import { createRoomType, DuplicateNameError } from '@/modules/inventory/inventory';
 import {
   CANCELLATION_TEMPLATES,
   CancellationPolicy,
@@ -573,23 +573,5 @@ describe('rates', () => {
         }),
       ),
     ).rejects.toBeInstanceOf(NotFoundError);
-  });
-
-  it('deleteRoomType without rooms also removes its rate plans and rules', async () => {
-    const h = await hotel('q');
-    const type = await createRoomType(h.headers, h.slug, typeInput);
-    await createPriceRule(h.headers, h.slug, {
-      roomTypeId: type.id,
-      kind: 'HOLIDAY',
-      name: 'F',
-      amount: 1,
-    });
-    await deleteRoomType(h.headers, h.slug, type.id);
-    const { rows } = await owner.query(
-      `select (select count(*)::int from rate_plan where room_type_id = $1) as plans,
-              (select count(*)::int from price_rule where room_type_id = $1) as rules`,
-      [type.id],
-    );
-    expect(rows[0]).toEqual({ plans: 0, rules: 0 });
   });
 });

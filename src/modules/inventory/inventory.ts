@@ -6,12 +6,28 @@ import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
+const ROOM_TYPE_IN_USE_MESSAGES = {
+  ROOMS: 'Este tipo de quarto ainda tem quartos. Mova ou remova os quartos antes.',
+  PRICING: 'Este tipo de quarto tem regras de preço ou planos tarifários extras. Remova-os antes.',
+  /** FK RESTRICT disparada por algo que ainda referencia o tipo ou o plano (ex.: reservas). */
+  REFERENCED: 'Este tipo de quarto ainda está em uso e não pode ser removido.',
+} as const;
+
+export type RoomTypeInUseReason = keyof typeof ROOM_TYPE_IN_USE_MESSAGES;
+
 export class RoomTypeInUseError extends Error {
   readonly code = 'ROOM_TYPE_IN_USE' as const;
-  constructor(message = 'Este tipo de quarto ainda tem quartos. Mova ou remova os quartos antes.') {
+  constructor(
+    readonly reason: RoomTypeInUseReason = 'ROOMS',
+    message: string = ROOM_TYPE_IN_USE_MESSAGES[reason],
+  ) {
     super(message);
     this.name = 'RoomTypeInUseError';
   }
+}
+
+function isFkViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2003';
 }
 
 /** Lançado ao desativar/remover um quarto com estadias futuras (checagem entra na Tarefa 8). */
@@ -163,23 +179,32 @@ export async function deleteRoomType(
     const type = await tx.roomType.findFirst({ where: { id, tenantId }, select: { name: true } });
     if (!type) throw new NotFoundError();
     if ((await tx.room.count({ where: { roomTypeId: id, tenantId } })) > 0) {
-      throw new RoomTypeInUseError();
+      throw new RoomTypeInUseError('ROOMS');
     }
-    // Planos e regras pertencem ao tipo (FKs RESTRICT): saem junto, na mesma transação.
-    await tx.priceRule.deleteMany({ where: { roomTypeId: id, tenantId } });
-    await tx.ratePlan.deleteMany({ where: { roomTypeId: id, tenantId } });
+    // Só o plano padrão pode sair junto, e com audit próprio. Regras e planos extras são
+    // configuração deliberada: o dono remove antes (cada remoção auditada pelo seu serviço).
+    const plans = await tx.ratePlan.findMany({
+      where: { roomTypeId: id, tenantId },
+      select: { id: true, name: true },
+    });
+    const rules = await tx.priceRule.count({ where: { roomTypeId: id, tenantId } });
+    if (rules > 0 || plans.length > 1) throw new RoomTypeInUseError('PRICING');
     try {
+      for (const plan of plans) {
+        await tx.ratePlan.delete({ where: { id: plan.id, tenantId } });
+        await recordAudit(tx, {
+          actorUserId: userId,
+          action: 'rate_plan.deleted',
+          entity: 'rate_plan',
+          entityId: plan.id,
+          metadata: { name: plan.name, roomTypeId: id },
+        });
+      }
       await tx.roomType.delete({ where: { id, tenantId } });
     } catch (error) {
-      // FK RESTRICT: um quarto criado em paralelo entre a contagem e o delete.
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        'code' in error &&
-        error.code === 'P2003'
-      ) {
-        throw new RoomTypeInUseError();
-      }
+      // FK RESTRICT em qualquer delete: um quarto/regra/plano criado em paralelo entre a
+      // checagem e o delete, ou (Tarefa 8) uma reserva que ainda referencia o plano.
+      if (isFkViolation(error)) throw new RoomTypeInUseError('REFERENCED');
       throw error;
     }
     await recordAudit(tx, {

@@ -13,6 +13,7 @@ import {
   updateRoom,
   updateRoomType,
 } from '@/modules/inventory/inventory';
+import { CANCELLATION_TEMPLATES, createPriceRule, createRatePlan } from '@/modules/rates/rates';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
@@ -136,12 +137,69 @@ describe('inventory', () => {
     const free = await createRoomType(h.headers, h.slug, { ...typeInput, name: 'Suíte' });
     await createRoom(h.headers, h.slug, { roomTypeId: used.id, name: '1' });
 
-    await expect(deleteRoomType(h.headers, h.slug, used.id)).rejects.toBeInstanceOf(
-      RoomTypeInUseError,
-    );
+    const err = await deleteRoomType(h.headers, h.slug, used.id).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RoomTypeInUseError);
+    expect((err as RoomTypeInUseError).reason).toBe('ROOMS');
     await deleteRoomType(h.headers, h.slug, free.id);
     const list = await listInventory(h.headers, h.slug);
     expect(list.map((t) => t.name)).toEqual(['Standard']);
+  });
+
+  it('deleteRoomType with price rules or extra plans → RoomTypeInUseError(PRICING)', async () => {
+    const h = await hotel('rooms-l');
+    const withRule = await createRoomType(h.headers, h.slug, typeInput);
+    await createPriceRule(h.headers, h.slug, {
+      roomTypeId: withRule.id,
+      kind: 'HOLIDAY',
+      name: 'Feriado',
+      amount: 30000,
+    });
+    const withPlan = await createRoomType(h.headers, h.slug, { ...typeInput, name: 'Suíte' });
+    await createRatePlan(h.headers, h.slug, {
+      roomTypeId: withPlan.id,
+      name: 'Não reembolsável',
+      cancellationPolicy: CANCELLATION_TEMPLATES.NON_REFUNDABLE,
+    });
+
+    for (const id of [withRule.id, withPlan.id]) {
+      const err = await deleteRoomType(h.headers, h.slug, id).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(RoomTypeInUseError);
+      expect((err as RoomTypeInUseError).reason).toBe('PRICING');
+      expect((err as Error).message).toBe(
+        'Este tipo de quarto tem regras de preço ou planos tarifários extras. Remova-os antes.',
+      );
+    }
+    const { rows } = await owner.query(
+      `select (select count(*)::int from room_type where tenant_id = $1) as types,
+              (select count(*)::int from rate_plan where tenant_id = $1) as plans,
+              (select count(*)::int from price_rule where tenant_id = $1) as rules`,
+      [h.tenantId],
+    );
+    expect(rows[0]).toEqual({ types: 2, plans: 3, rules: 1 });
+  });
+
+  it('deleteRoomType removes the default plan with its own audit, then the type', async () => {
+    const h = await hotel('rooms-m');
+    const type = await createRoomType(h.headers, h.slug, typeInput);
+    const plan = await owner.query('select id from rate_plan where room_type_id = $1', [type.id]);
+
+    await deleteRoomType(h.headers, h.slug, type.id);
+
+    const left = await owner.query(
+      'select count(*)::int as n from rate_plan where room_type_id = $1',
+      [type.id],
+    );
+    expect(left.rows[0].n).toBe(0);
+    const audit = await owner.query(
+      `select action, entity_id from audit_log
+        where tenant_id = $1 and action in ('rate_plan.deleted', 'room_type.deleted')
+        order by created_at, action`,
+      [h.tenantId],
+    );
+    expect(audit.rows).toEqual([
+      { action: 'rate_plan.deleted', entity_id: plan.rows[0].id },
+      { action: 'room_type.deleted', entity_id: type.id },
+    ]);
   });
 
   it('audit room_type.created written', async () => {
