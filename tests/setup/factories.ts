@@ -35,7 +35,13 @@ export async function createTenantAsOwner(
  * então o owner apaga o log de auditoria antes, de propósito.
  */
 export async function deleteTenantAsOwner(owner: pg.Client, id: string): Promise<void> {
-  // room/rate_plan/price_rule -> room_type -> tenant são RESTRICT: apaga dos filhos para os pais.
+  // Todas as FKs de tenant são RESTRICT: apaga dos filhos para os pais.
+  await owner.query('delete from room_occupancy where tenant_id = $1', [id]);
+  await owner.query('delete from payment where tenant_id = $1', [id]);
+  await owner.query('delete from stay where tenant_id = $1', [id]);
+  await owner.query('delete from block where tenant_id = $1', [id]);
+  await owner.query('delete from reservation where tenant_id = $1', [id]);
+  await owner.query('delete from guest where tenant_id = $1', [id]);
   await owner.query('delete from price_rule where tenant_id = $1', [id]);
   await owner.query('delete from rate_plan where tenant_id = $1', [id]);
   await owner.query('delete from holiday where tenant_id = $1', [id]);

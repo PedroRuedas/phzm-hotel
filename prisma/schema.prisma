@@ -155,13 +155,19 @@ model Tenant {
   trialEndsAt  DateTime     @map("trial_ends_at") @db.Timestamptz(3)
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  organization Organization @relation(fields: [id], references: [id], onDelete: Cascade)
+  organization Organization    @relation(fields: [id], references: [id], onDelete: Cascade)
   auditLogs    AuditLog[]
   roomTypes    RoomType[]
   rooms        Room[]
   ratePlans    RatePlan[]
   priceRules   PriceRule[]
   holidays     Holiday[]
+  guests       Guest[]
+  reservations Reservation[]
+  stays        Stay[]
+  blocks       Block[]
+  occupancies  RoomOccupancy[]
+  payments     Payment[]
 
   @@map("tenant")
 }
@@ -244,7 +250,13 @@ model Room {
   // FK composta: o tipo precisa ser do mesmo hotel (FK ignora RLS, então a garantia é estrutural).
   roomType RoomType @relation(fields: [tenantId, roomTypeId], references: [tenantId, id], onDelete: Restrict)
 
+  stays       Stay[]
+  blocks      Block[]
+  occupancies RoomOccupancy[]
+
   @@unique([tenantId, name])
+  // Alvo das FKs compostas de stay, block e room_occupancy.
+  @@unique([tenantId, id])
   @@index([roomTypeId])
   @@map("room")
 }
@@ -265,6 +277,7 @@ model RatePlan {
   tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   // FK composta: o tipo precisa ser do mesmo hotel (FK ignora RLS).
   roomType RoomType @relation(fields: [tenantId, roomTypeId], references: [tenantId, id], onDelete: Restrict)
+  stays    Stay[]
 
   @@unique([tenantId, roomTypeId, name])
   // Alvo de FKs compostas futuras (reservas).
@@ -316,6 +329,220 @@ model Holiday {
 
   @@unique([tenantId, date])
   @@map("holiday")
+}
+
+// ---------------------------------------------------------------------------
+// Reservas. Toda FK entre tabelas de tenant é composta (tenant_id, x_id), porque a
+// checagem de FK ignora RLS: a garantia de "mesmo hotel" é estrutural. Os CHECKs, a
+// extensão btree_gist e a EXCLUDE anti-overbooking ficam na migration (SQL manual).
+// ---------------------------------------------------------------------------
+
+enum ReservationChannel {
+  DIRECT
+  DESK
+  WHATSAPP
+  BOOKING
+  AIRBNB
+  OTHER
+
+  @@map("reservation_channel")
+}
+
+enum ReservationStatus {
+  PENDING
+  CONFIRMED
+  CHECKED_IN
+  CHECKED_OUT
+  CANCELLED
+  NO_SHOW
+  EXPIRED
+
+  @@map("reservation_status")
+}
+
+enum BlockKind {
+  MAINTENANCE
+  EXTERNAL
+
+  @@map("block_kind")
+}
+
+enum OccupancyKind {
+  STAY
+  BLOCK
+
+  @@map("occupancy_kind")
+}
+
+enum PaymentKind {
+  DEPOSIT
+  BALANCE
+  EXTRA
+  REFUND
+
+  @@map("payment_kind")
+}
+
+enum PaymentMethod {
+  PIX_MP
+  PIX_MANUAL
+  CASH
+  CARD_DESK
+  TRANSFER
+
+  @@map("payment_method")
+}
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+  REFUNDED
+
+  @@map("payment_status")
+}
+
+/// Hóspede. `phone` em E.164. Campos FNRH chegam na Fase 5.
+model Guest {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  name      String
+  phone     String?
+  email     String?
+  notes     String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservations Reservation[]
+
+  @@unique([tenantId, id])
+  @@map("guest")
+}
+
+/// Reserva. `total` em centavos; `policySnapshot` é a política de cancelamento vigente
+/// na criação (CancellationPolicy). `code` tem 6 caracteres, único por hotel.
+model Reservation {
+  id              String             @id @default(uuid()) @db.Uuid
+  tenantId        String             @map("tenant_id") @db.Uuid
+  code            String
+  guestId         String             @map("guest_id") @db.Uuid
+  channel         ReservationChannel
+  status          ReservationStatus
+  total           Int
+  policySnapshot  Json               @map("policy_snapshot")
+  holdExpiresAt   DateTime?          @map("hold_expires_at") @db.Timestamptz(3)
+  notes           String?
+  createdByUserId String?            @map("created_by_user_id")
+  createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  cancelledAt     DateTime?          @map("cancelled_at") @db.Timestamptz(3)
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  guest    Guest     @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
+  stays    Stay[]
+  payments Payment[]
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@index([tenantId, guestId])
+  @@map("reservation")
+}
+
+/// Estadia: um quarto numa reserva. Datas `date` (LocalDate); noites em [checkIn, checkOut).
+/// `priceBreakdown` guarda os `QuoteNight[]` do quoteStay; `total` em centavos.
+model Stay {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  reservationId  String   @map("reservation_id") @db.Uuid
+  roomId         String   @map("room_id") @db.Uuid
+  ratePlanId     String   @map("rate_plan_id") @db.Uuid
+  checkIn        DateTime @map("check_in") @db.Date
+  checkOut       DateTime @map("check_out") @db.Date
+  adults         Int
+  children       Int      @default(0)
+  priceBreakdown Json     @map("price_breakdown")
+  total          Int
+
+  tenant      Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation    @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+  room        Room           @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
+  ratePlan    RatePlan       @relation(fields: [tenantId, ratePlanId], references: [tenantId, id], onDelete: Restrict)
+  occupancy   RoomOccupancy?
+
+  @@unique([tenantId, id])
+  @@index([tenantId, reservationId])
+  @@map("stay")
+}
+
+/// Bloqueio de quarto (manutenção ou calendário externo). Noites em [startDate, endDate).
+/// `externalUid` é o UID do iCal importado (Fase 4).
+model Block {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  roomId          String    @map("room_id") @db.Uuid
+  kind            BlockKind
+  startDate       DateTime  @map("start_date") @db.Date
+  endDate         DateTime  @map("end_date") @db.Date
+  reason          String?
+  externalUid     String?   @map("external_uid")
+  createdByUserId String?   @map("created_by_user_id")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  room      Room           @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
+  occupancy RoomOccupancy?
+
+  @@unique([tenantId, id])
+  @@index([tenantId, roomId])
+  @@map("block")
+}
+
+/// Ocupação de um quarto em [startDate, endDate), de uma estadia OU de um bloqueio.
+/// A EXCLUDE `no_overlap` (migration) impede duas ocupações ativas do mesmo quarto
+/// com noites em comum: é a trava anti-overbooking.
+model RoomOccupancy {
+  id        String        @id @default(uuid()) @db.Uuid
+  tenantId  String        @map("tenant_id") @db.Uuid
+  roomId    String        @map("room_id") @db.Uuid
+  startDate DateTime      @map("start_date") @db.Date
+  endDate   DateTime      @map("end_date") @db.Date
+  kind      OccupancyKind
+  stayId    String?       @unique @map("stay_id") @db.Uuid
+  blockId   String?       @unique @map("block_id") @db.Uuid
+  active    Boolean       @default(true)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  room   Room   @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
+  stay   Stay?  @relation(fields: [tenantId, stayId], references: [tenantId, id], onDelete: Restrict)
+  block  Block? @relation(fields: [tenantId, blockId], references: [tenantId, id], onDelete: Restrict)
+
+  // O Prisma exige unicidade nos campos da FK composta para a relação 1:1. Equivale ao
+  // @unique de stay_id/block_id (o id já determina o tenant), mantido para `where: { stayId }`.
+  @@unique([tenantId, stayId])
+  @@unique([tenantId, blockId])
+  @@map("room_occupancy")
+}
+
+/// Pagamento de uma reserva. `amount` em centavos, sempre > 0: o sinal vem de `kind`
+/// (REFUND entra negativo no saldo).
+model Payment {
+  id                String        @id @default(uuid()) @db.Uuid
+  tenantId          String        @map("tenant_id") @db.Uuid
+  reservationId     String        @map("reservation_id") @db.Uuid
+  kind              PaymentKind
+  method            PaymentMethod
+  amount            Int
+  status            PaymentStatus
+  providerPaymentId String?       @unique @map("provider_payment_id")
+  expiresAt         DateTime?     @map("expires_at") @db.Timestamptz(3)
+  confirmedByUserId String?       @map("confirmed_by_user_id")
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, reservationId])
+  @@map("payment")
 }
 
 /// Último batimento do worker de jobs (linha única, id = 1). Global: sem tenant e sem RLS.
