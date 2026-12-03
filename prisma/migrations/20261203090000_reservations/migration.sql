@@ -140,7 +140,16 @@ CREATE UNIQUE INDEX "reservation_tenant_id_id_key" ON "reservation"("tenant_id",
 CREATE INDEX "stay_tenant_id_reservation_id_idx" ON "stay"("tenant_id", "reservation_id");
 
 -- CreateIndex
+CREATE INDEX "stay_tenant_id_room_id_idx" ON "stay"("tenant_id", "room_id");
+
+-- CreateIndex
+CREATE INDEX "stay_tenant_id_rate_plan_id_idx" ON "stay"("tenant_id", "rate_plan_id");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "stay_tenant_id_id_key" ON "stay"("tenant_id", "id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "stay_tenant_id_id_room_id_check_in_check_out_key" ON "stay"("tenant_id", "id", "room_id", "check_in", "check_out");
 
 -- CreateIndex
 CREATE INDEX "block_tenant_id_room_id_idx" ON "block"("tenant_id", "room_id");
@@ -149,10 +158,10 @@ CREATE INDEX "block_tenant_id_room_id_idx" ON "block"("tenant_id", "room_id");
 CREATE UNIQUE INDEX "block_tenant_id_id_key" ON "block"("tenant_id", "id");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "room_occupancy_stay_id_key" ON "room_occupancy"("stay_id");
+CREATE UNIQUE INDEX "block_tenant_id_id_room_id_start_date_end_date_key" ON "block"("tenant_id", "id", "room_id", "start_date", "end_date");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "room_occupancy_block_id_key" ON "room_occupancy"("block_id");
+CREATE INDEX "room_occupancy_tenant_id_room_id_idx" ON "room_occupancy"("tenant_id", "room_id");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "room_occupancy_tenant_id_stay_id_key" ON "room_occupancy"("tenant_id", "stay_id");
@@ -203,10 +212,10 @@ ALTER TABLE "room_occupancy" ADD CONSTRAINT "room_occupancy_tenant_id_fkey" FORE
 ALTER TABLE "room_occupancy" ADD CONSTRAINT "room_occupancy_tenant_id_room_id_fkey" FOREIGN KEY ("tenant_id", "room_id") REFERENCES "room"("tenant_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "room_occupancy" ADD CONSTRAINT "room_occupancy_tenant_id_stay_id_fkey" FOREIGN KEY ("tenant_id", "stay_id") REFERENCES "stay"("tenant_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "room_occupancy" ADD CONSTRAINT "room_occupancy_tenant_id_stay_id_room_id_start_date_end_da_fkey" FOREIGN KEY ("tenant_id", "stay_id", "room_id", "start_date", "end_date") REFERENCES "stay"("tenant_id", "id", "room_id", "check_in", "check_out") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "room_occupancy" ADD CONSTRAINT "room_occupancy_tenant_id_block_id_fkey" FOREIGN KEY ("tenant_id", "block_id") REFERENCES "block"("tenant_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "room_occupancy" ADD CONSTRAINT "room_occupancy_tenant_id_block_id_room_id_start_date_end_d_fkey" FOREIGN KEY ("tenant_id", "block_id", "room_id", "start_date", "end_date") REFERENCES "block"("tenant_id", "id", "room_id", "start_date", "end_date") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "payment" ADD CONSTRAINT "payment_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenant"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -234,6 +243,13 @@ ALTER TABLE "payment" ADD CONSTRAINT "payment_amount_check" CHECK ("amount" > 0)
 -- Trava anti-overbooking: duas ocupações ativas do mesmo quarto não podem ter noites em
 -- comum. Intervalo [start, end): o dia do check-out de uma pode ser o check-in da outra.
 -- btree_gist permite combinar igualdade de uuid (=) com sobreposição de range (&&) na GiST.
+-- tenant_id entra na chave para a EXCLUDE nunca comparar linhas de hotéis diferentes:
+-- sem ele, um insert com o room_id de outro hotel daria 23P01 ou 23503 conforme as
+-- reservas alheias (oráculo). Com ele, a FK de quarto sempre decide (23503).
+--
+-- Quarto e datas da ocupação são cópia dos da estadia/bloqueio, garantida pela FK de 5
+-- colunas com ON UPDATE CASCADE (gerada acima): alterar a estadia propaga para a
+-- ocupação, e a EXCLUDE é reavaliada na propagação. Alterar a ocupação direto falha (23503).
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 ALTER TABLE "room_occupancy" ADD CONSTRAINT occupancy_dates CHECK (end_date > start_date);
@@ -241,7 +257,7 @@ ALTER TABLE "room_occupancy" ADD CONSTRAINT occupancy_one_owner
   CHECK ((kind = 'STAY' AND stay_id IS NOT NULL AND block_id IS NULL)
       OR (kind = 'BLOCK' AND block_id IS NOT NULL AND stay_id IS NULL));
 ALTER TABLE "room_occupancy" ADD CONSTRAINT no_overlap
-  EXCLUDE USING gist (room_id WITH =, daterange(start_date, end_date, '[)') WITH &&) WHERE (active);
+  EXCLUDE USING gist (tenant_id WITH =, room_id WITH =, daterange(start_date, end_date, '[)') WITH &&) WHERE (active);
 
 ALTER TABLE "guest" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "guest" FORCE ROW LEVEL SECURITY;

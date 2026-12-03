@@ -463,14 +463,21 @@ model Stay {
   priceBreakdown Json     @map("price_breakdown")
   total          Int
 
-  tenant      Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  reservation Reservation    @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
-  room        Room           @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
-  ratePlan    RatePlan       @relation(fields: [tenantId, ratePlanId], references: [tenantId, id], onDelete: Restrict)
-  occupancy   RoomOccupancy?
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation     @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+  room        Room            @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
+  ratePlan    RatePlan        @relation(fields: [tenantId, ratePlanId], references: [tenantId, id], onDelete: Restrict)
+  // 1:n no Prisma (ele recusa 1:1 sobre a FK de 5 colunas); no banco é no máximo uma,
+  // pelo unique (tenant_id, stay_id) de room_occupancy.
+  occupancies RoomOccupancy[]
 
   @@unique([tenantId, id])
+  // Alvo da FK de room_occupancy: a ocupação repete quarto e datas da estadia, e o
+  // ON UPDATE CASCADE as mantém iguais quando a estadia muda.
+  @@unique([tenantId, id, roomId, checkIn, checkOut])
   @@index([tenantId, reservationId])
+  @@index([tenantId, roomId])
+  @@index([tenantId, ratePlanId])
   @@map("stay")
 }
 
@@ -488,18 +495,22 @@ model Block {
   createdByUserId String?   @map("created_by_user_id")
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  tenant    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  room      Room           @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
-  occupancy RoomOccupancy?
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  room        Room            @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
+  // 1:n no Prisma; no banco é no máximo uma, pelo unique (tenant_id, block_id).
+  occupancies RoomOccupancy[]
 
   @@unique([tenantId, id])
+  // Alvo da FK de room_occupancy (mesmo papel do unique equivalente em stay).
+  @@unique([tenantId, id, roomId, startDate, endDate])
   @@index([tenantId, roomId])
   @@map("block")
 }
 
 /// Ocupação de um quarto em [startDate, endDate), de uma estadia OU de um bloqueio.
 /// A EXCLUDE `no_overlap` (migration) impede duas ocupações ativas do mesmo quarto
-/// com noites em comum: é a trava anti-overbooking.
+/// com noites em comum: é a trava anti-overbooking. Quarto e datas são cópia dos do dono
+/// (FK composta de 5 colunas com ON UPDATE CASCADE): só se altera a estadia/bloqueio.
 model RoomOccupancy {
   id        String        @id @default(uuid()) @db.Uuid
   tenantId  String        @map("tenant_id") @db.Uuid
@@ -507,19 +518,20 @@ model RoomOccupancy {
   startDate DateTime      @map("start_date") @db.Date
   endDate   DateTime      @map("end_date") @db.Date
   kind      OccupancyKind
-  stayId    String?       @unique @map("stay_id") @db.Uuid
-  blockId   String?       @unique @map("block_id") @db.Uuid
+  stayId    String?       @map("stay_id") @db.Uuid
+  blockId   String?       @map("block_id") @db.Uuid
   active    Boolean       @default(true)
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   room   Room   @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
-  stay   Stay?  @relation(fields: [tenantId, stayId], references: [tenantId, id], onDelete: Restrict)
-  block  Block? @relation(fields: [tenantId, blockId], references: [tenantId, id], onDelete: Restrict)
+  stay   Stay?  @relation(fields: [tenantId, stayId, roomId, startDate, endDate], references: [tenantId, id, roomId, checkIn, checkOut], onDelete: Restrict, onUpdate: Cascade)
+  block  Block? @relation(fields: [tenantId, blockId, roomId, startDate, endDate], references: [tenantId, id, roomId, startDate, endDate], onDelete: Restrict, onUpdate: Cascade)
 
-  // O Prisma exige unicidade nos campos da FK composta para a relação 1:1. Equivale ao
-  // @unique de stay_id/block_id (o id já determina o tenant), mantido para `where: { stayId }`.
+  // No máximo uma ocupação por dono. Sem unique global em stay_id/block_id: ele vazaria,
+  // por 23505, a existência de ids de outro hotel.
   @@unique([tenantId, stayId])
   @@unique([tenantId, blockId])
+  @@index([tenantId, roomId])
   @@map("room_occupancy")
 }
 

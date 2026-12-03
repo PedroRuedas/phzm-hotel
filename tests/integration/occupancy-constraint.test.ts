@@ -280,6 +280,26 @@ describe('room_occupancy: trava anti-overbooking', () => {
         insertOccupancy(c, A, { roomId: room, start: '2027-08-10', end: '2027-08-11' }),
       ),
     ).rejects.toMatchObject({ code: '23514', constraint: 'occupancy_one_owner' });
+    // kind STAY com os dois donos preenchidos.
+    await expect(
+      asTenant(A.id, async (c) => {
+        const r = await insertReservation(c, A);
+        const stayId = await insertStay(c, A, r, {
+          roomId: room,
+          checkIn: '2027-08-20',
+          checkOut: '2027-08-21',
+        });
+        const blockId = await insertBlock(c, A, room, '2027-08-20', '2027-08-21');
+        await insertOccupancy(c, A, {
+          roomId: room,
+          start: '2027-08-20',
+          end: '2027-08-21',
+          kind: 'STAY',
+          stayId,
+          blockId,
+        });
+      }),
+    ).rejects.toMatchObject({ code: '23514', constraint: 'occupancy_one_owner' });
   });
 
   it("pg_constraint has no_overlap of type 'x'", async () => {
@@ -289,8 +309,116 @@ describe('room_occupancy: trava anti-overbooking', () => {
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]?.contype).toBe('x');
-    expect(rows[0]?.def).toMatch(/EXCLUDE USING gist/);
+    expect(rows[0]?.def).toMatch(
+      /EXCLUDE USING gist \(tenant_id WITH =, room_id WITH =, daterange\(start_date, end_date, '\[\)'::text\) WITH &&\)/,
+    );
     expect(rows[0]?.def).toMatch(/WHERE \(active\)/);
+  });
+});
+
+describe('room_occupancy espelha a estadia ou o bloqueio', () => {
+  const STAY_FK = 'room_occupancy_tenant_id_stay_id_room_id_start_date_end_da_fkey';
+  const BLOCK_FK = 'room_occupancy_tenant_id_block_id_room_id_start_date_end_d_fkey';
+
+  it('an occupancy whose room or dates differ from its stay is rejected (23503)', async () => {
+    const room = await newRoom(A);
+    const other = await newRoom(A);
+    const attempt = (o: { roomId: string; start: string; end: string }) =>
+      asTenant(A.id, async (c) => {
+        const r = await insertReservation(c, A);
+        const stayId = await insertStay(c, A, r, {
+          roomId: room,
+          checkIn: '2028-01-10',
+          checkOut: '2028-01-13',
+        });
+        await insertOccupancy(c, A, { ...o, stayId });
+      });
+    await expect(
+      attempt({ roomId: other, start: '2028-01-10', end: '2028-01-13' }),
+    ).rejects.toMatchObject({ code: '23503', constraint: STAY_FK });
+    await expect(
+      attempt({ roomId: room, start: '2028-01-10', end: '2028-01-12' }),
+    ).rejects.toMatchObject({ code: '23503', constraint: STAY_FK });
+    await expect(
+      attempt({ roomId: room, start: '2028-01-11', end: '2028-01-13' }),
+    ).rejects.toMatchObject({ code: '23503', constraint: STAY_FK });
+  });
+
+  it('an occupancy whose room or dates differ from its block is rejected (23503)', async () => {
+    const room = await newRoom(A);
+    const other = await newRoom(A);
+    const attempt = (o: { roomId: string; start: string; end: string }) =>
+      asTenant(A.id, async (c) => {
+        const blockId = await insertBlock(c, A, room, '2028-02-10', '2028-02-13');
+        await insertOccupancy(c, A, { ...o, kind: 'BLOCK', blockId });
+      });
+    await expect(
+      attempt({ roomId: other, start: '2028-02-10', end: '2028-02-13' }),
+    ).rejects.toMatchObject({ code: '23503', constraint: BLOCK_FK });
+    await expect(
+      attempt({ roomId: room, start: '2028-02-10', end: '2028-02-14' }),
+    ).rejects.toMatchObject({ code: '23503', constraint: BLOCK_FK });
+  });
+
+  it("UPDATE of a stay's check_out cascades to its occupancy", async () => {
+    const room = await newRoom(A);
+    const stayId = await book(A, room, '2028-03-10', '2028-03-12');
+    await asTenant(A.id, (c) =>
+      c.query(`update stay set check_out = '2028-03-15' where id = $1`, [stayId]),
+    );
+    const { rows } = await asTenant(A.id, (c) =>
+      c.query<{ start: string; end: string }>(
+        `select start_date::text as start, end_date::text as end from room_occupancy where stay_id = $1`,
+        [stayId],
+      ),
+    );
+    expect(rows).toEqual([{ start: '2028-03-10', end: '2028-03-15' }]);
+  });
+
+  it('a cascaded update that would overlap another active occupancy fails with 23P01', async () => {
+    const room = await newRoom(A);
+    const first = await book(A, room, '2028-04-10', '2028-04-12');
+    await book(A, room, '2028-04-12', '2028-04-14');
+    await expect(
+      asTenant(A.id, (c) =>
+        c.query(`update stay set check_out = '2028-04-13' where id = $1`, [first]),
+      ),
+    ).rejects.toMatchObject({ code: '23P01', constraint: 'no_overlap' });
+  });
+
+  it('a block date change cascades too', async () => {
+    const room = await newRoom(A);
+    const blockId = await asTenant(A.id, async (c) => {
+      const id = await insertBlock(c, A, room, '2028-05-10', '2028-05-12');
+      await insertOccupancy(c, A, {
+        roomId: room,
+        start: '2028-05-10',
+        end: '2028-05-12',
+        kind: 'BLOCK',
+        blockId: id,
+      });
+      return id;
+    });
+    await asTenant(A.id, (c) =>
+      c.query(`update block set start_date = '2028-05-09' where id = $1`, [blockId]),
+    );
+    const { rows } = await asTenant(A.id, (c) =>
+      c.query<{ start: string }>(
+        `select start_date::text as start from room_occupancy where block_id = $1`,
+        [blockId],
+      ),
+    );
+    expect(rows).toEqual([{ start: '2028-05-09' }]);
+  });
+
+  it("a direct UPDATE of an occupancy's dates is rejected", async () => {
+    const room = await newRoom(A);
+    const stayId = await book(A, room, '2028-06-10', '2028-06-12');
+    await expect(
+      asTenant(A.id, (c) =>
+        c.query(`update room_occupancy set end_date = '2028-06-15' where stay_id = $1`, [stayId]),
+      ),
+    ).rejects.toMatchObject({ code: '23503', constraint: STAY_FK });
   });
 });
 
@@ -311,15 +439,9 @@ describe('FKs compostas por tenant', () => {
 
   it("app INSERT referencing another tenant's stay fails on the occupancy FK", async () => {
     const roomOfA = await newRoom(A);
-    // Estadia de A sem ocupação, para o único obstáculo ser a FK (e não o unique de stay_id).
-    const stayOfA = await asTenant(A.id, async (c) => {
-      const r = await insertReservation(c, A);
-      return insertStay(c, A, r, {
-        roomId: roomOfA,
-        checkIn: '2027-10-10',
-        checkOut: '2027-10-11',
-      });
-    });
+    // A estadia de A já tem ocupação: sem unique global em stay_id, o reuso dá 23503 (FK),
+    // não 23505, e não revela que o id existe.
+    const stayOfA = await book(A, roomOfA, '2027-10-10', '2027-10-11');
     const roomOfB = await newRoom(B);
     await expect(
       asTenant(B.id, (c) =>
@@ -330,7 +452,48 @@ describe('FKs compostas por tenant', () => {
           stayId: stayOfA,
         }),
       ),
-    ).rejects.toMatchObject({ code: '23503', constraint: 'room_occupancy_tenant_id_stay_id_fkey' });
+    ).rejects.toMatchObject({
+      code: '23503',
+      constraint: 'room_occupancy_tenant_id_stay_id_room_id_start_date_end_da_fkey',
+    });
+  });
+
+  it("another tenant's room over its booked nights gives 23503, never 23P01", async () => {
+    const roomOfA = await newRoom(A);
+    await book(A, roomOfA, '2027-10-20', '2027-10-23');
+    const roomOfB = await newRoom(B);
+    await expect(
+      asTenant(B.id, async (c) => {
+        const blockId = await insertBlock(c, B, roomOfB, '2027-10-21', '2027-10-22');
+        await insertOccupancy(c, B, {
+          roomId: roomOfA,
+          start: '2027-10-21',
+          end: '2027-10-22',
+          kind: 'BLOCK',
+          blockId,
+        });
+      }),
+    ).rejects.toMatchObject({ code: '23503' });
+  });
+
+  it("app INSERT of a block on another tenant's room fails on the composite FK", async () => {
+    const roomOfA = await newRoom(A);
+    await expect(
+      asTenant(B.id, (c) => insertBlock(c, B, roomOfA, '2027-10-25', '2027-10-26')),
+    ).rejects.toMatchObject({ code: '23503', constraint: 'block_tenant_id_room_id_fkey' });
+  });
+
+  it("app INSERT of a payment for another tenant's reservation fails on the composite FK", async () => {
+    const reservationOfA = await asTenant(A.id, (c) => insertReservation(c, A));
+    await expect(
+      asTenant(B.id, (c) =>
+        c.query(
+          `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status)
+           values ($1, $2, $3, 'DEPOSIT', 'CASH', 1000, 'APPROVED')`,
+          [randomUUID(), B.id, reservationOfA],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23503', constraint: 'payment_tenant_id_reservation_id_fkey' });
   });
 });
 
