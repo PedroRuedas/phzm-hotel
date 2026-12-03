@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { recordAudit } from '@/modules/audit/audit';
+import { createDefaultRatePlan } from '@/modules/rates/policy';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
@@ -115,6 +116,8 @@ export async function createRoomType(
         entityId: created.id,
         metadata: { name: input.name },
       });
+      // Todo tipo nasce vendável: plano "Tarifa padrão" (Flexível) na mesma transação.
+      await createDefaultRatePlan(tx, { tenantId, roomTypeId: created.id, actorUserId: userId });
       return created;
     }),
   );
@@ -162,6 +165,9 @@ export async function deleteRoomType(
     if ((await tx.room.count({ where: { roomTypeId: id, tenantId } })) > 0) {
       throw new RoomTypeInUseError();
     }
+    // Planos e regras pertencem ao tipo (FKs RESTRICT): saem junto, na mesma transação.
+    await tx.priceRule.deleteMany({ where: { roomTypeId: id, tenantId } });
+    await tx.ratePlan.deleteMany({ where: { roomTypeId: id, tenantId } });
     try {
       await tx.roomType.delete({ where: { id, tenantId } });
     } catch (error) {

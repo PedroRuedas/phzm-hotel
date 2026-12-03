@@ -153,6 +153,12 @@ describe('inventory', () => {
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ entity: 'room_type', entity_id: type.id });
+    // O plano padrão nasce na mesma transação, também auditado.
+    const plans = await owner.query(
+      `select name from rate_plan where tenant_id = $1 and room_type_id = $2`,
+      [h.tenantId, type.id],
+    );
+    expect(plans.rows).toEqual([{ name: 'Tarifa padrão' }]);
   });
 
   it('database CHECKs reject invalid occupancy and negative prices', async () => {

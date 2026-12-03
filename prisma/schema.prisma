@@ -159,6 +159,9 @@ model Tenant {
   auditLogs    AuditLog[]
   roomTypes    RoomType[]
   rooms        Room[]
+  ratePlans    RatePlan[]
+  priceRules   PriceRule[]
+  holidays     Holiday[]
 
   @@map("tenant")
 }
@@ -216,8 +219,10 @@ model RoomType {
   guestPicksUnit  Boolean  @default(false) @map("guest_picks_unit")
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  rooms  Room[]
+  tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  rooms      Room[]
+  ratePlans  RatePlan[]
+  priceRules PriceRule[]
 
   @@unique([tenantId, name])
   @@unique([tenantId, id])
@@ -242,6 +247,75 @@ model Room {
   @@unique([tenantId, name])
   @@index([roomTypeId])
   @@map("room")
+}
+
+/// Plano tarifário de um tipo de quarto. `discountPct` (0..100) incide sobre a diária.
+/// `cancellationPolicy` segue o schema Zod `CancellationPolicy` (src/modules/rates/policy.ts).
+model RatePlan {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @map("tenant_id") @db.Uuid
+  roomTypeId         String   @map("room_type_id") @db.Uuid
+  name               String
+  discountPct        Int      @default(0) @map("discount_pct")
+  cancellationPolicy Json     @map("cancellation_policy")
+  active             Boolean  @default(true)
+  publicVisible      Boolean  @default(true) @map("public_visible")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  // FK composta: o tipo precisa ser do mesmo hotel (FK ignora RLS).
+  roomType RoomType @relation(fields: [tenantId, roomTypeId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, roomTypeId, name])
+  // Alvo de FKs compostas futuras (reservas).
+  @@unique([tenantId, id])
+  @@map("rate_plan")
+}
+
+enum PriceRuleKind {
+  DATE_OVERRIDE
+  HOLIDAY
+  SEASON
+  WEEKEND
+
+  @@map("price_rule_kind")
+}
+
+/// Regra de preço por noite. Exatamente um de `amount` (centavos, substitui a base) e
+/// `pctAdjust` (% inteiro sobre a base). Janela [startDate, endDate] inclusiva.
+/// Os CHECKs de domínio ficam na migration (Prisma não os modela).
+model PriceRule {
+  id         String        @id @default(uuid()) @db.Uuid
+  tenantId   String        @map("tenant_id") @db.Uuid
+  roomTypeId String        @map("room_type_id") @db.Uuid
+  kind       PriceRuleKind
+  name       String
+  startDate  DateTime?     @map("start_date") @db.Date
+  endDate    DateTime?     @map("end_date") @db.Date
+  weekdays   Int[]         @default([])
+  amount     Int?
+  pctAdjust  Int?          @map("pct_adjust")
+  minStay    Int?          @map("min_stay")
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  roomType RoomType @relation(fields: [tenantId, roomTypeId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, roomTypeId])
+  @@map("price_rule")
+}
+
+/// Feriado local (municipal/estadual) do hotel. Os nacionais vêm de `brazilianHolidays`.
+model Holiday {
+  id       String   @id @default(uuid()) @db.Uuid
+  tenantId String   @map("tenant_id") @db.Uuid
+  date     DateTime @db.Date
+  name     String
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, date])
+  @@map("holiday")
 }
 
 /// Último batimento do worker de jobs (linha única, id = 1). Global: sem tenant e sem RLS.
