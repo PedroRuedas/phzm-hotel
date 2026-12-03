@@ -8,9 +8,14 @@ import { createRoomType } from '@/modules/inventory/inventory';
 import { CANCELLATION_TEMPLATES, createPriceRule, createRatePlan } from '@/modules/rates/rates';
 import { InvalidStayError } from '@/modules/rates/quote';
 import {
+  InvalidTransitionError,
   MinStayError,
+  RatePlanInactiveError,
   ReservationCodeExhaustedError,
+  cancelReservation,
   createDeskReservation,
+  moveStay,
+  previewMove,
   type DeskReservationInput,
 } from '@/modules/reservations/desk';
 import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
@@ -483,5 +488,585 @@ describe('createDeskReservation', () => {
     // 1 tentativa + 3 novas.
     expect(attempts).toBe(4);
     expect(await counts(h.tenantId)).toEqual(after);
+  });
+});
+
+describe('createDeskReservation (achados da revisão da Tarefa 9)', () => {
+  it('inactive rate plan → RatePlanInactiveError, nothing persisted', async () => {
+    const h = await hotel('planoff');
+    const room = await newRoom(h);
+    await owner.query('update rate_plan set active = false where id = $1', [h.ratePlanId]);
+    const before = await counts(h.tenantId);
+    const err = await createDeskReservation(h.headers, h.slug, {
+      guest,
+      stays: [stay(h, room, '2033-01-05', '2033-01-07')],
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RatePlanInactiveError);
+    expect((err as Error).message).toMatch(/desativad/);
+    expect(await counts(h.tenantId)).toEqual(before);
+  });
+
+  it("blank phone and email ('' or spaces) book with null contact", async () => {
+    const h = await hotel('blank');
+    const [r1, r2] = [await newRoom(h), await newRoom(h)];
+    for (const [room, blank] of [
+      [r1, ''],
+      [r2, '   '],
+    ] as const) {
+      const { reservationId } = await createDeskReservation(h.headers, h.slug, {
+        guest: { name: 'Sem contato', phone: blank, email: blank },
+        stays: [stay(h, room, '2033-01-05', '2033-01-06')],
+      });
+      const { rows } = await owner.query(
+        `select g.phone, g.email from reservation r join guest g on g.id = r.guest_id
+          where r.id = $1`,
+        [reservationId],
+      );
+      expect(rows[0]).toEqual({ phone: null, email: null });
+    }
+    // E-mail com espaços em volta é aparado antes da validação.
+    const { reservationId } = await createDeskReservation(h.headers, h.slug, {
+      guest: { name: 'Aparado', email: '  ana@example.com ' },
+      stays: [stay(h, r1, '2033-01-10', '2033-01-11')],
+    });
+    const { rows } = await owner.query(
+      'select g.email from reservation r join guest g on g.id = r.guest_id where r.id = $1',
+      [reservationId],
+    );
+    expect(rows[0]).toEqual({ email: 'ana@example.com' });
+  });
+});
+
+async function book(
+  h: Hotel,
+  roomId: string,
+  checkIn: string,
+  checkOut: string,
+  extra: Partial<DeskReservationInput['stays'][number]> = {},
+): Promise<{ reservationId: string; stayId: string }> {
+  const { reservationId } = await createDeskReservation(h.headers, h.slug, {
+    guest,
+    stays: [stay(h, roomId, checkIn, checkOut, extra)],
+  });
+  const { rows } = await owner.query<{ id: string }>(
+    'select id from stay where reservation_id = $1',
+    [reservationId],
+  );
+  return { reservationId, stayId: rows[0]!.id };
+}
+
+/** Estadia, ocupação e reserva numa linha só: "nada mudou" compara isto inteiro. */
+async function stayState(stayId: string) {
+  const { rows } = await owner.query(
+    `select s.room_id, s.rate_plan_id, s.check_in::text as check_in,
+            s.check_out::text as check_out, s.total, s.price_breakdown,
+            o.room_id as o_room, o.start_date::text as o_start, o.end_date::text as o_end,
+            o.active, r.total as r_total, r.status, r.policy_snapshot
+       from stay s
+       join room_occupancy o on o.stay_id = s.id
+       join reservation r on r.id = s.reservation_id
+      where s.id = $1`,
+    [stayId],
+  );
+  return rows[0];
+}
+
+async function auditCount(tenantId: string): Promise<number> {
+  const { rows } = await owner.query<{ n: number }>(
+    'select count(*)::int as n from audit_log where tenant_id = $1',
+    [tenantId],
+  );
+  return rows[0]!.n;
+}
+
+async function auditOf(tenantId: string, action: string, entityId: string) {
+  const { rows } = await owner.query(
+    `select actor_user_id, entity, metadata from audit_log
+      where tenant_id = $1 and action = $2 and entity_id = $3`,
+    [tenantId, action, entityId],
+  );
+  return rows;
+}
+
+async function otherType(h: Hotel, name: string, basePrice: number, maxOccupancy = 4) {
+  const type = await createRoomType(h.headers, h.slug, {
+    name,
+    baseOccupancy: 2,
+    maxOccupancy,
+    basePrice,
+  });
+  const { rows } = await owner.query<{ id: string }>(
+    'select id from rate_plan where room_type_id = $1',
+    [type.id],
+  );
+  const roomId = (await createRoomAsOwner(owner, h.tenantId, type.id)).id;
+  return { typeId: type.id, planId: rows[0]!.id, roomId };
+}
+
+describe('moveStay / previewMove', () => {
+  it('shorten stay by one night on same room succeeds and lowers total', async () => {
+    const h = await hotel('shorten');
+    const room = await newRoom(h);
+    const { reservationId, stayId } = await book(h, room, '2033-01-10', '2033-01-13');
+    expect((await stayState(stayId)).total).toBe(75000);
+
+    await moveStay(h.headers, h.slug, {
+      stayId,
+      roomId: room,
+      checkIn: '2033-01-10',
+      checkOut: '2033-01-12',
+    });
+    const after = await stayState(stayId);
+    expect(after).toMatchObject({
+      room_id: room,
+      check_in: '2033-01-10',
+      check_out: '2033-01-12',
+      total: 50000,
+      r_total: 50000,
+      o_room: room,
+      o_start: '2033-01-10',
+      o_end: '2033-01-12',
+      active: true,
+    });
+    expect(after.price_breakdown).toHaveLength(2);
+
+    const audit = await auditOf(h.tenantId, 'reservation.moved', reservationId);
+    expect(audit).toHaveLength(1);
+    expect(audit[0].actor_user_id).toBeTruthy();
+    expect(audit[0].metadata).toMatchObject({
+      stayId,
+      before: {
+        roomId: room,
+        checkIn: '2033-01-10',
+        checkOut: '2033-01-13',
+        ratePlanId: h.ratePlanId,
+        total: 75000,
+        reservationTotal: 75000,
+      },
+      after: {
+        roomId: room,
+        checkIn: '2033-01-10',
+        checkOut: '2033-01-12',
+        ratePlanId: h.ratePlanId,
+        total: 50000,
+        reservationTotal: 50000,
+      },
+    });
+  });
+
+  it('shift stay by one day overlapping its own nights succeeds (Review Focus 2), then extend', async () => {
+    const h = await hotel('shift');
+    const room = await newRoom(h);
+    const { stayId } = await book(h, room, '2033-01-10', '2033-01-13');
+    await moveStay(h.headers, h.slug, {
+      stayId,
+      roomId: room,
+      checkIn: '2033-01-11',
+      checkOut: '2033-01-14',
+    });
+    expect(await stayState(stayId)).toMatchObject({
+      check_in: '2033-01-11',
+      check_out: '2033-01-14',
+      total: 75000,
+      o_start: '2033-01-11',
+      o_end: '2033-01-14',
+    });
+    // Estender uma noite.
+    await moveStay(h.headers, h.slug, {
+      stayId,
+      roomId: room,
+      checkIn: '2033-01-11',
+      checkOut: '2033-01-15',
+    });
+    expect(await stayState(stayId)).toMatchObject({ total: 100000, r_total: 100000 });
+  });
+
+  it('move onto occupied room → RoomUnavailableError, nothing changed', async () => {
+    const h = await hotel('occupied');
+    const [a, b] = [await newRoom(h), await newRoom(h)];
+    const inactive = await newRoom(h, false);
+    const { stayId } = await book(h, a, '2033-01-10', '2033-01-13');
+    await book(h, b, '2033-01-11', '2033-01-12');
+    const before = await stayState(stayId);
+    const beforeCounts = await counts(h.tenantId);
+    const beforeAudit = await auditCount(h.tenantId);
+
+    const err = await moveStay(h.headers, h.slug, {
+      stayId,
+      roomId: b,
+      checkIn: '2033-01-10',
+      checkOut: '2033-01-13',
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RoomUnavailableError);
+    await expect(
+      moveStay(h.headers, h.slug, {
+        stayId,
+        roomId: inactive,
+        checkIn: '2033-01-10',
+        checkOut: '2033-01-12',
+      }),
+    ).rejects.toBeInstanceOf(RoomInactiveError);
+
+    expect(await stayState(stayId)).toEqual(before);
+    expect(await counts(h.tenantId)).toEqual(beforeCounts);
+    expect(await auditCount(h.tenantId)).toBe(beforeAudit);
+  });
+
+  it('previewMove reports diff and availability without writing', async () => {
+    const h = await hotel('preview');
+    const [a, b] = [await newRoom(h), await newRoom(h)];
+    const inactive = await newRoom(h, false);
+    const { stayId } = await book(h, a, '2033-01-10', '2033-01-13');
+    await book(h, b, '2033-01-12', '2033-01-14');
+    const before = await stayState(stayId);
+    const beforeCounts = await counts(h.tenantId);
+    const beforeAudit = await auditCount(h.tenantId);
+    const preview = (roomId: string, checkIn: string, checkOut: string) =>
+      previewMove(h.headers, h.slug, { stayId, roomId, checkIn, checkOut });
+
+    expect(await preview(a, '2033-01-10', '2033-01-12')).toEqual({
+      oldTotal: 75000,
+      newTotal: 50000,
+      diff: -25000,
+      available: true,
+    });
+    // Sobre as próprias noites: a própria ocupação não conta como conflito.
+    expect(await preview(a, '2033-01-11', '2033-01-14')).toEqual({
+      oldTotal: 75000,
+      newTotal: 75000,
+      diff: 0,
+      available: true,
+    });
+    expect(await preview(b, '2033-01-10', '2033-01-13')).toMatchObject({ available: false });
+    // Meio-aberto: b está ocupado de 12 a 14; sair no dia 12 não conflita.
+    expect(await preview(b, '2033-01-10', '2033-01-12')).toMatchObject({ available: true });
+    expect(await preview(inactive, '2033-01-10', '2033-01-12')).toMatchObject({
+      available: false,
+    });
+
+    expect(await stayState(stayId)).toEqual(before);
+    expect(await counts(h.tenantId)).toEqual(beforeCounts);
+    expect(await auditCount(h.tenantId)).toBe(beforeAudit);
+  });
+
+  it('move to a different room type reprices and switches to its oldest active plan', async () => {
+    const h = await hotel('retype');
+    const room = await newRoom(h);
+    const suite = await otherType(h, 'Suíte', 40000);
+    // Plano mais novo da suíte: não é o escolhido quando o plano não é informado.
+    await createRatePlan(h.headers, h.slug, {
+      roomTypeId: suite.typeId,
+      name: 'Suíte promo',
+      discountPct: 50,
+      cancellationPolicy: CANCELLATION_TEMPLATES.NON_REFUNDABLE,
+    });
+    const { reservationId, stayId } = await book(h, room, '2033-02-10', '2033-02-12');
+    const before = await stayState(stayId);
+
+    const target = { stayId, roomId: suite.roomId, checkIn: '2033-02-10', checkOut: '2033-02-12' };
+    expect(await previewMove(h.headers, h.slug, target)).toEqual({
+      oldTotal: 50000,
+      newTotal: 80000,
+      diff: 30000,
+      available: true,
+    });
+    await moveStay(h.headers, h.slug, target);
+    const after = await stayState(stayId);
+    expect(after).toMatchObject({
+      room_id: suite.roomId,
+      rate_plan_id: suite.planId,
+      total: 80000,
+      r_total: 80000,
+      o_room: suite.roomId,
+    });
+    // A política foi acordada na reserva: mover não a troca.
+    expect(after.policy_snapshot).toEqual(before.policy_snapshot);
+    const audit = await auditOf(h.tenantId, 'reservation.moved', reservationId);
+    expect(audit[0].metadata).toMatchObject({
+      before: { ratePlanId: h.ratePlanId, roomId: room, total: 50000 },
+      after: { ratePlanId: suite.planId, roomId: suite.roomId, total: 80000 },
+    });
+  });
+
+  it('rate plan on move: keeps same-type plan, honours an explicit one, refuses bad ones', async () => {
+    const h = await hotel('plan');
+    const [a, b] = [await newRoom(h), await newRoom(h)];
+    const promo = await createRatePlan(h.headers, h.slug, {
+      roomTypeId: h.roomTypeId,
+      name: 'Promo',
+      discountPct: 10,
+      cancellationPolicy: CANCELLATION_TEMPLATES.FLEXIBLE,
+    });
+    const { stayId } = await book(h, a, '2033-03-01', '2033-03-03', { ratePlanId: promo.id });
+    // Mesmo tipo, plano omitido: mantém o Promo.
+    await moveStay(h.headers, h.slug, {
+      stayId,
+      roomId: b,
+      checkIn: '2033-03-01',
+      checkOut: '2033-03-03',
+    });
+    expect(await stayState(stayId)).toMatchObject({
+      room_id: b,
+      rate_plan_id: promo.id,
+      total: 45000,
+    });
+    // Plano informado do mesmo tipo: troca.
+    await moveStay(h.headers, h.slug, {
+      stayId,
+      roomId: b,
+      checkIn: '2033-03-01',
+      checkOut: '2033-03-03',
+      ratePlanId: h.ratePlanId,
+    });
+    expect(await stayState(stayId)).toMatchObject({ rate_plan_id: h.ratePlanId, total: 50000 });
+
+    const suite = await otherType(h, 'Suíte', 40000);
+    const before = await stayState(stayId);
+    const toSuite = { stayId, roomId: suite.roomId, checkIn: '2033-03-01', checkOut: '2033-03-03' };
+    // Plano de outro tipo de quarto.
+    await expect(
+      moveStay(h.headers, h.slug, { ...toSuite, ratePlanId: h.ratePlanId }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    // Plano do tipo certo, mas desativado.
+    await owner.query('update rate_plan set active = false where id = $1', [suite.planId]);
+    await expect(
+      moveStay(h.headers, h.slug, { ...toSuite, ratePlanId: suite.planId }),
+    ).rejects.toBeInstanceOf(RatePlanInactiveError);
+    // Tipo de destino sem plano ativo.
+    await expect(moveStay(h.headers, h.slug, toSuite)).rejects.toBeInstanceOf(NotFoundError);
+    await expect(previewMove(h.headers, h.slug, toSuite)).rejects.toBeInstanceOf(NotFoundError);
+    expect(await stayState(stayId)).toEqual(before);
+  });
+
+  it('reservation total is the sum of all its stays after a move', async () => {
+    const h = await hotel('sum');
+    const [r1, r2] = [await newRoom(h), await newRoom(h)];
+    const { reservationId } = await createDeskReservation(h.headers, h.slug, {
+      guest,
+      stays: [stay(h, r1, '2033-04-01', '2033-04-03'), stay(h, r2, '2033-04-01', '2033-04-03')],
+    });
+    const { rows } = await owner.query<{ id: string }>(
+      'select id from stay where reservation_id = $1 and room_id = $2',
+      [reservationId, r1],
+    );
+    const stayId = rows[0]!.id;
+    await moveStay(h.headers, h.slug, {
+      stayId,
+      roomId: r1,
+      checkIn: '2033-04-01',
+      checkOut: '2033-04-02',
+    });
+    expect(await stayState(stayId)).toMatchObject({ total: 25000, r_total: 75000 });
+  });
+
+  it('move refused by min stay or capacity under current rules, nothing changed', async () => {
+    const h = await hotel('moverules');
+    const room = await newRoom(h);
+    await createPriceRule(h.headers, h.slug, {
+      roomTypeId: h.roomTypeId,
+      kind: 'DATE_OVERRIDE',
+      name: 'Carnaval',
+      startDate: '2033-02-25',
+      endDate: '2033-03-01',
+      amount: 60000,
+      minStay: 3,
+    });
+    const { stayId } = await book(h, room, '2033-02-20', '2033-02-22', { adults: 3 });
+    const before = await stayState(stayId);
+    const toCarnival = { stayId, roomId: room, checkIn: '2033-02-25', checkOut: '2033-02-27' };
+    const err = await moveStay(h.headers, h.slug, toCarnival).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MinStayError);
+    expect(err).toMatchObject({ minStay: 3 });
+    await expect(previewMove(h.headers, h.slug, toCarnival)).rejects.toBeInstanceOf(MinStayError);
+
+    // Tipo com no máximo 2 hóspedes: a estadia tem 3 adultos.
+    const small = await otherType(h, 'Single', 20000, 2);
+    await expect(
+      moveStay(h.headers, h.slug, {
+        stayId,
+        roomId: small.roomId,
+        checkIn: '2033-02-20',
+        checkOut: '2033-02-22',
+      }),
+    ).rejects.toBeInstanceOf(InvalidStayError);
+    expect(await stayState(stayId)).toEqual(before);
+  });
+
+  it('cannot move a CANCELLED reservation (nor CHECKED_IN); PENDING can move', async () => {
+    const h = await hotel('nomove');
+    const room = await newRoom(h);
+    const { reservationId, stayId } = await book(h, room, '2033-05-01', '2033-05-03');
+    const target = { stayId, roomId: room, checkIn: '2033-05-01', checkOut: '2033-05-02' };
+
+    await owner.query(`update reservation set status = 'PENDING' where id = $1`, [reservationId]);
+    await moveStay(h.headers, h.slug, target);
+    expect((await stayState(stayId)).total).toBe(25000);
+
+    await owner.query(`update reservation set status = 'CHECKED_IN' where id = $1`, [
+      reservationId,
+    ]);
+    await expect(
+      moveStay(h.headers, h.slug, { ...target, checkOut: '2033-05-03' }),
+    ).rejects.toBeInstanceOf(InvalidTransitionError);
+
+    await owner.query(`update reservation set status = 'CONFIRMED' where id = $1`, [reservationId]);
+    await cancelReservation(h.headers, h.slug, { reservationId });
+    const before = await stayState(stayId);
+    const err = await moveStay(h.headers, h.slug, { ...target, checkOut: '2033-05-03' }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(InvalidTransitionError);
+    expect((err as Error).message).toMatch(/cancelada/i);
+    expect(await stayState(stayId)).toEqual(before);
+  });
+
+  it('stay, room or reservation of another hotel → NotFoundError', async () => {
+    const h1 = await hotel('t1');
+    const h2 = await hotel('t2');
+    const [room1, room2] = [await newRoom(h1), await newRoom(h2)];
+    const one = await book(h1, room1, '2033-06-01', '2033-06-03');
+    const two = await book(h2, room2, '2033-06-01', '2033-06-03');
+    const before = await stayState(one.stayId);
+
+    const foreignStay = {
+      stayId: one.stayId,
+      roomId: room2,
+      checkIn: '2033-06-01',
+      checkOut: '2033-06-02',
+    };
+    await expect(previewMove(h2.headers, h2.slug, foreignStay)).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
+    await expect(moveStay(h2.headers, h2.slug, foreignStay)).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      cancelReservation(h2.headers, h2.slug, { reservationId: one.reservationId }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    // Estadia própria para um quarto de outro hotel.
+    const foreignRoom = {
+      stayId: two.stayId,
+      roomId: room1,
+      checkIn: '2033-06-05',
+      checkOut: '2033-06-06',
+    };
+    await expect(previewMove(h2.headers, h2.slug, foreignRoom)).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
+    await expect(moveStay(h2.headers, h2.slug, foreignRoom)).rejects.toBeInstanceOf(NotFoundError);
+    // Estadia que não existe.
+    await expect(
+      previewMove(h2.headers, h2.slug, { ...foreignRoom, stayId: randomUUID(), roomId: room2 }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+
+    expect(await stayState(one.stayId)).toEqual(before);
+  });
+
+  it('housekeeping → ForbiddenError; invalid input → ZodError', async () => {
+    const h = await hotel('movehk');
+    const room = await newRoom(h);
+    const { reservationId, stayId } = await book(h, room, '2033-07-01', '2033-07-03');
+    const hk = await housekeeper(h);
+    const target = { stayId, roomId: room, checkIn: '2033-07-01', checkOut: '2033-07-02' };
+    await expect(previewMove(hk, h.slug, target)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(moveStay(hk, h.slug, target)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(cancelReservation(hk, h.slug, { reservationId })).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+
+    const bad = [
+      { ...target, checkOut: '2033-07-01' },
+      { ...target, checkIn: '2033-02-30' },
+      { ...target, stayId: 'nao-uuid' },
+      { ...target, ratePlanId: 'nao-uuid' },
+    ];
+    for (const input of bad) {
+      await expect(previewMove(h.headers, h.slug, input)).rejects.toBeInstanceOf(ZodError);
+      await expect(moveStay(h.headers, h.slug, input)).rejects.toBeInstanceOf(ZodError);
+    }
+    await expect(
+      cancelReservation(h.headers, h.slug, { reservationId: 'nao-uuid' }),
+    ).rejects.toBeInstanceOf(ZodError);
+  });
+});
+
+describe('cancelReservation', () => {
+  it('cancel frees occupancy so another reservation can take the room', async () => {
+    const h = await hotel('cancel');
+    const [a, b] = [await newRoom(h), await newRoom(h)];
+    const { reservationId } = await createDeskReservation(h.headers, h.slug, {
+      guest,
+      stays: [stay(h, a, '2033-08-01', '2033-08-04'), stay(h, b, '2033-08-01', '2033-08-04')],
+    });
+    await cancelReservation(h.headers, h.slug, { reservationId, reason: '  Hóspede desistiu ' });
+
+    const { rows: res } = await owner.query(
+      'select status, cancelled_at from reservation where id = $1',
+      [reservationId],
+    );
+    expect(res[0].status).toBe('CANCELLED');
+    expect(res[0].cancelled_at).toBeInstanceOf(Date);
+    const { rows: occ } = await owner.query(
+      `select o.active from room_occupancy o join stay s on s.id = o.stay_id
+        where s.reservation_id = $1`,
+      [reservationId],
+    );
+    expect(occ).toEqual([{ active: false }, { active: false }]);
+
+    const audit = await auditOf(h.tenantId, 'reservation.cancelled', reservationId);
+    expect(audit).toHaveLength(1);
+    expect(audit[0].metadata).toMatchObject({ reason: 'Hóspede desistiu' });
+    expect(audit[0].actor_user_id).toBeTruthy();
+
+    await expect(
+      createDeskReservation(h.headers, h.slug, {
+        guest,
+        stays: [stay(h, a, '2033-08-01', '2033-08-04'), stay(h, b, '2033-08-02', '2033-08-03')],
+      }),
+    ).resolves.toMatchObject({ code: expect.any(String) });
+  });
+
+  it('cancel twice → InvalidTransitionError; also from other final states', async () => {
+    const h = await hotel('twice');
+    const room = await newRoom(h);
+    const { reservationId } = await book(h, room, '2033-09-01', '2033-09-03');
+    await cancelReservation(h.headers, h.slug, { reservationId });
+    const err = await cancelReservation(h.headers, h.slug, { reservationId }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(InvalidTransitionError);
+    expect(err).toMatchObject({ from: 'CANCELLED', to: 'CANCELLED' });
+    expect(await auditOf(h.tenantId, 'reservation.cancelled', reservationId)).toHaveLength(1);
+
+    for (const status of ['CHECKED_IN', 'CHECKED_OUT', 'NO_SHOW', 'EXPIRED']) {
+      const r = await book(h, await newRoom(h), '2033-09-01', '2033-09-03');
+      await owner.query('update reservation set status = $2 where id = $1', [
+        r.reservationId,
+        status,
+      ]);
+      await expect(
+        cancelReservation(h.headers, h.slug, { reservationId: r.reservationId }),
+      ).rejects.toBeInstanceOf(InvalidTransitionError);
+      expect((await stayState(r.stayId)).active).toBe(true);
+    }
+
+    const pending = await book(h, await newRoom(h), '2033-09-01', '2033-09-03');
+    await owner.query(`update reservation set status = 'PENDING' where id = $1`, [
+      pending.reservationId,
+    ]);
+    await cancelReservation(h.headers, h.slug, { reservationId: pending.reservationId });
+    expect(await stayState(pending.stayId)).toMatchObject({ status: 'CANCELLED', active: false });
+  });
+
+  it('two concurrent cancels: one wins, the other gets InvalidTransitionError', async () => {
+    const h = await hotel('race');
+    const room = await newRoom(h);
+    const { reservationId } = await book(h, room, '2033-10-01', '2033-10-03');
+    const results = await Promise.allSettled([
+      cancelReservation(h.headers, h.slug, { reservationId }),
+      cancelReservation(h.headers, h.slug, { reservationId }),
+    ]);
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.reason).toBeInstanceOf(InvalidTransitionError);
+    expect(await auditOf(h.tenantId, 'reservation.cancelled', reservationId)).toHaveLength(1);
   });
 });
