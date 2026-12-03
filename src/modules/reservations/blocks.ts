@@ -5,32 +5,18 @@
  */
 import { z } from 'zod';
 
-import { diffDays, fromDbDate, parseLocalDate, toDbDate, type LocalDate } from '@/lib/dates';
+import { diffDays, fromDbDate, toDbDate, type LocalDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
 import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
-import { mapConflict } from './desk';
 import { occupy } from './occupancy';
 import { lockRooms } from './room-lock';
+import { isLocalDate, localDate, mapConflict } from './shared';
 
 /** Teto de dias de um bloqueio: evita um bloqueio de anos por engano. */
 const MAX_BLOCK_DAYS = 365;
-
-function isLocalDate(s: string): boolean {
-  try {
-    parseLocalDate(s);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const localDate = z
-  .string()
-  .refine(isLocalDate, { message: 'Data inválida (use AAAA-MM-DD).' })
-  .transform((s) => s as LocalDate);
 
 /** O refine do objeto roda mesmo com data inválida (já apontada pelo `localDate`): não lança. */
 function withinMaxDays(start: string, end: string): boolean {

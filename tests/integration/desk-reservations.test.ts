@@ -7,18 +7,18 @@ import { ZodError } from 'zod';
 import { createRoomType } from '@/modules/inventory/inventory';
 import { CANCELLATION_TEMPLATES, createPriceRule, createRatePlan } from '@/modules/rates/rates';
 import { InvalidStayError } from '@/modules/rates/quote';
+import { cancelReservation, moveStay, previewMove } from '@/modules/reservations/change';
+import {
+  ReservationCodeExhaustedError,
+  createDeskReservation,
+  type DeskReservationInput,
+} from '@/modules/reservations/desk';
+import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
 import {
   InvalidTransitionError,
   MinStayError,
   RatePlanInactiveError,
-  ReservationCodeExhaustedError,
-  cancelReservation,
-  createDeskReservation,
-  moveStay,
-  previewMove,
-  type DeskReservationInput,
-} from '@/modules/reservations/desk';
-import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
+} from '@/modules/reservations/shared';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
