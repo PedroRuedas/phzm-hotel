@@ -81,10 +81,9 @@ async function resolveMovePlan(
   return oldest.id;
 }
 
-/** Lê a estadia e o quarto de destino e precifica pelas regras atuais. Não escreve. */
-async function planMove(tx: TenantTx, tenantId: string, input: ParsedMove) {
+async function findStay(tx: TenantTx, tenantId: string, stayId: string) {
   const stay = await tx.stay.findFirst({
-    where: { id: input.stayId, tenantId },
+    where: { id: stayId, tenantId },
     select: {
       id: true,
       reservationId: true,
@@ -98,6 +97,26 @@ async function planMove(tx: TenantTx, tenantId: string, input: ParsedMove) {
     },
   });
   if (!stay) throw new NotFoundError();
+  return stay;
+}
+
+type CurrentStay = Awaited<ReturnType<typeof findStay>>;
+
+/**
+ * Mesmo quarto, mesmas datas e mesmo plano (omitido conta como o atual): não há o que mudar.
+ * Não reprecifica pelas regras atuais nem audita; o preço acordado continua.
+ */
+function isNoOp(stay: CurrentStay, input: ParsedMove): boolean {
+  return (
+    input.roomId === stay.roomId &&
+    input.checkIn === fromDbDate(stay.checkIn) &&
+    input.checkOut === fromDbDate(stay.checkOut) &&
+    (input.ratePlanId === undefined || input.ratePlanId === stay.ratePlanId)
+  );
+}
+
+/** Lê o quarto de destino e precifica a estadia pelas regras atuais. Não escreve. */
+async function planMove(tx: TenantTx, tenantId: string, stay: CurrentStay, input: ParsedMove) {
   const room = await tx.room.findFirst({
     where: { id: input.roomId, tenantId },
     select: { roomTypeId: true, active: true },
@@ -125,13 +144,15 @@ async function planMove(tx: TenantTx, tenantId: string, input: ParsedMove) {
     children: stay.children,
   });
   if (quote.minStayViolated) throw new MinStayError(quote.minStay);
-  return { stay, roomActive: room.active, ratePlanId, quote };
+  return { roomActive: room.active, ratePlanId, quote };
 }
 
 /**
  * Prévia de mover/estender (exige `reservations.write`). Só leitura: nenhuma escrita,
- * nenhum audit, nenhum lock. `available` é falso se o quarto de destino estiver desativado
- * ou tiver ocupação ativa (de OUTRA estadia ou bloqueio) cruzando [checkIn, checkOut).
+ * nenhum audit, nenhum lock. `available` é falso se a reserva não aceita mudança (status
+ * fora de `CHANGEABLE`), se o quarto de destino estiver desativado ou tiver ocupação ativa
+ * (de OUTRA estadia ou bloqueio) cruzando [checkIn, checkOut). Sem mudança (mesmo quarto,
+ * datas e plano), `newTotal` é o total atual: `moveStay` não reprecificaria.
  */
 export async function previewMove(
   headers: Headers,
@@ -141,7 +162,17 @@ export async function previewMove(
   const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
   const input = moveInput.parse(rawInput);
   return withTenant(tenantId, async (tx) => {
-    const { stay, roomActive, quote } = await planMove(tx, tenantId, input);
+    const stay = await findStay(tx, tenantId, input.stayId);
+    const reservation = await tx.reservation.findFirst({
+      where: { id: stay.reservationId, tenantId },
+      select: { status: true },
+    });
+    if (!reservation) throw new NotFoundError();
+    const changeable = CHANGEABLE.includes(reservation.status);
+    if (isNoOp(stay, input)) {
+      return { oldTotal: stay.total, newTotal: stay.total, diff: 0, available: changeable };
+    }
+    const { roomActive, quote } = await planMove(tx, tenantId, stay, input);
     const clashes = await tx.roomOccupancy.count({
       where: {
         tenantId,
@@ -157,7 +188,7 @@ export async function previewMove(
       oldTotal: stay.total,
       newTotal: quote.total,
       diff: quote.total - stay.total,
-      available: roomActive && clashes === 0,
+      available: changeable && roomActive && clashes === 0,
     };
   });
 }
@@ -168,6 +199,7 @@ export async function previewMove(
  * novo preço da estadia, recalcula o total da reserva (soma de TODAS as estadias) e audita
  * `reservation.moved`. Qualquer recusa (`RoomUnavailableError`, `RoomInactiveError`,
  * `MinStayError`, `InvalidStayError`, `NotFoundError`, `RatePlanInactiveError`) não muda nada.
+ * Mesmo quarto, datas e plano: não faz nada (nem reprecifica, nem audita).
  */
 export async function moveStay(
   headers: Headers,
@@ -188,7 +220,10 @@ export async function moveStay(
         throw new InvalidTransitionError(reservation.status, null);
       }
 
-      const { stay, ratePlanId, quote } = await planMove(tx, tenantId, input);
+      // Relida com a reserva travada: quem moveu antes já gravou.
+      const stay = await findStay(tx, tenantId, input.stayId);
+      if (isNoOp(stay, input)) return;
+      const { ratePlanId, quote } = await planMove(tx, tenantId, stay, input);
       // Primeira escrita: trava origem e destino, muda a estadia e a ocupação acompanha.
       await reshape(
         tx,

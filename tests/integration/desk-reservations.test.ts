@@ -1070,3 +1070,69 @@ describe('cancelReservation', () => {
     expect(await auditOf(h.tenantId, 'reservation.cancelled', reservationId)).toHaveLength(1);
   });
 });
+
+describe('moveStay / previewMove (achados da revisão da Tarefa 10)', () => {
+  it('previewMove on a non-changeable reservation (CANCELLED, CHECKED_IN) → available: false', async () => {
+    const h = await hotel('pv-final');
+    const room = await newRoom(h);
+    const { reservationId, stayId } = await book(h, room, '2033-08-01', '2033-08-03');
+    const target = { stayId, roomId: room, checkIn: '2033-08-01', checkOut: '2033-08-02' };
+    expect(await previewMove(h.headers, h.slug, target)).toMatchObject({ available: true });
+
+    await owner.query(`update reservation set status = 'CHECKED_IN' where id = $1`, [
+      reservationId,
+    ]);
+    expect(await previewMove(h.headers, h.slug, target)).toMatchObject({ available: false });
+
+    await owner.query(`update reservation set status = 'CONFIRMED' where id = $1`, [reservationId]);
+    await cancelReservation(h.headers, h.slug, { reservationId });
+    expect(await previewMove(h.headers, h.slug, target)).toMatchObject({ available: false });
+  });
+
+  it('move to same room, dates and plan is a no-op: no reprice, no audit, no write', async () => {
+    const h = await hotel('noop');
+    const room = await newRoom(h);
+    const { stayId } = await book(h, room, '2033-08-10', '2033-08-12');
+    // Regra nova depois da reserva: um reprice mudaria o total de 50000 para 2 × 60000.
+    await createPriceRule(h.headers, h.slug, {
+      roomTypeId: h.roomTypeId,
+      kind: 'SEASON',
+      name: 'Alta noop',
+      startDate: '2033-08-01',
+      endDate: '2033-08-31',
+      amount: 60000,
+    });
+    // xmin muda a cada UPDATE da linha: prova que nada foi regravado, nem com o mesmo valor.
+    const versions = async () =>
+      (
+        await owner.query(
+          `select s.xmin::text as s, r.xmin::text as r, o.xmin::text as o
+             from stay s
+             join reservation r on r.id = s.reservation_id
+             join room_occupancy o on o.stay_id = s.id
+            where s.id = $1`,
+          [stayId],
+        )
+      ).rows[0];
+    const before = await stayState(stayId);
+    const beforeVersions = await versions();
+    const beforeCounts = await counts(h.tenantId);
+    const beforeAudit = await auditCount(h.tenantId);
+    const same = { stayId, roomId: room, checkIn: '2033-08-10', checkOut: '2033-08-12' };
+
+    expect(await previewMove(h.headers, h.slug, same)).toEqual({
+      oldTotal: 50000,
+      newTotal: 50000,
+      diff: 0,
+      available: true,
+    });
+    await moveStay(h.headers, h.slug, same);
+    await moveStay(h.headers, h.slug, { ...same, ratePlanId: h.ratePlanId });
+
+    expect(await stayState(stayId)).toEqual(before);
+    expect((await stayState(stayId)).total).toBe(50000);
+    expect(await versions()).toEqual(beforeVersions);
+    expect(await counts(h.tenantId)).toEqual(beforeCounts);
+    expect(await auditCount(h.tenantId)).toBe(beforeAudit);
+  });
+});
