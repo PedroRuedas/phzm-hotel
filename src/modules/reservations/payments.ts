@@ -58,17 +58,46 @@ export async function reservationBalance(
     select: { total: true },
   });
   if (!reservation) throw new NotFoundError();
-  // Soma no banco, um grupo por tipo (no máximo 4 linhas).
+  const paid = (await paidByReservation(tx, tenantId, [reservationId])).get(reservationId) ?? 0;
+  return { total: reservation.total, paid, balance: reservation.total - paid };
+}
+
+/**
+ * Σ pagamentos `APPROVED` de várias reservas, numa única consulta (sem N+1): soma no banco,
+ * um grupo por reserva e tipo; `REFUND` subtrai. Reserva sem pagamento não aparece no mapa
+ * (quem chama usa `?? 0`). Única fonte da regra de "pago", usada por `reservationBalance`.
+ */
+export async function paidByReservation(
+  tx: TenantTx,
+  tenantId: string,
+  reservationIds: readonly string[],
+): Promise<Map<string, number>> {
+  const paid = new Map<string, number>();
+  if (reservationIds.length === 0) return paid;
   const sums = await tx.payment.groupBy({
-    by: ['kind'],
-    where: { tenantId, reservationId, status: 'APPROVED' },
+    by: ['reservationId', 'kind'],
+    where: { tenantId, reservationId: { in: [...reservationIds] }, status: 'APPROVED' },
     _sum: { amount: true },
   });
-  const paid = sums.reduce(
-    (acc, g) => acc + (g.kind === 'REFUND' ? -1 : 1) * (g._sum.amount ?? 0),
-    0,
+  for (const g of sums) {
+    const signed = (g.kind === 'REFUND' ? -1 : 1) * (g._sum.amount ?? 0);
+    paid.set(g.reservationId, (paid.get(g.reservationId) ?? 0) + signed);
+  }
+  return paid;
+}
+
+/** Saldo (centavos) de várias reservas de uma vez: `total − pago`. Mesma regra de `reservationBalance`. */
+export async function reservationBalances(
+  tx: TenantTx,
+  tenantId: string,
+  reservations: ReadonlyArray<{ id: string; total: number }>,
+): Promise<Map<string, number>> {
+  const paid = await paidByReservation(
+    tx,
+    tenantId,
+    reservations.map((r) => r.id),
   );
-  return { total: reservation.total, paid, balance: reservation.total - paid };
+  return new Map(reservations.map((r) => [r.id, r.total - (paid.get(r.id) ?? 0)]));
 }
 
 /**
