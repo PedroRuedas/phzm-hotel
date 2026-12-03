@@ -105,7 +105,7 @@ export class InvalidTransitionError extends Error {
 }
 
 /** 40P01 vira `ReservationConflictError` ("tente de novo"); o resto passa intacto. */
-function mapConflict(error: unknown): unknown {
+export function mapConflict(error: unknown): unknown {
   return isDeadlock(error) ? new ReservationConflictError() : error;
 }
 
