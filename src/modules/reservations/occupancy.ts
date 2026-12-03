@@ -21,7 +21,10 @@ import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
-import { isExclusionViolation } from './pg-errors';
+import { isExclusionViolation, isForeignKeyViolation } from './pg-errors';
+import { lockRooms } from './room-lock';
+
+export { lockRooms } from './room-lock';
 
 export class RoomUnavailableError extends Error {
   readonly code = 'ROOM_UNAVAILABLE' as const;
@@ -32,6 +35,15 @@ export class RoomUnavailableError extends Error {
   ) {
     super('Quarto ocupado nessas datas.');
     this.name = 'RoomUnavailableError';
+  }
+}
+
+/** Quarto desativado não recebe ocupação nova (nem estadia movida para ele). */
+export class RoomInactiveError extends Error {
+  readonly code = 'ROOM_INACTIVE' as const;
+  constructor(readonly roomId: string) {
+    super('Este quarto está desativado e não pode receber reservas ou bloqueios.');
+    this.name = 'RoomInactiveError';
   }
 }
 
@@ -145,8 +157,12 @@ async function inSavepoint<T>(tx: TenantTx, fn: () => Promise<T>): Promise<T> {
   try {
     result = await fn();
   } catch (error) {
-    await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${name}`);
-    await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`);
+    try {
+      await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${name}`);
+      await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`);
+    } catch {
+      // A falha do rollback (ex.: transação expirada) não pode esconder a causa original.
+    }
     throw error;
   }
   await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`);
@@ -154,28 +170,25 @@ async function inSavepoint<T>(tx: TenantTx, fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Serializa, por quarto, quem grava ocupação ativa nele, até o fim da transação.
- *
- * Sem isso, duas inserções concorrentes que se sobrepõem podem se enxergar como "em
- * andamento" na checagem da EXCLUDE e esperar uma pela outra: o Postgres resolve com
- * 40P01 (deadlock) só depois de `deadlock_timeout` (1 s), e uma fila de dez disputas passa
- * do timeout de 5 s da transação interativa do Prisma (reproduzido no teste de 10
- * concorrentes). Com o lock, quem chega depois espera o primeiro terminar e então recebe
- * 23P01 limpo (ou consegue, se o primeiro desistiu).
- *
- * O lock é pego FORA do savepoint (um rollback do savepoint o soltaria antes da hora).
- * Quem grava em mais de um quarto na mesma transação deve chamar `lockRooms` antes com
- * todos os quartos: a ordenação dos ids evita deadlock entre dois desses chamadores.
+ * Trava os quartos (ordenados), confere que o quarto de destino existe no hotel e está
+ * ativo, roda `fn` num savepoint e traduz 23P01 em RoomUnavailableError. A leitura de
+ * `room.active` vem DEPOIS do lock: com `updateRoom({active:false})` pegando o mesmo lock,
+ * quem chega depois de uma desativação já a enxerga.
  */
-export async function lockRooms(tx: TenantTx, roomIds: readonly string[]): Promise<void> {
-  for (const roomId of [...new Set(roomIds)].sort()) {
-    await tx.$executeRaw`select pg_advisory_xact_lock(hashtextextended(${`room_occupancy:${roomId}`}::text, 0))`;
-  }
-}
-
-/** Trava o quarto, roda `fn` num savepoint e traduz 23P01 em RoomUnavailableError. */
-async function guarded(tx: TenantTx, target: ReshapeTarget, fn: () => Promise<void>) {
-  await lockRooms(tx, [target.roomId]);
+async function guarded(
+  tx: TenantTx,
+  tenantId: string,
+  lockIds: readonly string[],
+  target: ReshapeTarget,
+  fn: () => Promise<void>,
+) {
+  await lockRooms(tx, lockIds);
+  const room = await tx.room.findFirst({
+    where: { id: target.roomId, tenantId },
+    select: { active: true },
+  });
+  if (!room) throw new NotFoundError();
+  if (!room.active) throw new RoomInactiveError(target.roomId);
   try {
     await inSavepoint(tx, fn);
   } catch (error) {
@@ -229,20 +242,27 @@ export async function occupy(tx: TenantTx, rawInput: OccupyInput): Promise<void>
   ) {
     throw new OccupancyOwnerMismatchError();
   }
-  await guarded(tx, input, async () => {
-    await tx.roomOccupancy.create({
-      data: {
-        tenantId: input.tenantId,
-        roomId: input.roomId,
-        startDate: toDbDate(input.startDate),
-        endDate: toDbDate(input.endDate),
-        kind: input.kind,
-        stayId: input.kind === 'STAY' ? input.stayId : null,
-        blockId: input.kind === 'BLOCK' ? input.blockId : null,
-        active: true,
-      },
-      select: { id: true },
-    });
+  await guarded(tx, input.tenantId, [input.roomId], input, async () => {
+    try {
+      await tx.roomOccupancy.create({
+        data: {
+          tenantId: input.tenantId,
+          roomId: input.roomId,
+          startDate: toDbDate(input.startDate),
+          endDate: toDbDate(input.endDate),
+          kind: input.kind,
+          stayId: input.kind === 'STAY' ? input.stayId : null,
+          blockId: input.kind === 'BLOCK' ? input.blockId : null,
+          active: true,
+        },
+        select: { id: true },
+      });
+    } catch (error) {
+      // A FK de 5 colunas recusou: um reshape do dono foi confirmado entre a conferência
+      // acima e este insert. Mesmo significado da conferência, mesmo erro.
+      if (isForeignKeyViolation(error)) throw new OccupancyOwnerMismatchError();
+      throw error;
+    }
   });
 }
 
@@ -259,13 +279,11 @@ export async function reshape(
 ): Promise<void> {
   const ref = occupancyRef.parse(rawRef);
   const target = reshapeTarget.parse(rawTarget);
-  const room = await tx.room.findFirst({
-    where: { id: target.roomId, tenantId: ref.tenantId },
-    select: { id: true },
-  });
-  if (!room) throw new NotFoundError();
+  // Trava a ORIGEM e o destino: numa troca cruzada concorrente (A: R1→R2, B: R2→R1),
+  // travar só o destino deixa cada tupla nova esperando a antiga da outra → 40P01.
+  const current = await loadOwner(tx, ref);
 
-  await guarded(tx, target, async () => {
+  await guarded(tx, ref.tenantId, [current.roomId, target.roomId], target, async () => {
     const where = { tenantId: ref.tenantId };
     const { count } =
       'stayId' in ref

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isExclusionViolation } from '@/modules/reservations/pg-errors';
+import { isExclusionViolation, isForeignKeyViolation } from '@/modules/reservations/pg-errors';
 
 describe('isExclusionViolation', () => {
   it('pg driver error with code 23P01', () => {
@@ -36,6 +36,16 @@ describe('isExclusionViolation', () => {
     expect(isExclusionViolation(new Error('23P01 in a message only'))).toBe(false);
     expect(isExclusionViolation(null)).toBe(false);
     expect(isExclusionViolation('23P01')).toBe(false);
+  });
+
+  it('isForeignKeyViolation: P2003, raw 23503 and nested adapter 23503; not 23P01', () => {
+    expect(isForeignKeyViolation({ code: 'P2003', meta: { field_name: 'x' } })).toBe(true);
+    expect(isForeignKeyViolation({ code: '23503' })).toBe(true);
+    expect(
+      isForeignKeyViolation({ meta: { driverAdapterError: { cause: { originalCode: '23503' } } } }),
+    ).toBe(true);
+    expect(isForeignKeyViolation({ code: '23P01' })).toBe(false);
+    expect(isExclusionViolation({ code: 'P2003' })).toBe(false);
   });
 
   it('a cyclic cause chain does not loop forever', () => {

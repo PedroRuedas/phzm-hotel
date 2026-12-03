@@ -8,6 +8,7 @@ import type { PrismaClient } from '@/generated/prisma/client';
 import { RoomHasFutureStaysError, createRoomType, updateRoom } from '@/modules/inventory/inventory';
 import {
   OccupancyOwnerMismatchError,
+  RoomInactiveError,
   RoomUnavailableError,
   findAvailableRooms,
   listAvailableRooms,
@@ -100,7 +101,9 @@ async function newStay(
   const reservation = await tx.reservation.create({
     data: {
       tenantId: h.tenantId,
-      code: randomUUID().slice(0, 6).toUpperCase(),
+      // Código de teste longo (sem colisão no unique (tenant_id, code)); o formato de 6
+      // caracteres é da Tarefa 9.
+      code: randomUUID().replaceAll('-', '').toUpperCase(),
       guestId: h.guestId,
       channel: 'DESK',
       status: 'CONFIRMED',
@@ -422,6 +425,144 @@ describe('reshape', () => {
     expect(await occupancyOf(stayId)).toEqual([
       { room_id: room, start: '2030-09-10', end: '2030-09-12', active: true },
     ]);
+  });
+});
+
+describe('inactive rooms and concurrent moves (fix round 1)', () => {
+  it('occupy on an inactive room → RoomInactiveError, nothing written', async () => {
+    const room = await newRoom(H, { active: false });
+    await expect(book(H, room, '2031-04-10', '2031-04-12')).rejects.toBeInstanceOf(
+      RoomInactiveError,
+    );
+    const { rows } = await owner.query(
+      'select count(*)::int as n from room_occupancy where room_id = $1',
+      [room],
+    );
+    expect(rows[0].n).toBe(0);
+  });
+
+  it('reshape onto an inactive room → RoomInactiveError, stay unchanged', async () => {
+    const room = await newRoom(H);
+    const inactive = await newRoom(H, { active: false });
+    const stayId = await book(H, room, '2031-05-10', '2031-05-12');
+    await expect(
+      withTenant(H.tenantId, (tx) =>
+        reshape(
+          tx,
+          { tenantId: H.tenantId, stayId },
+          { roomId: inactive, startDate: d('2031-05-10'), endDate: d('2031-05-12') },
+        ),
+      ),
+    ).rejects.toBeInstanceOf(RoomInactiveError);
+    expect(await occupancyOf(stayId)).toEqual([
+      { room_id: room, start: '2031-05-10', end: '2031-05-12', active: true },
+    ]);
+  });
+
+  // Troca cruzada concorrente: A leva stay1 de R1 para R2 enquanto B leva stay2 de R2 para
+  // R1, nas mesmas noites. Sem travar também o quarto de ORIGEM, cada tupla nova espera a
+  // tupla antiga da outra transação → 40P01. Com os dois quartos travados em ordem, a
+  // primeira vê a outra estadia ainda no lugar (23P01) e desiste; a segunda então também vê
+  // a primeira no lugar. Uma troca perfeita é impossível sem quarto livre, então o
+  // resultado correto é: as duas recusam com RoomUnavailableError, nunca um 40P01 cru.
+  it('concurrent cross-moves never deadlock: both settle with RoomUnavailableError', async () => {
+    for (let round = 0; round < 10; round++) {
+      const start = addDays(d('2031-06-01'), round * 3);
+      const end = addDays(start, 2);
+      const r1 = await newRoom(H);
+      const r2 = await newRoom(H);
+      const stay1 = await book(H, r1, start, end);
+      const stay2 = await book(H, r2, start, end);
+      const move = (stayId: string, roomId: string) =>
+        withTenant(
+          H.tenantId,
+          (tx) =>
+            reshape(
+              tx,
+              { tenantId: H.tenantId, stayId },
+              { roomId, startDate: start, endDate: end },
+            ),
+          wide,
+        );
+      const results = await Promise.allSettled([move(stay1, r2), move(stay2, r1)]);
+      expect(results.map((r) => (r.status === 'rejected' ? String(r.reason) : 'ok'))).toEqual([
+        'RoomUnavailableError: Quarto ocupado nessas datas.',
+        'RoomUnavailableError: Quarto ocupado nessas datas.',
+      ]);
+      expect((await occupancyOf(stay1))[0]?.room_id).toBe(r1);
+      expect((await occupancyOf(stay2))[0]?.room_id).toBe(r2);
+    }
+  });
+
+  it('a reshape committed between the owner check and the insert → OccupancyOwnerMismatchError', async () => {
+    const room = await newRoom(H);
+    const stayId = await withTenant(H.tenantId, (tx) =>
+      newStay(tx, H, room, '2031-07-10', '2031-07-12'),
+    );
+    let reshaped!: () => void;
+    let commitA!: () => void;
+    const reshapedSignal = new Promise<void>((r) => (reshaped = r));
+    const commitGate = new Promise<void>((r) => (commitA = r));
+    // A: desloca a estadia e segura a transação aberta.
+    const a = withTenant(
+      H.tenantId,
+      async (tx) => {
+        await reshape(
+          tx,
+          { tenantId: H.tenantId, stayId },
+          { roomId: room, startDate: d('2031-07-11'), endDate: d('2031-07-13') },
+        );
+        reshaped();
+        await commitGate;
+      },
+      wide,
+    );
+    await reshapedSignal;
+    // B: ainda vê as datas antigas (A não confirmou), passa na conferência e espera A.
+    const b = withTenant(
+      H.tenantId,
+      (tx) =>
+        occupy(tx, {
+          tenantId: H.tenantId,
+          roomId: room,
+          startDate: d('2031-07-10'),
+          endDate: d('2031-07-12'),
+          kind: 'STAY',
+          stayId,
+        }),
+      wide,
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    commitA();
+    await a;
+    await expect(b).rejects.toBeInstanceOf(OccupancyOwnerMismatchError);
+  });
+
+  it('concurrent deactivate vs occupy: never an active future stay on an inactive room', async () => {
+    const today = todayIn('America/Sao_Paulo', new Date());
+    for (let round = 0; round < 5; round++) {
+      const room = await newRoom(H);
+      const [deactivate, booking] = await Promise.allSettled([
+        updateRoom(H.headers, H.slug, { id: room, active: false }),
+        book(H, room, addDays(today, 30 + round), addDays(today, 32 + round), wide),
+      ]);
+      if (deactivate.status === 'rejected') {
+        expect(deactivate.reason).toBeInstanceOf(RoomHasFutureStaysError);
+      }
+      if (booking.status === 'rejected') expect(booking.reason).toBeInstanceOf(RoomInactiveError);
+      // Exatamente um dos dois vence.
+      expect([deactivate.status, booking.status].sort()).toEqual(['fulfilled', 'rejected']);
+      const { rows } = await owner.query<{ active: boolean; n: number }>(
+        `select r.active, (select count(*)::int from room_occupancy o
+                            where o.room_id = r.id and o.active and o.kind = 'STAY') as n
+           from room r where r.id = $1`,
+        [room],
+      );
+      expect(rows[0]!.active && rows[0]!.n === 1 ? 'booked' : 'deactivated').toBe(
+        booking.status === 'fulfilled' ? 'booked' : 'deactivated',
+      );
+      expect(!rows[0]!.active && rows[0]!.n > 0).toBe(false);
+    }
   });
 });
 

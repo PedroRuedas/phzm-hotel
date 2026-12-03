@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { todayIn, toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
 import { createDefaultRatePlan } from '@/modules/rates/policy';
+import { lockRooms } from '@/modules/reservations/room-lock';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
@@ -46,6 +47,9 @@ export class RoomHasFutureStaysError extends Error {
  * Bloqueios não contam: são do próprio quarto e não prendem hóspede.
  */
 async function assertNoFutureStays(tx: TenantTx, tenantId: string, roomId: string) {
+  // Mesmo lock de occupy/reshape: um occupy em andamento termina antes da contagem, e um
+  // que chegue depois espera esta transação e então vê o quarto inativo (RoomInactiveError).
+  await lockRooms(tx, [roomId]);
   const tenant = await tx.tenant.findFirst({
     where: { id: tenantId },
     select: { timezone: true },
