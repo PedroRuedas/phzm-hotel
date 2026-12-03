@@ -1,10 +1,11 @@
 import { z } from 'zod';
 
+import { todayIn, toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
 import { createDefaultRatePlan } from '@/modules/rates/policy';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
-import { withTenant } from '@/server/db/tenant';
+import { withTenant, type TenantTx } from '@/server/db/tenant';
 
 const ROOM_TYPE_IN_USE_MESSAGES = {
   ROOMS: 'Este tipo de quarto ainda tem quartos. Mova ou remova os quartos antes.',
@@ -30,13 +31,31 @@ function isFkViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2003';
 }
 
-/** Lançado ao desativar/remover um quarto com estadias futuras (checagem entra na Tarefa 8). */
+/** Lançado ao desativar um quarto com estadias futuras ou em curso. */
 export class RoomHasFutureStaysError extends Error {
   readonly code = 'ROOM_HAS_FUTURE_STAYS' as const;
   constructor(message = 'Este quarto tem reservas futuras. Mova ou cancele as reservas antes.') {
     super(message);
     this.name = 'RoomHasFutureStaysError';
   }
+}
+
+/**
+ * Estadia "futura" = ocupação ativa do tipo STAY com `end_date > hoje` no fuso do hotel.
+ * Inclui o hóspede na casa; quem sai hoje (`end_date == hoje`) já conta como passado.
+ * Bloqueios não contam: são do próprio quarto e não prendem hóspede.
+ */
+async function assertNoFutureStays(tx: TenantTx, tenantId: string, roomId: string) {
+  const tenant = await tx.tenant.findFirst({
+    where: { id: tenantId },
+    select: { timezone: true },
+  });
+  if (!tenant) throw new NotFoundError();
+  const today = todayIn(tenant.timezone, new Date());
+  const future = await tx.roomOccupancy.count({
+    where: { tenantId, roomId, kind: 'STAY', active: true, endDate: { gt: toDbDate(today) } },
+  });
+  if (future > 0) throw new RoomHasFutureStaysError();
 }
 
 export class DuplicateNameError extends Error {
@@ -269,6 +288,7 @@ export async function updateRoom(
         });
         if (!type) throw new NotFoundError();
       }
+      if (active === false) await assertNoFutureStays(tx, tenantId, id);
       await tx.room.update({
         where: { id, tenantId },
         data: {
