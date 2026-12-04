@@ -545,7 +545,7 @@ model Payment {
   method            PaymentMethod
   amount            Int
   status            PaymentStatus
-  providerPaymentId String?       @unique @map("provider_payment_id")
+  providerPaymentId String?       @map("provider_payment_id")
   expiresAt         DateTime?     @map("expires_at") @db.Timestamptz(3)
   confirmedByUserId String?       @map("confirmed_by_user_id")
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -553,6 +553,9 @@ model Payment {
   tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
 
+  /// Único por hotel, não global: um unique global deixaria um hotel descobrir (pelo
+  /// 23505) que um id do provedor existe em outro.
+  @@unique([tenantId, providerPaymentId])
   @@index([tenantId, reservationId])
   @@map("payment")
 }

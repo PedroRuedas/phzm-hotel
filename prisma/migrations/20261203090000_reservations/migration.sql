@@ -170,7 +170,7 @@ CREATE UNIQUE INDEX "room_occupancy_tenant_id_stay_id_key" ON "room_occupancy"("
 CREATE UNIQUE INDEX "room_occupancy_tenant_id_block_id_key" ON "room_occupancy"("tenant_id", "block_id");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "payment_provider_payment_id_key" ON "payment"("provider_payment_id");
+CREATE UNIQUE INDEX "payment_tenant_id_provider_payment_id_key" ON "payment"("tenant_id", "provider_payment_id");
 
 -- CreateIndex
 CREATE INDEX "payment_tenant_id_reservation_id_idx" ON "payment"("tenant_id", "reservation_id");

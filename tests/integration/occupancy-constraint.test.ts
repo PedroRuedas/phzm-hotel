@@ -495,6 +495,27 @@ describe('FKs compostas por tenant', () => {
       ),
     ).rejects.toMatchObject({ code: '23503', constraint: 'payment_tenant_id_reservation_id_fkey' });
   });
+
+  it('provider_payment_id is unique per tenant: two tenants may hold the same id (no cross-tenant oracle)', async () => {
+    const providerId = `mp-${randomUUID()}`;
+    const pay = (h: Hotel) =>
+      asTenant(h.id, async (c) => {
+        const r = await insertReservation(c, h);
+        await c.query(
+          `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status, provider_payment_id)
+           values ($1, $2, $3, 'DEPOSIT', 'PIX_MP', 1000, 'PENDING', $4)`,
+          [randomUUID(), h.id, r, providerId],
+        );
+      });
+    await expect(pay(A)).resolves.toBeUndefined();
+    // Outro hotel com o mesmo id do provedor: aceito (o unique global vazava existência).
+    await expect(pay(B)).resolves.toBeUndefined();
+    // No mesmo hotel continua único.
+    await expect(pay(A)).rejects.toMatchObject({
+      code: '23505',
+      constraint: 'payment_tenant_id_provider_payment_id_key',
+    });
+  });
 });
 
 describe('CHECKs de valores', () => {
