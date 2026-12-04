@@ -1,0 +1,129 @@
+import { expect, type Page, test } from '@playwright/test';
+
+// O banco phzm_e2e é recriado a cada execução (globalSetup), então slug e e-mail fixos.
+const OWNER = {
+  name: 'Tereza Ramalho',
+  email: 'tereza@suitemar.com.br',
+  password: 'senha-forte-123',
+  hotel: 'Pousada Brisa do Mar',
+};
+const SLUG = 'pousada-brisa-do-mar';
+
+/** Hoje em America/Sao_Paulo (o fuso padrão do hotel), como 'YYYY-MM-DD'. */
+function todayInSaoPaulo(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+/** Soma dias a uma data 'YYYY-MM-DD' em aritmética UTC (sem fuso do processo). */
+function addDays(date: string, n: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/** A próxima sexta-feira estritamente depois de hoje: nunca cai no passado. */
+function nextFriday(): string {
+  let d = addDays(todayInSaoPaulo(), 1);
+  while (new Date(`${d}T00:00:00Z`).getUTCDay() !== 5) d = addDays(d, 1);
+  return d;
+}
+
+/** Sem rolagem horizontal e com alvos de toque de 44px nos controles do formulário. */
+async function expectMobileFriendly(page: Page) {
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow, 'rolagem horizontal').toBeLessThanOrEqual(0);
+  const controls = page.locator(
+    'main form:visible input:not([type=hidden]):not([type=checkbox]):visible, main form select:visible, main form button:visible, main summary:visible',
+  );
+  const count = await controls.count();
+  expect(count).toBeGreaterThan(0);
+  for (let i = 0; i < count; i++) {
+    const box = await controls.nth(i).boundingBox();
+    expect(box, `controle ${i} sem caixa`).not.toBeNull();
+    expect(box!.height, `controle ${i} com menos de 44px`).toBeGreaterThanOrEqual(44);
+  }
+}
+
+test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na prévia', async ({
+  page,
+}) => {
+  await page.goto('/cadastro');
+  await page.getByLabel('Seu nome').fill(OWNER.name);
+  await page.getByLabel('E-mail').fill(OWNER.email);
+  await page.getByLabel('Senha').fill(OWNER.password);
+  await page.getByLabel('Nome da pousada').fill(OWNER.hotel);
+  await page.getByRole('button', { name: 'Criar minha conta' }).click();
+  await expect(page).toHaveURL(new RegExp(`/${SLUG}$`));
+
+  const sidebar = page.getByRole('navigation', { name: 'Navegação principal' });
+  await sidebar.getByRole('link', { name: 'Quartos', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/${SLUG}/quartos$`));
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Quartos');
+
+  // Tipo de quarto: primeiro um preço inválido (erro inline), depois o certo.
+  const typeForm = page.getByRole('form', { name: 'Novo tipo de quarto' });
+  await typeForm.getByLabel('Nome do tipo').fill('Suíte Mar');
+  await typeForm.getByLabel('Diária base').fill('abc');
+  await typeForm.getByLabel('Ocupação base').fill('2');
+  await typeForm.getByLabel('Ocupação máxima').fill('3');
+  await typeForm.getByRole('button', { name: 'Criar tipo' }).click();
+  await expect(typeForm.getByText('Informe um valor em reais, como 250,00.')).toBeVisible();
+  // O resto do que foi digitado continua no formulário.
+  await expect(typeForm.getByLabel('Nome do tipo')).toHaveValue('Suíte Mar');
+
+  await typeForm.getByLabel('Diária base').fill('R$ 250,00');
+  await typeForm.getByRole('button', { name: 'Criar tipo' }).click();
+
+  const suite = page.getByRole('region', { name: 'Suíte Mar' });
+  await expect(suite).toBeVisible();
+  await expect(suite.getByText('2 a 3 pessoas')).toBeVisible();
+  await expect(suite.getByText(/R\$\s250,00/)).toBeVisible();
+
+  // Quartos no celular: o formulário precisa continuar usável em 390×844.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectMobileFriendly(page);
+  const roomForm = suite.getByRole('form', { name: 'Adicionar quarto em Suíte Mar' });
+  for (const name of ['101', '102']) {
+    await roomForm.getByLabel('Nome do quarto').fill(name);
+    await roomForm.getByRole('button', { name: 'Adicionar quarto' }).click();
+    await expect(suite.getByRole('listitem').filter({ hasText: `Quarto ${name}` })).toBeVisible();
+    await expect(roomForm.getByLabel('Nome do quarto')).toHaveValue('');
+  }
+  // Nome repetido: erro no campo, sem perder o que foi digitado.
+  await roomForm.getByLabel('Nome do quarto').fill('101');
+  await roomForm.getByRole('button', { name: 'Adicionar quarto' }).click();
+  await expect(roomForm.getByText('Já existe um quarto com esse nome.')).toBeVisible();
+
+  // Regra de fim de semana, ainda no celular.
+  await page.goto(`/${SLUG}/tarifas`);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tarifas');
+  await expectMobileFriendly(page);
+  const ruleForm = page.getByRole('form', { name: 'Nova regra de preço' });
+  await ruleForm.getByLabel('Tipo de regra').selectOption('WEEKEND');
+  await ruleForm.getByLabel('Nome da regra').fill('Fim de semana');
+  await ruleForm.getByLabel('Preço da noite').fill('320');
+  await ruleForm.getByRole('button', { name: 'Criar regra' }).click();
+  const rules = page.getByRole('list', { name: 'Regras de preço' }).getByRole('listitem');
+  await expect(rules).toHaveCount(1);
+  await expect(rules.first()).toContainText(/R\$\s320,00 por noite; sexta, sábado/);
+
+  // Prévia: sexta a R$ 320, quarta (dois dias antes) na base de R$ 250.
+  const friday = nextFriday();
+  const wednesday = addDays(friday, -2);
+  await page.goto(`/${SLUG}/tarifas?mes=${friday.slice(0, 7)}`);
+  await expectMobileFriendly(page);
+  await expect(page.locator(`[data-date="${friday}"]`)).toContainText('320');
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(page.locator(`[data-date="${friday}"]`)).toContainText(/R\$\s320,00/);
+  if (wednesday.slice(0, 7) === friday.slice(0, 7)) {
+    await expect(page.locator(`[data-date="${wednesday}"]`)).toContainText(/R\$\s250,00/);
+  }
+});

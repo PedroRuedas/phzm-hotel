@@ -1,10 +1,12 @@
 import {
   BedDouble,
   CalendarDays,
+  KeyRound,
   LayoutGrid,
   type LucideIcon,
   Settings2,
   Sunrise,
+  Tags,
   UsersRound,
 } from 'lucide-react';
 
@@ -30,7 +32,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     segment: 'mapa',
     icon: LayoutGrid,
     action: 'frontdesk.operate',
-    available: false,
+    available: true,
   },
   {
     key: 'reservas',
@@ -49,6 +51,22 @@ export const NAV_ITEMS: readonly NavItem[] = [
     available: false,
   },
   { key: 'equipe', label: 'Equipe', segment: 'equipe', icon: UsersRound, available: true },
+  {
+    key: 'quartos',
+    label: 'Quartos',
+    segment: 'quartos',
+    icon: KeyRound,
+    action: 'settings.manage',
+    available: true,
+  },
+  {
+    key: 'tarifas',
+    label: 'Tarifas',
+    segment: 'tarifas',
+    icon: Tags,
+    action: 'settings.manage',
+    available: true,
+  },
   {
     key: 'configuracoes',
     label: 'Configurações',

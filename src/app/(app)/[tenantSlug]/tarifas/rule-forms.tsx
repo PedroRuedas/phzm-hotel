@@ -1,0 +1,158 @@
+'use client';
+
+import { Trash2 } from 'lucide-react';
+import { useState } from 'react';
+
+import { CheckboxField } from '@/components/form/checkbox-field';
+import { FieldErrorText } from '@/components/form/field-error-text';
+import { FormAlert } from '@/components/form/form-alert';
+import { SelectField } from '@/components/form/select-field';
+import { SubmitButton } from '@/components/form/submit-button';
+import { TextField } from '@/components/form/text-field';
+import { useActionForm } from '@/components/form/use-action-form';
+import { FieldLegend, FieldSet } from '@/components/ui/field';
+
+import { createPriceRuleAction, deletePriceRuleAction } from './actions';
+import { RULE_KIND_LABELS, WEEKDAY_LABELS } from './labels';
+
+const KIND_HELP: Record<keyof typeof RULE_KIND_LABELS, string> = {
+  WEEKEND: 'Vale nas noites dos dias marcados. Datas opcionais limitam a época.',
+  HOLIDAY: 'Vale na noite do feriado e na véspera (nacionais e os locais abaixo).',
+  SEASON: 'Vale em todas as noites entre as datas.',
+  DATE_OVERRIDE: 'Vence todas as outras regras nas datas escolhidas.',
+};
+
+export function NewPriceRuleForm({
+  tenantSlug,
+  roomTypeId,
+}: {
+  tenantSlug: string;
+  roomTypeId: string;
+}) {
+  const { pending, fieldErrors, formError, formProps } = useActionForm(
+    createPriceRuleAction.bind(null, tenantSlug),
+    { resetOnSuccess: true },
+  );
+  const [kind, setKind] = useState<keyof typeof RULE_KIND_LABELS>('WEEKEND');
+  const datesRequired = kind === 'SEASON' || kind === 'DATE_OVERRIDE';
+
+  return (
+    <form
+      {...formProps}
+      onReset={() => setKind('WEEKEND')}
+      aria-label="Nova regra de preço"
+      className="flex flex-col gap-5"
+    >
+      {formError && Object.keys(fieldErrors).length === 0 ? (
+        <FormAlert>{formError}</FormAlert>
+      ) : null}
+      <input type="hidden" name="roomTypeId" value={roomTypeId} />
+      <div className="grid gap-5 sm:grid-cols-2">
+        <SelectField
+          label="Tipo de regra"
+          name="kind"
+          value={kind}
+          onChange={(e) => setKind(e.target.value as keyof typeof RULE_KIND_LABELS)}
+          options={Object.entries(RULE_KIND_LABELS).map(([value, label]) => ({ value, label }))}
+          description={KIND_HELP[kind]}
+          error={fieldErrors.kind}
+        />
+        <TextField
+          label="Nome da regra"
+          name="name"
+          autoComplete="off"
+          error={fieldErrors.name}
+          description="Ex.: Alta temporada, Réveillon."
+        />
+        <TextField
+          label="Preço da noite"
+          name="amount"
+          prefix="R$"
+          inputMode="decimal"
+          autoComplete="off"
+          error={fieldErrors.amount}
+          description="Substitui a diária base. Ou use o ajuste ao lado."
+        />
+        <TextField
+          label="Ou ajuste sobre a base (%)"
+          name="pctAdjust"
+          type="number"
+          inputMode="numeric"
+          error={fieldErrors.pctAdjust}
+          description="Ex.: 20 para +20%, -10 para 10% a menos."
+        />
+        <TextField
+          label={datesRequired ? 'Início' : 'Início (opcional)'}
+          name="startDate"
+          type="date"
+          error={fieldErrors.startDate}
+        />
+        <TextField
+          label={datesRequired ? 'Fim' : 'Fim (opcional)'}
+          name="endDate"
+          type="date"
+          error={fieldErrors.endDate}
+          description="Última noite incluída."
+        />
+        <TextField
+          label="Estadia mínima (noites)"
+          name="minStay"
+          type="number"
+          inputMode="numeric"
+          min={1}
+          error={fieldErrors.minStay}
+          description="Opcional."
+        />
+      </div>
+      {kind === 'WEEKEND' ? (
+        <FieldSet>
+          <FieldLegend className="text-[0.9375rem]">Noites da regra</FieldLegend>
+          <div className="grid grid-cols-2 gap-x-4 sm:grid-cols-4">
+            {WEEKDAY_LABELS.map((label, day) => (
+              <CheckboxField
+                key={label}
+                name="weekdays"
+                value={String(day)}
+                label={label}
+                defaultChecked={day === 5 || day === 6}
+              />
+            ))}
+          </div>
+          {fieldErrors.weekdays ? <FieldErrorText>{fieldErrors.weekdays}</FieldErrorText> : null}
+        </FieldSet>
+      ) : null}
+      <SubmitButton pending={pending} pendingLabel="Criando…" className="w-full sm:w-fit">
+        Criar regra
+      </SubmitButton>
+    </form>
+  );
+}
+
+export function DeletePriceRuleForm({
+  tenantSlug,
+  ruleId,
+  name,
+}: {
+  tenantSlug: string;
+  ruleId: string;
+  name: string;
+}) {
+  const { pending, formError, formProps } = useActionForm(
+    deletePriceRuleAction.bind(null, tenantSlug),
+  );
+  return (
+    <form {...formProps} aria-label={`Remover regra ${name}`} className="flex flex-col gap-2">
+      <input type="hidden" name="id" value={ruleId} />
+      <SubmitButton
+        pending={pending}
+        pendingLabel="Removendo…"
+        variant="ghost"
+        className="text-destructive hover:text-destructive"
+      >
+        <Trash2 aria-hidden="true" data-icon="inline-start" />
+        Remover
+      </SubmitButton>
+      {formError ? <FormAlert>{formError}</FormAlert> : null}
+    </form>
+  );
+}
