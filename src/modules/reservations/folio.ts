@@ -1,0 +1,277 @@
+/**
+ * Ficha da reserva (por código, dentro do hotel) e a lista de reservas da recepção. Só
+ * leitura, exige `frontdesk.operate` (quem vê o mapa). A ficha mostra telefone e e-mail do
+ * hóspede: a recepção precisa deles. Saldo sai de `reservationBalance(s)`, a regra única.
+ */
+import { z } from 'zod';
+
+import type {
+  PaymentKind,
+  PaymentMethod,
+  PaymentStatus,
+  ReservationChannel,
+  ReservationStatus,
+} from '@/generated/prisma/enums';
+import { fromDbDate, type LocalDate } from '@/lib/dates';
+import { CancellationPolicy } from '@/modules/rates/policy';
+import { NotFoundError } from '@/server/auth/errors';
+import { requireMembership } from '@/server/auth/session';
+import { withTenant } from '@/server/db/tenant';
+
+import {
+  PAYABLE,
+  reservationBalance,
+  reservationBalances,
+  type ReservationBalance,
+} from './payments';
+import { CHANGEABLE, localDate } from './shared';
+
+/** Código como o `generateReservationCode` sorteia (6 caracteres), já em maiúsculas. */
+const CODE = /^[A-Z0-9]{6}$/;
+
+export interface FolioNight {
+  date: LocalDate;
+  /** Centavos, já com extras e desconto. */
+  total: number;
+}
+
+export interface FolioStay {
+  id: string;
+  roomName: string;
+  roomTypeName: string;
+  ratePlanName: string;
+  checkIn: LocalDate;
+  checkOut: LocalDate;
+  adults: number;
+  children: number;
+  /** Do `priceBreakdown` gravado; vazio se o snapshot não puder ser lido. */
+  nights: FolioNight[];
+  total: number;
+}
+
+export interface FolioPayment {
+  id: string;
+  kind: PaymentKind;
+  method: PaymentMethod;
+  status: PaymentStatus;
+  amount: number;
+  createdAt: Date;
+}
+
+export interface ReservationFolio {
+  id: string;
+  code: string;
+  status: ReservationStatus;
+  channel: ReservationChannel;
+  createdAt: Date;
+  cancelledAt: Date | null;
+  notes: string | null;
+  /** Fuso do hotel, para mostrar os instantes (pagamentos) na hora local. */
+  timezone: string;
+  guest: { name: string; phone: string | null; email: string | null };
+  /** `null` se o snapshot gravado não seguir o schema atual. */
+  policy: CancellationPolicy | null;
+  stays: FolioStay[];
+  payments: FolioPayment[];
+  balance: ReservationBalance;
+  /** O status aceita pagamento (o serviço confere de novo). */
+  canPay: boolean;
+  /** O status aceita cancelamento. */
+  canCancel: boolean;
+}
+
+/** Noite do snapshot: `QuoteNight` (total) ou o formato curto antigo (price). */
+const night = z
+  .object({
+    date: localDate,
+    total: z.number().int().optional(),
+    price: z.number().int().optional(),
+  })
+  .transform((n, ctx) => {
+    const total = n.total ?? n.price;
+    if (total === undefined) {
+      ctx.addIssue({ code: 'custom', message: 'noite sem valor' });
+      return z.NEVER;
+    }
+    return { date: n.date, total };
+  });
+
+function nightsOf(breakdown: unknown): FolioNight[] {
+  const parsed = z.array(night).safeParse(breakdown);
+  return parsed.success ? parsed.data : [];
+}
+
+/**
+ * Ficha completa da reserva `code` (sem diferença de maiúsculas). Código malformado,
+ * inexistente ou de outro hotel → `NotFoundError` (a página vira 404).
+ */
+export async function getReservationFolio(
+  headers: Headers,
+  tenantSlug: string,
+  rawCode: string,
+): Promise<ReservationFolio> {
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  const code = rawCode.trim().toUpperCase();
+  if (!CODE.test(code)) throw new NotFoundError();
+  return withTenant(tenantId, async (tx) => {
+    const r = await tx.reservation.findFirst({
+      where: { tenantId, code },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        channel: true,
+        createdAt: true,
+        cancelledAt: true,
+        notes: true,
+        policySnapshot: true,
+        guest: { select: { name: true, phone: true, email: true } },
+        stays: {
+          orderBy: [{ checkIn: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            checkIn: true,
+            checkOut: true,
+            adults: true,
+            children: true,
+            priceBreakdown: true,
+            total: true,
+            room: { select: { name: true, roomType: { select: { name: true } } } },
+            ratePlan: { select: { name: true } },
+          },
+        },
+        payments: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            kind: true,
+            method: true,
+            status: true,
+            amount: true,
+            createdAt: true,
+          },
+        },
+      },
+    });
+    if (!r) throw new NotFoundError();
+    const tenant = await tx.tenant.findFirst({
+      where: { id: tenantId },
+      select: { timezone: true },
+    });
+    const policy = CancellationPolicy.safeParse(r.policySnapshot);
+    return {
+      id: r.id,
+      code: r.code,
+      status: r.status,
+      channel: r.channel,
+      createdAt: r.createdAt,
+      cancelledAt: r.cancelledAt,
+      notes: r.notes,
+      timezone: tenant?.timezone ?? 'America/Sao_Paulo',
+      guest: r.guest,
+      policy: policy.success ? policy.data : null,
+      stays: r.stays.map((s) => ({
+        id: s.id,
+        roomName: s.room.name,
+        roomTypeName: s.room.roomType.name,
+        ratePlanName: s.ratePlan.name,
+        checkIn: fromDbDate(s.checkIn),
+        checkOut: fromDbDate(s.checkOut),
+        adults: s.adults,
+        children: s.children,
+        nights: nightsOf(s.priceBreakdown),
+        total: s.total,
+      })),
+      payments: r.payments,
+      balance: await reservationBalance(tx, tenantId, r.id),
+      canPay: PAYABLE.includes(r.status),
+      canCancel: CHANGEABLE.includes(r.status),
+    };
+  });
+}
+
+const searchInput = z.object({
+  q: z.string().trim().max(120).optional(),
+  page: z.number().int().min(1).max(10_000).default(1),
+  pageSize: z.number().int().min(1).max(100).default(20),
+});
+
+export interface ReservationListItem {
+  code: string;
+  guestName: string;
+  status: ReservationStatus;
+  channel: ReservationChannel;
+  /** Primeira entrada e última saída das estadias. */
+  checkIn: LocalDate | null;
+  checkOut: LocalDate | null;
+  total: number;
+  balance: number;
+}
+
+export interface ReservationList {
+  items: ReservationListItem[];
+  page: number;
+  hasNext: boolean;
+}
+
+/**
+ * Reservas do hotel, as criadas por último primeiro, paginadas no banco. `q` busca no
+ * código (sem diferença de maiúsculas) ou no nome do hóspede (trecho, sem diferença de
+ * maiúsculas).
+ */
+export async function searchReservations(
+  headers: Headers,
+  tenantSlug: string,
+  rawInput: z.input<typeof searchInput>,
+): Promise<ReservationList> {
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  const { q, page, pageSize } = searchInput.parse(rawInput);
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx.reservation.findMany({
+      where: {
+        tenantId,
+        ...(q
+          ? {
+              OR: [
+                { code: { contains: q.toUpperCase() } },
+                { guest: { name: { contains: q, mode: 'insensitive' } } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: (page - 1) * pageSize,
+      // Um a mais diz se há próxima página sem um `count` à parte.
+      take: pageSize + 1,
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        channel: true,
+        total: true,
+        guest: { select: { name: true } },
+        stays: { select: { checkIn: true, checkOut: true } },
+      },
+    });
+    const shown = rows.slice(0, pageSize);
+    const balances = await reservationBalances(tx, tenantId, shown);
+    return {
+      page,
+      hasNext: rows.length > pageSize,
+      items: shown.map((r) => {
+        const ins = r.stays.map((s) => fromDbDate(s.checkIn)).sort();
+        const outs = r.stays.map((s) => fromDbDate(s.checkOut)).sort();
+        return {
+          code: r.code,
+          guestName: r.guest.name,
+          status: r.status,
+          channel: r.channel,
+          checkIn: ins[0] ?? null,
+          checkOut: outs.at(-1) ?? null,
+          total: r.total,
+          balance: balances.get(r.id) ?? r.total,
+        };
+      }),
+    };
+  });
+}

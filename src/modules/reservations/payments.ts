@@ -20,7 +20,7 @@ import { InvalidTransitionError, lockReservation, mapped } from './shared';
 const MAX_AMOUNT = 2_147_483_647;
 
 /** Recebe pagamento: antes, durante e depois da estadia, e a multa de não comparecimento. */
-const PAYABLE: readonly ReservationStatus[] = [
+export const PAYABLE: readonly ReservationStatus[] = [
   'PENDING',
   'CONFIRMED',
   'CHECKED_IN',

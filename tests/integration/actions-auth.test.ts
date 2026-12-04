@@ -82,6 +82,13 @@ const MODULES = {
     permission: 'reservations.write',
     denied: NO_RESERVATIONS,
   },
+  reservas: {
+    load: () => import('@/app/(app)/[tenantSlug]/reservas/actions'),
+    shape: 'result',
+    role: 'housekeeping',
+    permission: 'reservations.write',
+    denied: NO_RESERVATIONS,
+  },
 } as const;
 
 const TENANT_APP = path.resolve(__dirname, '../../src/app/(app)/[tenantSlug]');
@@ -154,6 +161,15 @@ function plausibleForm(): FormData {
   form.set('reason', 'Teste');
   form.set('email', INVITEE);
   form.set('role', 'housekeeping');
+  // Nova reserva e pagamento (reservas/actions.ts).
+  form.set('guest.name', 'Teste');
+  for (const key of ['roomTypeId', 'roomId', 'ratePlanId']) form.set(`stays.0.${key}`, id);
+  form.set('stays.0.checkIn', '2030-01-10');
+  form.set('stays.0.checkOut', '2030-01-12');
+  form.set('stays.0.adults', '2');
+  form.set('stays.0.children', '0');
+  form.set('method', 'CASH');
+  form.set('code', 'ABC234');
   return form;
 }
 

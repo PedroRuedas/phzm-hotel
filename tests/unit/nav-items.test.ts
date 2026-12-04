@@ -7,11 +7,10 @@ const keys = (items: Array<{ key: string }>) => items.map((i) => i.key);
 describe('bottomBarFor', () => {
   it('dono: 4 itens disponíveis na barra, o resto em "Mais" (disponíveis antes de "em breve")', () => {
     const { bar, more } = bottomBarFor('owner');
-    expect(keys(bar)).toEqual(['hoje', 'mapa', 'equipe', 'quartos']);
+    expect(keys(bar)).toEqual(['hoje', 'mapa', 'reservas', 'equipe']);
     expect(bar.every((i) => i.available)).toBe(true);
-    expect(keys(more)).toEqual(['tarifas', 'reservas', 'governanca', 'configuracoes']);
+    expect(keys(more)).toEqual(['quartos', 'tarifas', 'governanca', 'configuracoes']);
     expect(more.filter((i) => !i.available).map((i) => i.key)).toEqual([
-      'reservas',
       'governanca',
       'configuracoes',
     ]);
@@ -19,9 +18,9 @@ describe('bottomBarFor', () => {
 
   it('recepção: Quartos e Tarifas nunca aparecem; "em breve" fica fora da barra', () => {
     const { bar, more } = bottomBarFor('front_desk');
-    expect(keys(bar)).toEqual(['hoje', 'mapa', 'equipe']);
+    expect(keys(bar)).toEqual(['hoje', 'mapa', 'reservas', 'equipe']);
     expect(keys([...bar, ...more])).not.toContain('quartos');
-    expect(keys(more)).toEqual(['reservas', 'governanca']);
+    expect(keys(more)).toEqual(['governanca']);
   });
 
   it('a barra (com o "Mais") cabe no limite de 5 alvos', () => {

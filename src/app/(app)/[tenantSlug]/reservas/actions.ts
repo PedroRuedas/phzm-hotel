@@ -1,0 +1,75 @@
+'use server';
+
+import { redirect } from 'next/navigation';
+
+import type { ActionResult, ActionState } from '@/lib/action-result';
+import { cancelReservation } from '@/modules/reservations/change';
+import { createDeskReservation } from '@/modules/reservations/desk';
+import { checkDeskStay, type StayCheck } from '@/modules/reservations/desk-form';
+import { recordDeskPayment } from '@/modules/reservations/payments';
+
+import type { Guarded } from '../_lib/member-action';
+import { readCancel } from '../mapa/_lib/reservation-action';
+import {
+  readDeskReservation,
+  readPayment,
+  readStayCheck,
+  roomIdsOf,
+  runDeskAction,
+} from './_lib/desk-action';
+
+/** Cotação ao vivo de uma estadia da nova reserva: quartos livres e preço. Só leitura. */
+export async function quoteAction(
+  tenantSlug: string,
+  _prev: unknown,
+  form: FormData,
+): Promise<Guarded<StayCheck>> {
+  return runDeskAction(
+    tenantSlug,
+    'reservas/nova',
+    (h) => checkDeskStay(h, tenantSlug, readStayCheck(form)),
+    { revalidate: false },
+  );
+}
+
+export async function createReservationAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runDeskAction(
+    tenantSlug,
+    'reservas/nova',
+    (h) => createDeskReservation(h, tenantSlug, readDeskReservation(form)),
+    { roomIds: roomIdsOf(form) },
+  );
+  if (!result.ok) return result;
+  // Fora do try da moldura: o redirect nunca vira erro traduzido.
+  redirect(`/${encodeURIComponent(tenantSlug)}/reservas/${result.value.code}`);
+}
+
+export async function recordPaymentAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runDeskAction(tenantSlug, 'reservas', (h) =>
+    recordDeskPayment(h, tenantSlug, readPayment(form)),
+  );
+  if (!result.ok) return result;
+  const message = result.value.overpaid
+    ? 'Pagamento registrado. O valor passou do saldo: o hóspede ficou com crédito.'
+    : 'Pagamento registrado.';
+  return { ok: true, at: result.at, message };
+}
+
+export async function cancelFromFolioAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runDeskAction(tenantSlug, 'reservas', (h) =>
+    cancelReservation(h, tenantSlug, readCancel(form)),
+  );
+  return result.ok ? { ok: true, at: result.at, message: 'Reserva cancelada.' } : result;
+}

@@ -66,7 +66,13 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   await page.setViewportSize({ width: 390, height: 844 });
   const bottomBar = page.getByRole('navigation', { name: 'Navegação rápida' });
   await expect(bottomBar.getByText('em breve')).toHaveCount(0);
-  await bottomBar.getByRole('link', { name: 'Quartos', exact: true }).click();
+  // Hoje, Mapa, Reservas e Equipe ocupam a barra; Quartos fica na folha "Mais".
+  await expect(bottomBar.getByRole('link', { name: 'Reservas', exact: true })).toBeVisible();
+  await bottomBar.getByRole('button', { name: 'Mais' }).click();
+  await page
+    .getByRole('navigation', { name: 'Mais opções' })
+    .getByRole('link', { name: 'Quartos', exact: true })
+    .click();
   await expect(page).toHaveURL(new RegExp(`/${SLUG}/quartos$`));
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Quartos');
 
@@ -109,8 +115,10 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   await more.click();
   const sheet = page.getByRole('dialog', { name: 'Mais opções' });
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByText('Reservas')).toBeVisible();
-  await expect(sheet.getByRole('link', { name: /Reservas/ })).toHaveCount(0);
+  // Disponíveis (Quartos) como link; "em breve" (Governança) visível, mas sem link.
+  await expect(sheet.getByRole('link', { name: 'Quartos' })).toBeVisible();
+  await expect(sheet.getByText('Governança')).toBeVisible();
+  await expect(sheet.getByRole('link', { name: /Governança/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await expect(more).toBeFocused();

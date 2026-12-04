@@ -7,6 +7,7 @@ import { TextField } from '@/components/form/text-field';
 import { TextareaField } from '@/components/form/textarea-field';
 import { useActionForm } from '@/components/form/use-action-form';
 import { Button } from '@/components/ui/button';
+import type { ActionResult, ActionState } from '@/lib/action-result';
 import { addDays, type LocalDate } from '@/lib/dates';
 import type { MapRoom } from '@/modules/reservations/map-view';
 
@@ -106,20 +107,31 @@ export function RemoveBlockForm({
   );
 }
 
-/** Cancelar pede confirmação: esta folha é o segundo passo, com motivo opcional. */
+type CancelAction = (
+  tenantSlug: string,
+  prev: ActionState,
+  form: FormData,
+) => Promise<ActionResult>;
+
+/**
+ * Cancelar pede confirmação: esta folha é o segundo passo, com motivo opcional. `action`
+ * muda quem revalida (o mapa, ou a ficha da reserva).
+ */
 export function CancelForm({
   tenantSlug,
   reservationId,
   summary,
   onDone,
+  action = cancelReservationAction,
 }: {
   tenantSlug: string;
   reservationId: string;
   summary: string;
   onDone: () => void;
+  action?: CancelAction;
 }) {
   const { pending, fieldErrors, formAlert, formProps } = useActionForm(
-    cancelReservationAction.bind(null, tenantSlug),
+    action.bind(null, tenantSlug),
     { fields: ['reason'], onSuccess: onDone },
   );
   return (

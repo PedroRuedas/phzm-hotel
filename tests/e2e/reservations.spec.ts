@@ -1,0 +1,191 @@
+import os from 'node:os';
+import path from 'node:path';
+
+import { expect, type Page, test } from '@playwright/test';
+import pg from 'pg';
+
+import { e2eOwnerUrl } from './support/db-urls';
+import {
+  addDays,
+  seedReservation,
+  seedOwner,
+  seedRooms,
+  todayInSaoPaulo,
+  type MapSeed,
+} from './support/map-seed';
+
+/**
+ * Nova reserva de balcão e ficha. Hotel, dono e quartos semeados no banco; só a sessão vem
+ * do login de verdade. Datas relativas ao "hoje" do hotel. O caminho completo a partir do
+ * mapa (arrastar → criar → pagar → barra paga) está no map.spec.
+ */
+const SLUG = 'pousada-reservas-mar';
+const OWNER = {
+  name: 'Helena Barros',
+  email: 'helena@reservasmar.com.br',
+  password: 'senha-forte-123',
+};
+const STATE = path.join(os.tmpdir(), `phzm-e2e-reservations-${process.pid}.json`);
+
+let db: pg.Client;
+let tenantId: string;
+let seed: MapSeed;
+const today = todayInSaoPaulo();
+
+test.describe.configure({ mode: 'serial' });
+test.use({ storageState: STATE });
+
+test.beforeAll(async ({ browser, baseURL }) => {
+  db = new pg.Client(e2eOwnerUrl());
+  await db.connect();
+  ({ tenantId } = await seedOwner(db, {
+    slug: SLUG,
+    hotelName: 'Pousada Reservas do Mar',
+    ...OWNER,
+  }));
+  const ctx = await browser.newContext({ baseURL, storageState: undefined });
+  const page = await ctx.newPage();
+  await page.goto('/entrar');
+  await page.getByLabel('E-mail').fill(OWNER.email);
+  await page.getByLabel('Senha').fill(OWNER.password);
+  await page.getByRole('button', { name: 'Entrar' }).click();
+  await expect(page).toHaveURL(new RegExp(`/${SLUG}$`));
+  await ctx.storageState({ path: STATE });
+  await ctx.close();
+});
+
+test.afterAll(async () => {
+  await db?.end();
+});
+
+test.beforeEach(async () => {
+  seed = await seedRooms(db, tenantId);
+});
+
+async function expectMobileFriendly(page: Page) {
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow, 'rolagem horizontal').toBeLessThanOrEqual(0);
+  const targets = page.locator(
+    'main button:visible, main a:visible, main select:visible, main input:visible',
+  );
+  const count = await targets.count();
+  expect(count).toBeGreaterThan(0);
+  for (let i = 0; i < count; i++) {
+    const box = await targets.nth(i).boundingBox();
+    expect(box!.height, `alvo ${i} com menos de 44px`).toBeGreaterThanOrEqual(44);
+  }
+}
+
+test('estadia mínima: aviso ao vivo no campo e recusa ao criar, sem sair da tela', async ({
+  page,
+}) => {
+  // Temporada no Superior (102) com mínimo de 3 noites.
+  await db.query(
+    `insert into price_rule (id, tenant_id, room_type_id, kind, name, start_date, end_date, pct_adjust, min_stay)
+     select gen_random_uuid(), $1, room_type_id, 'SEASON', 'Alta', $2, $3, 0, 3
+       from room where id = $4`,
+    [tenantId, today, addDays(today, 60), seed.rooms.r102],
+  );
+  const de = addDays(today, 10);
+  await page.goto(
+    `/${SLUG}/reservas/nova?quarto=${seed.rooms.r102}&de=${de}&ate=${addDays(de, 2)}`,
+  );
+  const form = page.getByRole('form', { name: 'Nova reserva' });
+  const saida = form.getByLabel('Saída');
+  await expect(saida).toHaveAccessibleDescription(/Estadia mínima de 3 noites nessas datas/);
+
+  await form.getByLabel('Nome do hóspede').fill('Otávio Reis');
+  await form.getByRole('button', { name: 'Criar reserva' }).click();
+  await expect(saida).toHaveAccessibleDescription(/Estadia mínima de 3 noites nessas datas/);
+  expect(new URL(page.url()).pathname).toBe(`/${SLUG}/reservas/nova`);
+
+  // Com 3 noites, passa: o preço aparece e a ficha abre.
+  await saida.fill(addDays(de, 3));
+  await expect(form.locator('[data-field="total"]')).toHaveText(/R\$\s900,00/);
+  await form.getByRole('button', { name: 'Criar reserva' }).click();
+  await page.waitForURL(new RegExp(`/${SLUG}/reservas/[A-Z0-9]{6}$`));
+});
+
+test('quarto já ocupado vindo do mapa: aviso no campo do quarto', async ({ page }) => {
+  const de = addDays(today, 4);
+  await seedReservation(db, tenantId, {
+    guest: 'Lúcia Andrade',
+    code: 'LUC123',
+    roomId: seed.rooms.r101,
+    ratePlanId: seed.plans.standard,
+    checkIn: de,
+    checkOut: addDays(de, 2),
+    nightly: 25000,
+  });
+  await page.goto(
+    `/${SLUG}/reservas/nova?quarto=${seed.rooms.r101}&de=${de}&ate=${addDays(de, 1)}`,
+  );
+  const quarto = page.getByRole('form', { name: 'Nova reserva' }).getByLabel('Quarto', {
+    exact: true,
+  });
+  await expect(quarto).toHaveAccessibleDescription('Esse quarto já está ocupado nessas datas.');
+  await expect(quarto.locator('option:checked')).toHaveText('101 (ocupado)');
+});
+
+test('ficha: nome de código desconhecido dá 404', async ({ page }) => {
+  await page.goto(`/${SLUG}/reservas/ZZZZZZ`);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Não encontramos esta página');
+});
+
+test('pela lista: busca por nome, abre a ficha e cancela com confirmação', async ({ page }) => {
+  const de = addDays(today, 6);
+  await seedReservation(db, tenantId, {
+    guest: 'Lúcia Andrade',
+    code: 'LUC123',
+    roomId: seed.rooms.r101,
+    ratePlanId: seed.plans.standard,
+    checkIn: de,
+    checkOut: addDays(de, 2),
+    nightly: 25000,
+  });
+  await page.goto(`/${SLUG}/reservas`);
+  await page.getByLabel('Buscar reserva').fill('lúcia');
+  await page.getByRole('button', { name: 'Buscar' }).click();
+  await page.getByRole('link', { name: /Lúcia Andrade/ }).click();
+  await page.waitForURL(new RegExp(`/${SLUG}/reservas/LUC123$`));
+
+  await expect(page.getByRole('region', { name: 'Estadia' })).toContainText(/R\$\s250,00/);
+  await expect(page.getByText(/Flexível\. Cancelamento grátis até 1 dia antes/)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Cancelar reserva' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Cancelar reserva' });
+  await dialog.getByLabel('Motivo (opcional)').fill('Hóspede desistiu');
+  await dialog.getByRole('button', { name: 'Confirmar cancelamento' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText('Cancelada', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Registrar pagamento' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Cancelar reserva' })).toHaveCount(0);
+});
+
+test.describe('celular', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('cria uma reserva pelo formulário, sem rolagem lateral e com alvos de 44px', async ({
+    page,
+  }) => {
+    await page.goto(`/${SLUG}/reservas/nova`);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Nova reserva');
+    const form = page.getByRole('form', { name: 'Nova reserva' });
+    await form.getByLabel('Tipo de quarto').selectOption({ label: 'Superior' });
+    await expect(form.getByLabel('Quarto', { exact: true })).toHaveValue(seed.rooms.r102);
+    await form.getByLabel('Entrada').fill(addDays(today, 20));
+    await form.getByLabel('Saída').fill(addDays(today, 22));
+    await form.getByLabel('Nome do hóspede').fill('Marta Quintela');
+    await form.getByLabel('E-mail (opcional)').fill('marta@example.com');
+    await expect(form.locator('[data-field="total"]')).toHaveText(/R\$\s600,00/);
+    await expectMobileFriendly(page);
+
+    await form.getByRole('button', { name: 'Criar reserva' }).click();
+    await page.waitForURL(new RegExp(`/${SLUG}/reservas/[A-Z0-9]{6}$`));
+    await expect(page.locator('[data-field="balance"]')).toHaveText(/R\$\s600,00/);
+    await expect(page.getByRole('link', { name: /marta@example\.com/ })).toBeVisible();
+    await expectMobileFriendly(page);
+  });
+});

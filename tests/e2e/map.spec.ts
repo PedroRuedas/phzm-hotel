@@ -184,6 +184,55 @@ test.describe('desktop', () => {
     expect(url.searchParams.get('de')! < url.searchParams.get('ate')!).toBe(true);
   });
 
+  test('faixa vazia no 102 → nova reserva → ficha → pago em dinheiro → barra "paga" no mapa', async ({
+    page,
+  }) => {
+    await page.goto(`/${SLUG}/mapa`);
+    const spot = await laneCenter(page, '102', bar(page, IN_101));
+    const dayWidth = (await page.locator('[data-lane="102"]').boundingBox())!.width / 14;
+    await page.mouse.move(spot.x, spot.y);
+    await page.mouse.down();
+    await page.mouse.move(spot.x + 2 * dayWidth, spot.y, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForURL(/\/reservas\/nova\?/);
+    const url = new URL(page.url());
+    const de = url.searchParams.get('de')!;
+    const ate = url.searchParams.get('ate')!;
+    const nights = Math.round((Date.parse(ate) - Date.parse(de)) / 86_400_000);
+    const total = new RegExp(`R\\$\\s${nights * 300},00`);
+
+    // Formulário já preenchido com o quarto e as datas do arrasto.
+    const form = page.getByRole('form', { name: 'Nova reserva' });
+    await expect(form.getByLabel('Tipo de quarto')).toHaveValue(/.+/);
+    await expect(form.getByLabel('Quarto', { exact: true })).toHaveValue(seed.rooms.r102);
+    await expect(form.getByLabel('Entrada')).toHaveValue(de);
+    await expect(form.getByLabel('Saída')).toHaveValue(ate);
+    await form.getByLabel('Nome do hóspede').fill('Rafael Teixeira');
+    await form.getByLabel('WhatsApp (opcional)').fill('(11) 98765-4321');
+    await expect(form.locator('[data-field="total"]')).toHaveText(total);
+    await form.getByRole('button', { name: 'Criar reserva' }).click();
+
+    await page.waitForURL(new RegExp(`/${SLUG}/reservas/[A-Z0-9]{6}$`));
+    const code = page.url().split('/').at(-1)!;
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Reserva ${code}`);
+    await expect(page.locator('[data-field="balance"]')).toHaveText(total);
+
+    await page.getByRole('button', { name: 'Registrar pagamento' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Registrar pagamento' });
+    await dialog.getByLabel('Forma de pagamento').selectOption({ label: 'Dinheiro' });
+    await expect(dialog.getByLabel('Valor')).toHaveValue(`${nights * 300},00`);
+    await dialog.getByRole('button', { name: 'Registrar', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('[data-field="balance"]')).toHaveText(/R\$\s0,00/);
+    await expect(page.getByRole('region', { name: 'Pagamentos' })).toContainText('Dinheiro');
+
+    await page.goto(`/${SLUG}/mapa`);
+    const paid = bar(page, /Rafael Teixeira.*Quarto 102.*pago/);
+    await expect(paid).toBeVisible();
+    // Saldo em aberto desenha a borda tracejada; paga, a borda é contínua.
+    expect(await paid.evaluate((el) => getComputedStyle(el).borderStyle)).toBe('solid');
+  });
+
   test('arrastar sobre outra ocupação é recusado e a barra fica onde estava', async ({ page }) => {
     await seedReservation(db, tenantId, {
       guest: 'Caio Ferraz',

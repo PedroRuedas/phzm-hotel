@@ -40,7 +40,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     segment: 'reservas',
     icon: CalendarDays,
     action: 'reservations.write',
-    available: false,
+    available: true,
   },
   {
     key: 'governanca',

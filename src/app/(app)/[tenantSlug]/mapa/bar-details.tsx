@@ -1,6 +1,7 @@
 'use client';
 
-import { CalendarRange, MoveHorizontal } from 'lucide-react';
+import { CalendarRange, FileText, MoveHorizontal } from 'lucide-react';
+import Link from 'next/link';
 
 import { Button } from '@/components/ui/button';
 import type { MapBar } from '@/modules/reservations/map-view';
@@ -73,6 +74,12 @@ export function BarDetails({
           </Row>
           <Row label="Saldo">{balanceLabel(r.balance)}</Row>
         </dl>
+        <Button asChild variant="outline" className="w-full sm:w-fit">
+          <Link href={`/${tenantSlug}/reservas/${r.code}`}>
+            <FileText aria-hidden="true" />
+            Abrir ficha
+          </Link>
+        </Button>
         {changeable ? (
           <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
             <Button type="button" variant="destructive" onClick={onCancel}>
