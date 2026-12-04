@@ -95,8 +95,10 @@ Calculado a partir dos valores OKLCH convertidos para sRGB.
 - Sombras: nenhuma por padrão. A elevação vem do tom (`--card` sobre `--background`)
   e de bordas finas.
 - Camadas (z-index): cabeçalho e barra inferior do celular `z-20`; folha (`Sheet`, ex.:
-  "Mais" da barra inferior) e seu fundo `z-30`; link "pular para o conteúdo" `z-50`.
-  Nada além disso sem atualizar este documento.
+  "Mais" da barra inferior) e seu fundo `z-30`, assim como o diálogo central
+  (`Dialog`, equivalente da folha no desktop); link "pular para o conteúdo" `z-50`.
+  Dentro da grade do mapa (que é `isolate`, um contexto próprio), só a barra sendo
+  arrastada sobe para `z-index: 1`. Nada além disso sem atualizar este documento.
 
 ## 5. Componentes e regras
 

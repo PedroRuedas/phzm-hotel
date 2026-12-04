@@ -17,19 +17,27 @@ export function useActionForm(
   {
     resetOnSuccess = false,
     fields = [],
+    onSuccess,
   }: {
     resetOnSuccess?: boolean;
     /** Campos que mostram o próprio erro. Erro em campo fora da lista sobe para o alerta. */
     fields?: readonly string[];
+    /** Depois do aviso de sucesso (ex.: fechar a folha onde o formulário está). */
+    onSuccess?: () => void;
   } = {},
 ) {
   const [state, dispatch, pending] = useActionState<ActionState, FormData>(action, null);
   const ref = useRef<HTMLFormElement>(null);
+  const onSuccessRef = useRef(onSuccess);
+  useEffect(() => {
+    onSuccessRef.current = onSuccess;
+  });
 
   useEffect(() => {
     if (!state?.ok) return;
     toast.success(state.message);
     if (resetOnSuccess) ref.current?.reset();
+    onSuccessRef.current?.();
   }, [state, resetOnSuccess]);
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {

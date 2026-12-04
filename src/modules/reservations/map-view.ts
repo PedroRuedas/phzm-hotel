@@ -46,6 +46,8 @@ export interface MapBar {
   kind: 'STAY' | 'BLOCK';
   reservation?: {
     id: string;
+    /** A estadia desta barra (é ela que o mapa move). */
+    stayId: string;
     code: string;
     guestName: string;
     status: ReservationStatus;
@@ -117,6 +119,7 @@ export async function loadMapView(
       block: { select: { id: true, kind: true, reason: true } },
       stay: {
         select: {
+          id: true,
           reservation: {
             select: {
               id: true,
@@ -149,9 +152,10 @@ export async function loadMapView(
       kind: o.kind,
     };
     const r = o.stay?.reservation;
-    if (o.kind === 'STAY' && r) {
+    if (o.kind === 'STAY' && o.stay && r) {
       bar.reservation = {
         id: r.id,
+        stayId: o.stay.id,
         code: r.code,
         guestName: r.guest.name,
         status: r.status,

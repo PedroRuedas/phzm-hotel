@@ -154,6 +154,12 @@ describe('getMapView', () => {
         balance: 150000,
       },
     });
+    // O mapa move a estadia (não a reserva): a barra traz o id dela.
+    const { rows } = await owner.query<{ id: string }>(
+      'select id from stay where reservation_id = $1',
+      [reservationId],
+    );
+    expect(view.bars[0]!.reservation!.stayId).toBe(rows[0]!.id);
   });
 
   it('window is half-open: checkout on from is out, check-in on from+days is out', async () => {

@@ -4,8 +4,6 @@
  * novo e é a autoridade) e traduz cada erro conhecido para pt-BR, sem vazar erro cru.
  */
 import { revalidatePath } from 'next/cache';
-import { headers } from 'next/headers';
-import { redirect, unstable_rethrow } from 'next/navigation';
 import { ZodError } from 'zod';
 
 import type { ActionResult } from '@/lib/action-result';
@@ -16,8 +14,9 @@ import {
   RoomTypeInUseError,
   type RoomTypeInUseReason,
 } from '@/modules/inventory/inventory';
-import { ForbiddenError, NotFoundError, UnauthorizedError } from '@/server/auth/errors';
-import { requireMembership } from '@/server/auth/session';
+import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
+
+import { type ActionFailure, runMemberAction } from './member-action';
 
 export const NO_PERMISSION = 'Você não tem permissão para mudar quartos e tarifas.';
 const CHECK_FIELDS = 'Confira os campos destacados.';
@@ -35,7 +34,7 @@ export const ROOM_HAS_FUTURE_STAYS =
   'Este quarto tem reservas futuras. Mova ou cancele antes de desativar.';
 
 /** Erro de leitura do formulário (antes do serviço): mensagens por campo. */
-class FormInputError extends Error {
+export class FormInputError extends Error {
   constructor(readonly fieldErrors: Record<string, string>) {
     super('Formulário inválido');
     this.name = 'FormInputError';
@@ -140,7 +139,7 @@ function fromZod(error: ZodError, opts: SettingsActionOptions): Record<string, s
   return fieldErrors;
 }
 
-function translate(error: unknown, opts: SettingsActionOptions, at: number): ActionResult {
+function translate(error: unknown, opts: SettingsActionOptions, at: number): ActionFailure {
   if (error instanceof FormInputError) {
     return { ok: false, at, error: CHECK_FIELDS, fieldErrors: error.fieldErrors };
   }
@@ -171,40 +170,21 @@ function translate(error: unknown, opts: SettingsActionOptions, at: number): Act
 }
 
 /**
- * Executa `work` com a sessão do request. Sem sessão: redirect para /entrar. Sem
- * `settings.manage` (ou hotel inexistente): recusa antes de ler qualquer campo.
+ * Executa `work` com a sessão do request (`runMemberAction`). Sem sessão: redirect para
+ * /entrar. Sem `settings.manage` (ou hotel inexistente): recusa antes de ler qualquer campo.
  */
 export async function runSettingsAction(
   tenantSlug: string,
   opts: SettingsActionOptions,
   work: (requestHeaders: Headers) => Promise<void>,
 ): Promise<ActionResult> {
-  const requestHeaders = await headers();
-  const at = Date.now();
-  const back = `/${encodeURIComponent(tenantSlug)}/${opts.page}`;
-
-  let result: ActionResult;
-  try {
-    try {
-      await requireMembership(requestHeaders, tenantSlug, 'settings.manage');
-    } catch (error) {
-      if (error instanceof ForbiddenError || error instanceof NotFoundError) {
-        return { ok: false, at, error: NO_PERMISSION };
-      }
-      throw error;
-    }
-    await work(requestHeaders);
-    result = { ok: true, at, message: opts.success };
-  } catch (error) {
-    // redirect/notFound/forbidden lançados dentro de `work` seguem para o Next, nunca viram erro.
-    unstable_rethrow(error);
-    // Sessão expirada no meio (guarda ou serviço): volta para o login.
-    if (error instanceof UnauthorizedError) redirect(`/entrar?next=${encodeURIComponent(back)}`);
-    result = translate(error, opts, at);
-  }
-
-  for (const segment of opts.revalidate) {
-    if (result.ok) revalidatePath(`/${tenantSlug}/${segment}`);
-  }
-  return result;
+  const result = await runMemberAction(
+    tenantSlug,
+    { permission: 'settings.manage', denied: NO_PERMISSION, page: opts.page },
+    work,
+    (error, at) => translate(error, opts, at),
+  );
+  if (!result.ok) return result;
+  for (const segment of opts.revalidate) revalidatePath(`/${tenantSlug}/${segment}`);
+  return { ok: true, at: result.at, message: opts.success };
 }
