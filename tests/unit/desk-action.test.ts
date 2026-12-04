@@ -8,8 +8,9 @@ import {
   translateDeskError,
 } from '@/app/(app)/[tenantSlug]/reservas/_lib/desk-action';
 import type { LocalDate } from '@/lib/dates';
-import { RoomUnavailableError } from '@/modules/reservations/occupancy';
+import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
 import { MinStayError } from '@/modules/reservations/shared';
+import { NotFoundError } from '@/server/auth/errors';
 
 const ROOM = '0f0e0d0c-0b0a-4009-8008-070605040302';
 const PLAN = '1f0e0d0c-0b0a-4009-8008-070605040302';
@@ -106,6 +107,31 @@ describe('translateDeskError', () => {
       error: 'Esse quarto já está ocupado nessas datas.',
       fieldErrors: { 'stays.1.roomId': 'Esse quarto já está ocupado nessas datas.' },
     });
+  });
+
+  it('quarto desativado: a frase do domínio, no quarto da estadia certa', () => {
+    const message = 'Este quarto está desativado e não pode receber reservas ou bloqueios.';
+    expect(translateDeskError(new RoomInactiveError(ROOM), 1, [ROOM, PLAN])).toEqual({
+      ok: false,
+      at: 1,
+      error: message,
+      fieldErrors: { 'stays.0.roomId': message },
+    });
+  });
+
+  it('não encontrado: quarto ou plano sumiu, nunca a frase de reserva/bloqueio do mapa', () => {
+    const result = translateDeskError(new NotFoundError(), 1, [ROOM]);
+    expect(result).toEqual({
+      ok: false,
+      at: 1,
+      error: 'Esse quarto ou plano não está mais disponível. Atualize a página.',
+    });
+    expect(result.error).not.toMatch(/bloqueio/);
+    // Mensagem própria do domínio continua.
+    expect(
+      translateDeskError(new NotFoundError('Este tipo de quarto não tem plano de tarifa ativo.'), 1)
+        .error,
+    ).toBe('Este tipo de quarto não tem plano de tarifa ativo.');
   });
 
   it('erro do Zod em campo aninhado vira erro no caminho completo', () => {

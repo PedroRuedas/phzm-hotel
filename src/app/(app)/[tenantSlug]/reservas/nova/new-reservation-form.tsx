@@ -11,13 +11,13 @@ import { useActionForm } from '@/components/form/use-action-form';
 import { Button } from '@/components/ui/button';
 import { formatBRL } from '@/lib/money';
 import type { DeskRoomType } from '@/modules/reservations/desk-form';
+import { MAX_STAYS } from '@/modules/reservations/limits';
 
 import { createReservationAction } from '../actions';
 import type { NewReservationPrefill } from './_lib/prefill';
 import { type StayDraft, initialDraft, nextDraft } from './_lib/stay-draft';
 import { STAY_FIELDS, StayFields, type StayTotal } from './stay-fields';
 
-const MAX_STAYS = 10;
 const GUEST_FIELDS = ['guest.name', 'guest.phone', 'guest.email', 'notes'] as const;
 
 /**

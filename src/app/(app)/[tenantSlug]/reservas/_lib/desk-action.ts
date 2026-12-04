@@ -10,9 +10,11 @@ import { ZodError } from 'zod';
 import { normalizeBrPhone } from '@/lib/phone';
 import type { DeskReservationInput } from '@/modules/reservations/desk';
 import { ReservationCodeExhaustedError } from '@/modules/reservations/desk';
+import { MAX_STAYS } from '@/modules/reservations/limits';
 import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
 import type { DeskPaymentInput } from '@/modules/reservations/payments';
 import { MinStayError } from '@/modules/reservations/shared';
+import { NotFoundError } from '@/server/auth/errors';
 
 import { type ActionFailure, type Guarded, runMemberAction } from '../../_lib/member-action';
 import { FormInputError, FormReader } from '../../_lib/settings-action';
@@ -22,7 +24,8 @@ import { ROOM_TAKEN, minStayMessage } from './messages';
 const CHECK_FIELDS = 'Confira os campos destacados.';
 const DATE = 'Informe a data.';
 export const PHONE = 'Informe o WhatsApp com DDD, como (11) 98765-4321.';
-export const MAX_STAYS = 10;
+/** Quarto, tipo ou plano sumiu do hotel (ou desativou) entre abrir a tela e salvar. */
+export const OPTION_GONE = 'Esse quarto ou plano não está mais disponível. Atualize a página.';
 
 /** Mensagens por campo (último trecho do caminho) para falhas do Zod que não são `custom`. */
 const FIELD_MESSAGES: Record<string, string> = {
@@ -94,6 +97,12 @@ export function translateDeskError(
   }
   if (error instanceof ReservationCodeExhaustedError) {
     return { ok: false, at, error: error.message };
+  }
+  if (error instanceof NotFoundError) {
+    // O padrão do mapa fala de "reserva ou bloqueio"; aqui o que some é quarto ou plano.
+    // Mensagens próprias (ex.: tipo sem plano ativo) já são pt-BR e ficam.
+    const own = error.message !== new NotFoundError().message;
+    return { ok: false, at, error: own ? error.message : OPTION_GONE };
   }
   return translateReservationError(error, at);
 }

@@ -102,6 +102,18 @@ describe('rascunho de estadia', () => {
   const types = [type('std', ['101']), type('sup', ['102', '103'])];
   const base = initialDraft(0, types, { checkIn: '2030-01-10', checkOut: '2030-01-12' });
 
+  it('quarto vindo do mapa fica (escolha da pessoa, não troca sozinho)', () => {
+    expect(
+      initialDraft(0, types, {
+        roomTypeId: 'sup',
+        roomId: '103',
+        checkIn: '2030-01-10',
+        checkOut: '2030-01-12',
+      }),
+    ).toMatchObject({ roomTypeId: 'sup', roomId: '103', autoRoom: false });
+    expect(base).toMatchObject({ roomTypeId: 'std', roomId: '101', autoRoom: true });
+  });
+
   it('entrada depois da saída empurra a saída para o dia seguinte', () => {
     expect(withCheckIn(base, '2030-01-15')).toMatchObject({
       checkIn: '2030-01-15',

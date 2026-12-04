@@ -14,6 +14,7 @@ import {
   DATES_ORDER,
   ROOM_TAKEN,
   SAME_RESERVATION,
+  TYPE_FULL,
   capacityMessage,
   minStayMessage,
   nightsLabel,
@@ -106,13 +107,19 @@ export function StayFields({
 
   const datesOk =
     !isDate(draft.checkIn) || !isDate(draft.checkOut) || draft.checkOut > draft.checkIn;
+  // Escolha da tela e nenhum livre para trocar: o tipo está lotado nessas datas.
+  const typeFull = Boolean(
+    check && check.roomAvailable === false && draft.autoRoom && check.freeRoomIds.length === 0,
+  );
   const roomError =
     err('roomId') ??
     (clash
       ? SAME_RESERVATION
-      : check?.roomAvailable === false && !draft.autoRoom
-        ? ROOM_TAKEN
-        : undefined);
+      : typeFull
+        ? TYPE_FULL
+        : check?.roomAvailable === false && !draft.autoRoom
+          ? ROOM_TAKEN
+          : undefined);
   const checkOutError =
     err('checkOut') ??
     (!datesOk ? DATES_ORDER : quote?.minStayViolated ? minStayMessage(quote.minStay) : undefined);
@@ -220,13 +227,20 @@ export function StayFields({
           error={err('ratePlanId')}
         />
       </div>
-      <StayPrice state={state} />
+      <StayPrice state={state} blocked={blocked} />
     </div>
   );
 }
 
-function StayPrice({ state }: { state: ReturnType<typeof useStayCheck> }) {
-  const quote = state.status === 'done' ? state.check.quote : null;
+/** Estadia recusada (quarto ocupado, mesmo quarto em outra estadia, mínimo): sem preço. */
+function StayPrice({
+  state,
+  blocked,
+}: {
+  state: ReturnType<typeof useStayCheck>;
+  blocked: boolean;
+}) {
+  const quote = state.status === 'done' && !blocked ? state.check.quote : null;
   return (
     <div aria-live="polite" className="border-t border-border pt-4 text-sm">
       {state.status === 'loading' ? (

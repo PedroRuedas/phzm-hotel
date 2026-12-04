@@ -16,6 +16,7 @@ import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
 import { generateReservationCode } from './code';
+import { MAX_STAYS } from './limits';
 import { RoomInactiveError, occupy } from './occupancy';
 import { isUniqueViolationOn } from './pg-errors';
 import { lockRooms } from './room-lock';
@@ -37,7 +38,6 @@ const RESERVATION_CODE_UNIQUE = {
   index: 'reservation_tenant_id_code_key',
   fields: ['tenant_id', 'code'],
 } as const;
-const MAX_STAYS = 10;
 
 /** Todas as tentativas sortearam códigos já usados (improvável: 31^6 combinações). */
 export class ReservationCodeExhaustedError extends Error {

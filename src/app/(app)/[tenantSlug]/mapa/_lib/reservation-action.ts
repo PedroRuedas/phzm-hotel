@@ -19,9 +19,9 @@ import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 
 import { type ActionFailure, type Guarded, runMemberAction } from '../../_lib/member-action';
 import { FormInputError, FormReader } from '../../_lib/settings-action';
+import { ROOM_TAKEN } from '../../reservas/_lib/messages';
 
 export const NO_PERMISSION = 'Você não tem permissão para mudar reservas.';
-export const ROOM_TAKEN = 'Esse quarto já está ocupado nessas datas.';
 const CHECK_FIELDS = 'Confira os campos destacados.';
 const GENERIC = 'Não foi possível salvar agora. Atualize a página e tente de novo.';
 const NOT_FOUND = 'Não encontramos essa reserva ou bloqueio. Atualize o mapa.';

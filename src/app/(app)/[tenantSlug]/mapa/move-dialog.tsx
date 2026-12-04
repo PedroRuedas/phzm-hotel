@@ -15,11 +15,11 @@ import type { MovePreview } from '@/modules/reservations/change';
 import type { MapBar, MapRoom } from '@/modules/reservations/map-view';
 
 import type { Guarded } from '../_lib/member-action';
+import { ROOM_TAKEN } from '../reservas/_lib/messages';
 import { moveStayAction, previewMoveAction } from './actions';
 import type { StayRange } from './_lib/drag-math';
 import { shortDate } from './labels';
 
-const ROOM_TAKEN = 'Esse quarto já está ocupado nessas datas.';
 const STARTED = 'Esta reserva já começou ou foi encerrada e não pode ser movida por aqui.';
 const CHANGEABLE = ['PENDING', 'CONFIRMED'];
 const PREVIEW_FAILED = 'Não foi possível calcular a prévia agora. Tente de novo.';
