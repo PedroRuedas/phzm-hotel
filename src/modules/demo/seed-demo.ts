@@ -183,7 +183,7 @@ export async function seedDemo(options: SeedDemoOptions): Promise<SeedDemoResult
     reservationId: partial.reservationId,
     method: 'CASH',
     kind: 'DEPOSIT',
-    amount: Math.round(partialBalance.total * 0.3),
+    amount: Math.floor((partialBalance.total * 3) / 10),
   });
   // 5. Totalmente paga (sinal no PIX e o resto no cartão do balcão).
   const paid = await book('Beatriz Nunes', '+5541992345678', [
@@ -192,7 +192,7 @@ export async function seedDemo(options: SeedDemoOptions): Promise<SeedDemoResult
   const paidBalance = await withTenant(tenantId, (tx) =>
     reservationBalance(tx, tenantId, paid.reservationId),
   );
-  const half = Math.round(paidBalance.total / 2);
+  const half = Math.floor(paidBalance.total / 2);
   await recordDeskPayment(headers, slug, {
     reservationId: paid.reservationId,
     method: 'PIX_MANUAL',

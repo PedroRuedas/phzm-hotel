@@ -142,13 +142,17 @@ pnpm dev
 Entre em `APP_URL/entrar` com `demo@phzm.local` e a senha de `SEED_DEMO_PASSWORD` (padrão do
 `.env.example`: `demo-phzm-2026`); o hotel fica em `/pousada-demo`. As datas das reservas são
 relativas a hoje, então o mapa nunca fica vazio. O seed é idempotente (chave: slug `pousada-demo`):
-rodar de novo não cria nada, e ele recusa rodar com `NODE_ENV=production` sem `--force`.
+rodar de novo não cria nada, e ele recusa rodar com `NODE_ENV=production` sem `--force`. Se o
+seed foi interrompido no meio, apague o hotel `pousada-demo` parcial (ou recrie o banco de
+desenvolvimento) e rode de novo: ele não retoma uma execução pela metade.
 
 Regras de consistência da fase:
 
-- **Toda ocupação de quarto passa por `occupy`/`reshape`** (`src/modules/reservations/occupancy.ts`).
-  Nenhum código grava `room_occupancy` por fora delas: estadias e bloqueios compartilham a mesma
-  trava e a mesma verificação.
+- **Toda ocupação de quarto passa por `occupy`/`reshape`/`release`**
+  (`src/modules/reservations/occupancy.ts`). A única escrita em `room_occupancy` fora delas é o
+  `DELETE` sancionado de `removeBlock` (`src/modules/reservations/blocks.ts`), que apaga a
+  ocupação do bloqueio antes do próprio bloqueio. Estadias e bloqueios compartilham a mesma trava
+  e a mesma verificação.
 - **FKs compostas por tenant.** As tabelas de negócio se referenciam por `(tenant_id, id)`, então
   uma linha nunca aponta para dados de outro hotel, mesmo com um bug na aplicação.
 - **`EXCLUDE` em `room_occupancy`.** O Postgres recusa dois períodos ativos sobrepostos no mesmo
@@ -157,6 +161,10 @@ Regras de consistência da fase:
 Problemas comuns: `pnpm db:drift` exige `SHADOW_DATABASE_URL` apontando para um banco vazio e
 descartável (ex.: `postgresql://postgres:postgres@localhost:54320/phzm_shadow`; crie-o com
 `CREATE DATABASE phzm_shadow`). Sem a variável o comando para com uma mensagem explicando.
+
+O `pg` fica em 8.x (override em `pnpm-workspace.yaml`): o adapter-pg do Prisma 7 faz leituras
+aninhadas em paralelo na mesma conexão da transação, o que no pg 8 é só o aviso
+`client.query() when already executing` e no pg 9 vira erro.
 
 ## Variáveis de ambiente
 
