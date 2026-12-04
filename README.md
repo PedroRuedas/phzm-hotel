@@ -183,6 +183,18 @@ pnpm vitest run tests/unit/brands.test.ts  # contraste e distinção do vermelho
 Demonstração local, com o seed já rodado: `pnpm brand:set pousada-demo hotel-lider` e abra
 `/pousada-demo` (marca Hotel Líder: preto, verde-esmeralda e vermelho do brasão).
 
+Cada hotel com marca tem um login próprio em `/entrar/<slug>`, com a logo, as cores e o nome do
+hotel ("por Phzm Hotel" embaixo). Slug sem marca ou inexistente cai em `/entrar`.
+
+Hotel piloto, com dados de exemplo e a marca já aplicada (idempotente):
+
+```bash
+pnpm db:seed:pilot   # Hotel Líder: /entrar/hotel-lider, lider@phzm.local
+```
+
+A senha é `SEED_PILOT_PASSWORD` (padrão `lider-phzm-2026`, só fora de produção). O comando
+imprime a URL e as credenciais.
+
 ## Variáveis de ambiente
 
 Todas estão documentadas, com exemplo e comentário, em [`.env.example`](.env.example); as de fases

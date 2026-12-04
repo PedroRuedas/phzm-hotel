@@ -48,31 +48,57 @@ Tokens em OKLCH, no formato de `globals.css`: `oklch(L C H)`. A lista fechada é
 - Gere `logo.png` (512×512) e `icon.png` (64×64) a partir do original do cliente, otimizados.
 - O original não entra no repositório.
 - A logo aparece em 112 px na lateral (fundo `sidebar`) e em 36 px no cabeçalho do celular
-  (fundo claro). Se a logo tiver fundo próprio, aproxime `sidebar` desse fundo.
+  (fundo claro). Se a logo tiver fundo próprio, aproxime `sidebar` desse fundo. Sobre fundo escuro
+  (lateral e login) a logo usa `mix-blend-lighten`, que some com o resto do fundo preto.
 - `alt` descritivo em pt-BR (ex.: "Brasão do Hotel Líder, Catanduva-SP").
 
-## 5. Verificação
+## 5. Login do hotel
+
+Todo hotel com marca ganha `/entrar/<slug>` sem código novo: logo grande na lateral preta,
+"Bem-vindo à recepção do <displayName>.", "por Phzm Hotel" embaixo, as cores da marca e o
+mesmo `SignInForm` (sem o convite ao teste grátis). Depois de entrar, membro do hotel vai para
+`/<slug>`; os demais seguem o destino normal.
+
+- A página lê a marca por `getPublicBrand` (`src/modules/tenants/public-brand.ts`), sem sessão.
+  Ela devolve só `{ tenantName, brand }`. Slug fora do formato, inexistente, sem marca ou com
+  chave desconhecida dão o mesmo `null`, e a página redireciona para `/entrar`. Não acrescente
+  campos ao retorno: a rota é pública.
+- O link a mandar para o hotel é `<APP_URL>/entrar/<slug>`. `/entrar`, cadastro e landing
+  continuam Phzm.
+
+## 6. Hotel piloto
+
+`pnpm db:seed:pilot` cria, de forma idempotente, o "Hotel Líder" (`hotel-lider`, dono
+`lider@phzm.local`, senha `SEED_PILOT_PASSWORD`, padrão `lider-phzm-2026` fora de produção),
+com os quartos e reservas do demo e a marca aplicada por `setTenantBrand`. Imprime a URL e as
+credenciais. Para outro piloto, siga o mesmo molde (`seedPilot` em
+`src/modules/demo/seed-pilot.ts`) com nome, slug, e-mail e chave próprios.
+
+## 7. Verificação
 
 1. `pnpm vitest run tests/unit/brands.test.ts`: contraste, distinção do erro e arquivos da logo.
 2. `pnpm test`.
 3. O e2e `tests/e2e/branding.spec.ts`: logo na lateral, `--primary` da marca (também no portal
-   da folha "Mais" e no modo escuro), volta ao tema do Phzm ao sair, hotel sem marca intacto.
+   da folha "Mais" e no modo escuro), volta ao tema do Phzm ao sair, hotel sem marca intacto,
+   `/entrar/<slug>` com a marca e o redirect de slug sem marca ou inexistente para `/entrar`.
 4. Conferência visual com o hotel de demonstração (`pnpm brand:set pousada-demo <chave>`):
-   lateral, mapa, ficha da reserva, folha "Mais" no celular e modo escuro.
+   `/entrar/<slug>` no desktop e no celular, lateral, mapa, ficha da reserva, folha "Mais" no
+   celular e modo escuro.
 
-## 6. Exemplo completo
+## 8. Exemplo completo
 
 `src/brands/hotel-lider/brand.ts`: Hotel Líder, de Catanduva-SP. Pedido: verde, vermelho
 (≈20%) e preto.
 
-- Preto na base (lateral `oklch(0.18 0.005 60)`, texto).
+- Preto na base (lateral `oklch(0.13 0.004 60)`, texto). A lateral acompanha o fundo preto da
+  logo, para não aparecer uma caixa em volta dela.
 - Verde-esmeralda na ação (`primary` `oklch(0.45 0.105 158)`).
 - Vermelho do brasão no acento (`sidebar-primary`, `chart-1`), com `accent` rosé suave.
 - Carmim escuro no erro.
 - `success` verde-azulado.
 - Logo e ícone em `public/brands/hotel-lider/`.
 
-## 7. Remover uma marca
+## 9. Remover uma marca
 
 1. `pnpm brand:set <slug> padrao` em todos os hotéis que a usam.
 2. Depois, apague `src/brands/<chave>/`, `public/brands/<chave>/` e a entrada em `BRANDS`.

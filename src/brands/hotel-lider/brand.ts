@@ -2,7 +2,8 @@ import type { HotelBrand } from '../types';
 
 /**
  * Hotel Líder (Catanduva-SP). Paleta pedida: verde, vermelho e preto, vermelho em ~20%.
- * Preto é a base (lateral quase preta, para a logo de fundo preto fundir nela, e texto), verde-esmeralda é a ação, vermelho do brasão é o acento.
+ * Preto é a base (lateral quase preta, para a logo de fundo preto fundir nela, e texto),
+ * verde-esmeralda é a ação, vermelho do brasão é o acento.
  * O vermelho forte fica só em `sidebar-primary`, `sidebar-ring` e `chart-1`; `accent` é fundo de
  * destaque (hoje no mapa, hover, hospedada), por isso é um rosé suave do mesmo vermelho.
  * Erro/destrutivo em carmim mais escuro, separado do vermelho da marca.
