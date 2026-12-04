@@ -140,6 +140,10 @@ describe.each(Object.values(BRANDS).map((b) => [b.key, b] as const))('marca %s',
     });
   });
 
+  it('accent no modo claro é fundo suave (L ≥ 0.9), não cor sólida', () => {
+    expect(parseOklch(effective(brand, 'light').accent!).l).toBeGreaterThanOrEqual(0.9);
+  });
+
   it('logo e ícone existem em public/', () => {
     expect(existsSync(path.join(ROOT, 'public', brand.logo.src))).toBe(true);
     expect(existsSync(path.join(ROOT, 'public', brand.icon))).toBe(true);

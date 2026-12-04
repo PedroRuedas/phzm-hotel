@@ -3,6 +3,8 @@ import type { HotelBrand } from '../types';
 /**
  * Hotel Líder (Catanduva-SP). Paleta pedida: verde, vermelho e preto, vermelho em ~20%.
  * Preto é a base (lateral e texto), verde-esmeralda é a ação, vermelho do brasão é o acento.
+ * O vermelho forte fica só em `sidebar-primary`, `sidebar-ring` e `chart-1`; `accent` é fundo de
+ * destaque (hoje no mapa, hover, hospedada), por isso é um rosé suave do mesmo vermelho.
  * Erro/destrutivo em carmim mais escuro, separado do vermelho da marca.
  * `warning` (mostarda) fica no padrão: já combina com o dourado do brasão.
  */
@@ -29,8 +31,8 @@ export const hotelLider: HotelBrand = {
     'secondary-foreground': 'oklch(0.2 0.006 60)',
     muted: 'oklch(0.945 0.004 90)',
     'muted-foreground': 'oklch(0.47 0.01 70)',
-    accent: 'oklch(0.55 0.2 28)',
-    'accent-foreground': 'oklch(0.985 0.003 90)',
+    accent: 'oklch(0.94 0.035 28)',
+    'accent-foreground': 'oklch(0.4 0.1 28)',
     destructive: 'oklch(0.44 0.16 15)',
     success: 'oklch(0.5 0.085 185)',
     'success-soft': 'oklch(0.93 0.035 185)',
@@ -65,8 +67,8 @@ export const hotelLider: HotelBrand = {
     'secondary-foreground': 'oklch(0.94 0.003 90)',
     muted: 'oklch(0.25 0.005 60)',
     'muted-foreground': 'oklch(0.74 0.006 90)',
-    accent: 'oklch(0.55 0.19 28)',
-    'accent-foreground': 'oklch(0.985 0.003 90)',
+    accent: 'oklch(0.3 0.06 28)',
+    'accent-foreground': 'oklch(0.93 0.03 28)',
     destructive: 'oklch(0.68 0.16 15)',
     success: 'oklch(0.76 0.09 185)',
     'success-soft': 'oklch(0.3 0.04 185)',
