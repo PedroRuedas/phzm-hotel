@@ -1,6 +1,7 @@
 'use server';
 
 import type { ActionResult, ActionState } from '@/lib/action-result';
+import { definedOnly } from '@/lib/patch';
 import {
   createRoom,
   createRoomType,
@@ -34,14 +35,6 @@ const ROOM_FIELDS = {
   roomTypeId: 'Escolha o tipo do quarto.',
   sortOrder: 'Informe um número inteiro a partir de 0.',
 };
-
-/**
- * Remove as chaves `undefined`: o update do serviço mescla `{ ...gravado, ...patch }`, e uma
- * chave presente com `undefined` apagaria o valor gravado (o schema poria o padrão).
- */
-function definedOnly<T extends Record<string, unknown>>(input: T): T {
-  return Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as T;
-}
 
 function readRoomType(form: FormData) {
   const f = new FormReader(form);

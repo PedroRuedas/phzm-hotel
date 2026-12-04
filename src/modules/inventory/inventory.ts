@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { todayIn, toDbDate } from '@/lib/dates';
+import { definedOnly } from '@/lib/patch';
 import { recordAudit } from '@/modules/audit/audit';
 import { createDefaultRatePlan } from '@/modules/rates/policy';
 import { lockRooms } from '@/modules/reservations/room-lock';
@@ -168,7 +169,11 @@ export async function updateRoomType(
   rawInput: RoomTypeUpdateInput,
 ): Promise<void> {
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
-  const { id, ...patch } = z.object({ id: z.uuid() }).and(roomTypeFields.partial()).parse(rawInput);
+  const { id, ...parsed } = z
+    .object({ id: z.uuid() })
+    .and(roomTypeFields.partial())
+    .parse(rawInput);
+  const patch = definedOnly(parsed);
   await mapUnique(ROOM_TYPE_DUPLICATE, () =>
     withTenant(tenantId, async (tx) => {
       const current = await tx.roomType.findFirst({ where: { id, tenantId } });
@@ -277,10 +282,11 @@ export async function updateRoom(
   rawInput: RoomUpdateInput,
 ): Promise<void> {
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
-  const { id, active, ...patch } = z
+  const { id, active, ...parsed } = z
     .object({ id: z.uuid(), active: z.boolean().optional() })
     .and(roomFields.partial())
     .parse(rawInput);
+  const patch = definedOnly(parsed);
   await mapUnique(ROOM_DUPLICATE, () =>
     withTenant(tenantId, async (tx) => {
       const current = await tx.room.findFirst({ where: { id, tenantId }, select: { id: true } });

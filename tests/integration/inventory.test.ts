@@ -260,6 +260,25 @@ describe('inventory', () => {
     expect(audit.rows[0].metadata).toEqual({ fields: ['name'] });
   });
 
+  it('patch with explicit undefined keys keeps the stored values (room type and room)', async () => {
+    const h = await hotel('rooms-undef');
+    const type = await createRoomType(h.headers, h.slug, { ...typeInput, childMaxAge: 8 });
+    await updateRoomType(h.headers, h.slug, { id: type.id, childMaxAge: undefined, name: 'Luxo' });
+
+    const { rows } = await owner.query('select * from room_type where id = $1', [type.id]);
+    expect(rows[0]).toMatchObject({ name: 'Luxo', child_max_age: 8 });
+
+    const room = await createRoom(h.headers, h.slug, { roomTypeId: type.id, name: '201' });
+    await updateRoom(h.headers, h.slug, { id: room.id, floor: undefined, name: '202' });
+    const audit = await owner.query(
+      `select action, metadata from audit_log
+        where tenant_id = $1 and action in ('room_type.updated', 'room.updated')
+        order by created_at`,
+      [h.tenantId],
+    );
+    expect(audit.rows.map((r) => r.metadata)).toEqual([{ fields: ['name'] }, { fields: ['name'] }]);
+  });
+
   it('partial updateRoom keeps sortOrder; active:false works; audit lists sent keys', async () => {
     const h = await hotel('rooms-j');
     const type = await createRoomType(h.headers, h.slug, typeInput);

@@ -213,7 +213,12 @@ describe('rates', () => {
       active: false,
       publicVisible: false,
     });
-    await updateRatePlan(h.headers, h.slug, { id: plan.id, name: 'Moderada 2' });
+    // Chave presente com `undefined` conta como ausente (nem grava, nem entra no audit).
+    await updateRatePlan(h.headers, h.slug, {
+      id: plan.id,
+      name: 'Moderada 2',
+      discountPct: undefined,
+    });
 
     const { rows } = await owner.query('select * from rate_plan where id = $1', [plan.id]);
     expect(rows[0]).toMatchObject({

@@ -5,6 +5,7 @@
 import { z } from 'zod';
 
 import { addDays, fromDbDate, parseLocalDate, toDbDate, type LocalDate } from '@/lib/dates';
+import { definedOnly } from '@/lib/patch';
 import { recordAudit } from '@/modules/audit/audit';
 import { DuplicateNameError } from '@/modules/inventory/inventory';
 import { NotFoundError } from '@/server/auth/errors';
@@ -192,7 +193,8 @@ export async function updateRatePlan(
   rawInput: RatePlanUpdateInput,
 ): Promise<void> {
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
-  const { id, ...patch } = ratePlanUpdate.parse(rawInput);
+  const { id, ...parsed } = ratePlanUpdate.parse(rawInput);
+  const patch = definedOnly(parsed);
   await mapUnique(RATE_PLAN_DUPLICATE, () =>
     withTenant(tenantId, async (tx) => {
       const current = await tx.ratePlan.findFirst({
