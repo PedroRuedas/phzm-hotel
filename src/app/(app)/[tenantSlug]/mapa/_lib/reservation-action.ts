@@ -19,7 +19,7 @@ import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 
 import { type ActionFailure, type Guarded, runMemberAction } from '../../_lib/member-action';
 import { FormInputError, FormReader } from '../../_lib/settings-action';
-import { ROOM_TAKEN } from '../../reservas/_lib/messages';
+import { ROOM_TAKEN, minStayMessage } from '../../reservas/_lib/messages';
 
 export const NO_PERMISSION = 'Você não tem permissão para mudar reservas.';
 const CHECK_FIELDS = 'Confira os campos destacados.';
@@ -42,7 +42,6 @@ const FIELD_MESSAGES: Record<string, string> = {
 const SELF_EXPLAINING = [
   RoomInactiveError,
   InvalidTransitionError,
-  MinStayError,
   RatePlanInactiveError,
   ReservationConflictError,
   InvalidStayError,
@@ -69,6 +68,10 @@ export function translateReservationError(error: unknown, at: number): ActionFai
       : { ok: false, at, error: GENERIC };
   }
   if (error instanceof RoomUnavailableError) return { ok: false, at, error: ROOM_TAKEN };
+  // A mesma frase do balcão e da cotação ao vivo, de uma fonte só.
+  if (error instanceof MinStayError) {
+    return { ok: false, at, error: minStayMessage(error.minStay) };
+  }
   if (SELF_EXPLAINING.some((kind) => error instanceof kind)) {
     return { ok: false, at, error: (error as Error).message };
   }

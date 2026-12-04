@@ -4,8 +4,43 @@ import {
   isDeadlock,
   isExclusionViolation,
   isForeignKeyViolation,
+  isTransactionTimeout,
   isUniqueViolationOn,
 } from '@/modules/reservations/pg-errors';
+import { ReservationConflictError, mapConflict, mapped } from '@/modules/reservations/shared';
+
+describe('P2028 (interactive transaction timeout) → ReservationConflictError', () => {
+  // Forma do Prisma 7 quando o `$transaction` interativo estoura `timeout`/`maxWait`
+  // (ex.: esperando o lock de quarto de outra transação).
+  const timeout = {
+    name: 'PrismaClientKnownRequestError',
+    code: 'P2028',
+    message: 'Transaction API error: Transaction already closed',
+    meta: { modelName: 'Stay' },
+  };
+
+  it('isTransactionTimeout: P2028 top-level or nested; not other codes', () => {
+    expect(isTransactionTimeout(timeout)).toBe(true);
+    expect(isTransactionTimeout({ cause: { code: 'P2028' } })).toBe(true);
+    expect(isTransactionTimeout({ code: 'P2002' })).toBe(false);
+    expect(isTransactionTimeout({ code: '40P01' })).toBe(false);
+    expect(isTransactionTimeout(new Error('P2028'))).toBe(false);
+    expect(isTransactionTimeout(null)).toBe(false);
+  });
+
+  it('mapConflict maps P2028 and 40P01; leaves other errors intact', () => {
+    expect(mapConflict(timeout)).toBeInstanceOf(ReservationConflictError);
+    expect(mapConflict({ code: '40P01' })).toBeInstanceOf(ReservationConflictError);
+    const other = { code: 'P2002' };
+    expect(mapConflict(other)).toBe(other);
+  });
+
+  it('mapped() rethrows P2028 as ReservationConflictError', async () => {
+    await expect(mapped(() => Promise.reject(timeout))).rejects.toBeInstanceOf(
+      ReservationConflictError,
+    );
+  });
+});
 
 describe('isExclusionViolation', () => {
   it('pg driver error with code 23P01', () => {

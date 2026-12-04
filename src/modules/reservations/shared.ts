@@ -10,7 +10,7 @@ import { diffDays, parseLocalDate, type LocalDate } from '@/lib/dates';
 import { NotFoundError } from '@/server/auth/errors';
 import type { TenantTx } from '@/server/db/tenant';
 
-import { isDeadlock } from './pg-errors';
+import { isDeadlock, isTransactionTimeout } from './pg-errors';
 
 /** Teto de noites por estadia: evita um orçamento de milhares de noites por engano. */
 export const MAX_NIGHTS = 365;
@@ -18,7 +18,7 @@ export const MAX_NIGHTS = 365;
 export class MinStayError extends Error {
   readonly code = 'MIN_STAY' as const;
   constructor(readonly minStay: number) {
-    super(`Estadia mínima de ${minStay} noites para essas datas.`);
+    super(`Estadia mínima de ${minStay} noites nessas datas.`);
     this.name = 'MinStayError';
   }
 }
@@ -76,12 +76,15 @@ export class InvalidTransitionError extends Error {
   }
 }
 
-/** 40P01 vira `ReservationConflictError` ("tente de novo"); o resto passa intacto. */
+/**
+ * 40P01 (deadlock) e P2028 (transação interativa estourou o tempo, ex.: fila no lock de
+ * quarto) viram `ReservationConflictError` ("tente de novo"); o resto passa intacto.
+ */
 export function mapConflict(error: unknown): unknown {
-  return isDeadlock(error) ? new ReservationConflictError() : error;
+  return isDeadlock(error) || isTransactionTimeout(error) ? new ReservationConflictError() : error;
 }
 
-/** Roda `run` e troca deadlock por `ReservationConflictError`. */
+/** Roda `run` e troca deadlock/timeout de transação por `ReservationConflictError`. */
 export async function mapped<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();

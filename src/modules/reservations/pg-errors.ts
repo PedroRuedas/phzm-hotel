@@ -3,6 +3,7 @@ const FOREIGN_KEY_VIOLATION = '23503';
 const PRISMA_FOREIGN_KEY = 'P2003';
 const PRISMA_UNIQUE = 'P2002';
 const DEADLOCK_DETECTED = '40P01';
+const PRISMA_TRANSACTION_API = 'P2028';
 const NESTED_ERROR_KEYS = ['cause', 'meta', 'driverAdapterError'] as const;
 const MAX_DEPTH = 6;
 
@@ -31,6 +32,14 @@ export function isForeignKeyViolation(error: unknown): boolean {
 /** 40P01 (deadlock detectado), nas mesmas formas de `isExclusionViolation`. */
 export function isDeadlock(error: unknown): boolean {
   return hasCode(error, [DEADLOCK_DETECTED]);
+}
+
+/**
+ * P2028: erro da API de transação interativa do Prisma (estouro de `timeout`/`maxWait`,
+ * transação já fechada), tipicamente esperando o lock de quarto de outra transação.
+ */
+export function isTransactionTimeout(error: unknown): boolean {
+  return hasCode(error, [PRISMA_TRANSACTION_API]);
 }
 
 /** `tenantId`, `tenant_id` e `TENANT_ID` são o mesmo campo. */
