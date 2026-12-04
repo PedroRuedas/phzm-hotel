@@ -10,15 +10,13 @@ import { useActionForm } from '@/components/form/use-action-form';
 import { addHolidayAction, removeHolidayAction } from './actions';
 
 export function AddHolidayForm({ tenantSlug }: { tenantSlug: string }) {
-  const { pending, fieldErrors, formError, formProps } = useActionForm(
+  const { pending, fieldErrors, formAlert, formProps } = useActionForm(
     addHolidayAction.bind(null, tenantSlug),
-    { resetOnSuccess: true },
+    { resetOnSuccess: true, fields: ['date', 'name'] },
   );
   return (
     <form {...formProps} aria-label="Novo feriado local" className="flex flex-col gap-4">
-      {formError && Object.keys(fieldErrors).length === 0 ? (
-        <FormAlert>{formError}</FormAlert>
-      ) : null}
+      {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <div className="grid gap-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
         <TextField label="Data" name="date" type="date" error={fieldErrors.date} />
         <TextField
@@ -45,12 +43,15 @@ export function RemoveHolidayForm({
   tenantSlug,
   holidayId,
   name,
+  label,
 }: {
   tenantSlug: string;
   holidayId: string;
   name: string;
+  /** Nome acessível do botão: data e nome, ex.: "13/06/2030, Santo Antônio". */
+  label: string;
 }) {
-  const { pending, formError, formProps } = useActionForm(
+  const { pending, formAlert, formProps } = useActionForm(
     removeHolidayAction.bind(null, tenantSlug),
   );
   return (
@@ -59,13 +60,14 @@ export function RemoveHolidayForm({
       <SubmitButton
         pending={pending}
         pendingLabel="Removendo…"
+        aria-label={`Remover feriado ${label}`}
         variant="ghost"
         className="text-destructive hover:text-destructive"
       >
         <Trash2 aria-hidden="true" data-icon="inline-start" />
         Remover
       </SubmitButton>
-      {formError ? <FormAlert>{formError}</FormAlert> : null}
+      {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
     </form>
   );
 }

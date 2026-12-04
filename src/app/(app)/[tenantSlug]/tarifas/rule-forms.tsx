@@ -1,7 +1,7 @@
 'use client';
 
 import { Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 
 import { CheckboxField } from '@/components/form/checkbox-field';
 import { FieldErrorText } from '@/components/form/field-error-text';
@@ -22,6 +22,8 @@ const KIND_HELP: Record<keyof typeof RULE_KIND_LABELS, string> = {
   DATE_OVERRIDE: 'Vence todas as outras regras nas datas escolhidas.',
 };
 
+const RULE_FIELDS = ['kind', 'name', 'amount', 'pctAdjust', 'startDate', 'endDate', 'minStay'];
+
 export function NewPriceRuleForm({
   tenantSlug,
   roomTypeId,
@@ -29,11 +31,12 @@ export function NewPriceRuleForm({
   tenantSlug: string;
   roomTypeId: string;
 }) {
-  const { pending, fieldErrors, formError, formProps } = useActionForm(
-    createPriceRuleAction.bind(null, tenantSlug),
-    { resetOnSuccess: true },
-  );
   const [kind, setKind] = useState<keyof typeof RULE_KIND_LABELS>('WEEKEND');
+  const { pending, fieldErrors, formAlert, formProps } = useActionForm(
+    createPriceRuleAction.bind(null, tenantSlug),
+    { resetOnSuccess: true, fields: [...RULE_FIELDS, ...(kind === 'WEEKEND' ? ['weekdays'] : [])] },
+  );
+  const weekdaysErrorId = `${useId()}-weekdays-error`;
   const datesRequired = kind === 'SEASON' || kind === 'DATE_OVERRIDE';
 
   return (
@@ -43,9 +46,7 @@ export function NewPriceRuleForm({
       aria-label="Nova regra de preço"
       className="flex flex-col gap-5"
     >
-      {formError && Object.keys(fieldErrors).length === 0 ? (
-        <FormAlert>{formError}</FormAlert>
-      ) : null}
+      {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="roomTypeId" value={roomTypeId} />
       <div className="grid gap-5 sm:grid-cols-2">
         <SelectField
@@ -105,7 +106,7 @@ export function NewPriceRuleForm({
         />
       </div>
       {kind === 'WEEKEND' ? (
-        <FieldSet>
+        <FieldSet aria-describedby={fieldErrors.weekdays ? weekdaysErrorId : undefined}>
           <FieldLegend className="text-[0.9375rem]">Noites da regra</FieldLegend>
           <div className="grid grid-cols-2 gap-x-4 sm:grid-cols-4">
             {WEEKDAY_LABELS.map((label, day) => (
@@ -118,7 +119,9 @@ export function NewPriceRuleForm({
               />
             ))}
           </div>
-          {fieldErrors.weekdays ? <FieldErrorText>{fieldErrors.weekdays}</FieldErrorText> : null}
+          {fieldErrors.weekdays ? (
+            <FieldErrorText id={weekdaysErrorId}>{fieldErrors.weekdays}</FieldErrorText>
+          ) : null}
         </FieldSet>
       ) : null}
       <SubmitButton pending={pending} pendingLabel="Criando…" className="w-full sm:w-fit">
@@ -137,7 +140,7 @@ export function DeletePriceRuleForm({
   ruleId: string;
   name: string;
 }) {
-  const { pending, formError, formProps } = useActionForm(
+  const { pending, formAlert, formProps } = useActionForm(
     deletePriceRuleAction.bind(null, tenantSlug),
   );
   return (
@@ -146,13 +149,14 @@ export function DeletePriceRuleForm({
       <SubmitButton
         pending={pending}
         pendingLabel="Removendo…"
+        aria-label={`Remover regra ${name}`}
         variant="ghost"
         className="text-destructive hover:text-destructive"
       >
         <Trash2 aria-hidden="true" data-icon="inline-start" />
         Remover
       </SubmitButton>
-      {formError ? <FormAlert>{formError}</FormAlert> : null}
+      {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
     </form>
   );
 }

@@ -26,12 +26,16 @@ import {
   createRoomTypeAction,
   deleteRoomTypeAction,
   setRoomActiveAction,
+  updateRoomAction,
+  updateRoomTypeAction,
 } from '@/app/(app)/[tenantSlug]/quartos/actions';
 import {
   addHolidayAction,
   createPriceRuleAction,
   deletePriceRuleAction,
 } from '@/app/(app)/[tenantSlug]/tarifas/actions';
+import { notFound } from 'next/navigation';
+
 import { RoomHasFutureStaysError, RoomTypeInUseError } from '@/modules/inventory/inventory';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
@@ -234,6 +238,57 @@ describe('actions de quartos e tarifas', () => {
     } finally {
       delete forced.deleteRoomType;
       spy.mockRestore();
+    }
+  });
+
+  it('edição com idade de criança e ordem em branco mantém os valores gravados', async () => {
+    const id = await typeId('Suíte Mar');
+    await owner.query('update room_type set child_max_age = 9 where id = $1', [id]);
+    const result = await updateRoomTypeAction(
+      slug,
+      null,
+      form({ ...suite, id, basePrice: '260,00', childMaxAge: '' }),
+    );
+    expect(result).toMatchObject({ ok: true });
+    const { rows } = await owner.query(
+      'select child_max_age, base_price from room_type where id = $1',
+      [id],
+    );
+    expect(rows[0]).toEqual({ child_max_age: 9, base_price: 26000 });
+
+    const { rows: rooms } = await owner.query<{ id: string }>(
+      `select id from room where room_type_id = $1 and name = '101'`,
+      [id],
+    );
+    const roomId = rooms[0]!.id;
+    await owner.query('update room set sort_order = 7 where id = $1', [roomId]);
+    expect(
+      await updateRoomAction(
+        slug,
+        null,
+        form({ id: roomId, roomTypeId: id, name: '101', floor: '', sortOrder: '' }),
+      ),
+    ).toMatchObject({ ok: true });
+    const { rows: after } = await owner.query('select sort_order from room where id = $1', [
+      roomId,
+    ]);
+    expect(after[0]).toEqual({ sort_order: 7 });
+  });
+
+  it('redirect/notFound/forbidden lançados dentro do serviço não são engolidos', async () => {
+    let interrupt: unknown;
+    try {
+      notFound();
+    } catch (error) {
+      interrupt = error;
+    }
+    forced.deleteRoomType = interrupt as Error;
+    try {
+      await expect(deleteRoomTypeAction(slug, null, form({ id: randomUUID() }))).rejects.toBe(
+        interrupt,
+      );
+    } finally {
+      delete forced.deleteRoomType;
     }
   });
 });

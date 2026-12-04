@@ -62,8 +62,11 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   await page.getByRole('button', { name: 'Criar minha conta' }).click();
   await expect(page).toHaveURL(new RegExp(`/${SLUG}$`));
 
-  const sidebar = page.getByRole('navigation', { name: 'Navegação principal' });
-  await sidebar.getByRole('link', { name: 'Quartos', exact: true }).click();
+  // Tudo pelo celular, navegando só pela barra inferior (sem page.goto).
+  await page.setViewportSize({ width: 390, height: 844 });
+  const bottomBar = page.getByRole('navigation', { name: 'Navegação rápida' });
+  await expect(bottomBar.getByText('em breve')).toHaveCount(0);
+  await bottomBar.getByRole('link', { name: 'Quartos', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/${SLUG}/quartos$`));
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Quartos');
 
@@ -87,7 +90,6 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   await expect(suite.getByText(/R\$\s250,00/)).toBeVisible();
 
   // Quartos no celular: o formulário precisa continuar usável em 390×844.
-  await page.setViewportSize({ width: 390, height: 844 });
   await expectMobileFriendly(page);
   const roomForm = suite.getByRole('form', { name: 'Adicionar quarto em Suíte Mar' });
   for (const name of ['101', '102']) {
@@ -102,8 +104,24 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   await expect(roomForm.getByText('Já existe um quarto com esse nome.')).toBeVisible();
 
   // Regra de fim de semana, ainda no celular.
-  await page.goto(`/${SLUG}/tarifas`);
+  // Tarifas fica atrás do "Mais": folha acessível, Esc fecha e devolve o foco.
+  const more = bottomBar.getByRole('button', { name: 'Mais' });
+  await more.click();
+  const sheet = page.getByRole('dialog', { name: 'Mais opções' });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByText('Reservas')).toBeVisible();
+  await expect(sheet.getByRole('link', { name: /Reservas/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(more).toBeFocused();
+  await more.click();
+  const tarifasLink = sheet.getByRole('link', { name: 'Tarifas' });
+  expect((await tarifasLink.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await tarifasLink.click();
+  await expect(page).toHaveURL(new RegExp(`/${SLUG}/tarifas$`));
+  await expect(sheet).toBeHidden();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tarifas');
+  await expect(more).toHaveClass(/text-primary/);
   await expectMobileFriendly(page);
   const ruleForm = page.getByRole('form', { name: 'Nova regra de preço' });
   await ruleForm.getByLabel('Tipo de regra').selectOption('WEEKEND');

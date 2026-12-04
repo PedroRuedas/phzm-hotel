@@ -57,7 +57,12 @@ export function HolidaysSection({
                   </time>
                   <span className="font-medium">{h.name}</span>
                 </span>
-                <RemoveHolidayForm tenantSlug={tenantSlug} holidayId={h.id} name={h.name} />
+                <RemoveHolidayForm
+                  tenantSlug={tenantSlug}
+                  holidayId={h.id}
+                  name={h.name}
+                  label={`${formatDay(h.date)}, ${h.name}`}
+                />
               </li>
             ))}
           </ul>

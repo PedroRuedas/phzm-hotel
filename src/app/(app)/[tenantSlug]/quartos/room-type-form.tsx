@@ -23,6 +23,17 @@ export interface RoomTypeValues {
   childMaxAge: number;
 }
 
+const ROOM_TYPE_FIELDS = [
+  'name',
+  'basePrice',
+  'baseOccupancy',
+  'maxOccupancy',
+  'extraAdultPrice',
+  'extraChildPrice',
+  'childMaxAge',
+  'description',
+];
+
 /** Cria (sem `initial`) ou edita um tipo de quarto. Preços digitados em reais. */
 export function RoomTypeForm({
   tenantSlug,
@@ -35,18 +46,16 @@ export function RoomTypeForm({
   label: string;
 }) {
   const action = initial ? updateRoomTypeAction : createRoomTypeAction;
-  const { pending, fieldErrors, formError, formProps } = useActionForm(
+  const { pending, fieldErrors, formAlert, formProps } = useActionForm(
     action.bind(null, tenantSlug),
-    { resetOnSuccess: !initial },
+    { resetOnSuccess: !initial, fields: ROOM_TYPE_FIELDS },
   );
   const money = (cents: number | undefined) =>
     cents === undefined ? undefined : centsToInput(cents);
 
   return (
     <form {...formProps} aria-label={label} className="flex flex-col gap-5">
-      {formError && Object.keys(fieldErrors).length === 0 ? (
-        <FormAlert>{formError}</FormAlert>
-      ) : null}
+      {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       {initial ? <input type="hidden" name="id" value={initial.id} /> : null}
       <div className="grid gap-5 sm:grid-cols-2">
         <TextField
@@ -144,16 +153,17 @@ export function DeleteRoomTypeForm({
   roomTypeId: string;
   name: string;
 }) {
-  const { pending, formError, formProps } = useActionForm(
+  const { pending, formAlert, formProps } = useActionForm(
     deleteRoomTypeAction.bind(null, tenantSlug),
   );
   return (
     <form {...formProps} aria-label={`Excluir ${name}`} className="flex flex-col gap-3">
-      {formError ? <FormAlert>{formError}</FormAlert> : null}
+      {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="id" value={roomTypeId} />
       <SubmitButton
         pending={pending}
         pendingLabel="Excluindo…"
+        aria-label={`Excluir tipo ${name}`}
         variant="destructive"
         className="w-full sm:w-fit"
       >

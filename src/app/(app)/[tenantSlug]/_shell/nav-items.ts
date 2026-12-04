@@ -82,5 +82,21 @@ export function navItemsFor(role: Role): NavItem[] {
   return NAV_ITEMS.filter((item) => !item.action || can(role, item.action));
 }
 
-/** A barra inferior do celular tem no máximo 5 itens (alvos de 44px+ em 360px). */
+/** A barra inferior do celular tem no máximo 5 alvos (44px+ em 360px), contando o "Mais". */
 export const BOTTOM_BAR_LIMIT = 5;
+
+/**
+ * Divide o menu do papel entre a barra inferior e a folha "Mais". A barra só leva itens
+ * disponíveis, na ordem do menu: todos, se couberem e não houver mais nada; senão os 4
+ * primeiros e o "Mais". A folha lista o resto dos disponíveis e, depois, os "em breve".
+ */
+export function bottomBarFor(role: Role): { bar: NavItem[]; more: NavItem[] } {
+  const items = navItemsFor(role);
+  const available = items.filter((item) => item.available);
+  const soon = items.filter((item) => !item.available);
+  if (soon.length === 0 && available.length <= BOTTOM_BAR_LIMIT) {
+    return { bar: available, more: [] };
+  }
+  const slots = BOTTOM_BAR_LIMIT - 1;
+  return { bar: available.slice(0, slots), more: [...available.slice(slots), ...soon] };
+}

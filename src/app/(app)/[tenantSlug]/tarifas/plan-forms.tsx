@@ -33,15 +33,13 @@ export function RatePlanForm({
   label: string;
 }) {
   const action = initial ? updateRatePlanAction : createRatePlanAction;
-  const { pending, fieldErrors, formError, formProps } = useActionForm(
+  const { pending, fieldErrors, formAlert, formProps } = useActionForm(
     action.bind(null, tenantSlug),
-    { resetOnSuccess: !initial },
+    { resetOnSuccess: !initial, fields: ['name', 'discountPct', 'cancellationPolicy'] },
   );
   return (
     <form {...formProps} aria-label={label} className="flex flex-col gap-5">
-      {formError && Object.keys(fieldErrors).length === 0 ? (
-        <FormAlert>{formError}</FormAlert>
-      ) : null}
+      {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       {initial ? (
         <input type="hidden" name="id" value={initial.id} />
       ) : (

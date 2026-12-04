@@ -27,9 +27,9 @@ export function AddRoomForm({
   roomTypeId: string;
   typeName: string;
 }) {
-  const { pending, fieldErrors, formError, formProps } = useActionForm(
+  const { pending, fieldErrors, formAlert, formProps } = useActionForm(
     createRoomAction.bind(null, tenantSlug),
-    { resetOnSuccess: true },
+    { resetOnSuccess: true, fields: ['name', 'floor'] },
   );
   return (
     <form
@@ -37,9 +37,7 @@ export function AddRoomForm({
       aria-label={`Adicionar quarto em ${typeName}`}
       className="flex flex-col gap-4"
     >
-      {formError && Object.keys(fieldErrors).length === 0 ? (
-        <FormAlert>{formError}</FormAlert>
-      ) : null}
+      {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="roomTypeId" value={roomTypeId} />
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem_auto] sm:items-start">
         <TextField label="Nome do quarto" name="name" autoComplete="off" error={fieldErrors.name} />
@@ -73,14 +71,13 @@ export function EditRoomForm({
   room: RoomValues;
   types: ReadonlyArray<{ value: string; label: string }>;
 }) {
-  const { pending, fieldErrors, formError, formProps } = useActionForm(
+  const { pending, fieldErrors, formAlert, formProps } = useActionForm(
     updateRoomAction.bind(null, tenantSlug),
+    { fields: ['name', 'floor', 'roomTypeId', 'sortOrder'] },
   );
   return (
     <form {...formProps} aria-label={`Editar quarto ${room.name}`} className="flex flex-col gap-4">
-      {formError && Object.keys(fieldErrors).length === 0 ? (
-        <FormAlert>{formError}</FormAlert>
-      ) : null}
+      {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="id" value={room.id} />
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField
@@ -124,7 +121,7 @@ export function EditRoomForm({
 
 /** Desativa (fica fora do mapa e das vendas) ou reativa um quarto. */
 export function RoomActiveForm({ tenantSlug, room }: { tenantSlug: string; room: RoomValues }) {
-  const { pending, formError, formProps } = useActionForm(
+  const { pending, formAlert, formProps } = useActionForm(
     setRoomActiveAction.bind(null, tenantSlug),
   );
   return (
@@ -133,7 +130,7 @@ export function RoomActiveForm({ tenantSlug, room }: { tenantSlug: string; room:
       aria-label={`${room.active ? 'Desativar' : 'Reativar'} quarto ${room.name}`}
       className="flex flex-col gap-3"
     >
-      {formError ? <FormAlert>{formError}</FormAlert> : null}
+      {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="id" value={room.id} />
       <input type="hidden" name="active" value={room.active ? 'false' : 'true'} />
       <SubmitButton

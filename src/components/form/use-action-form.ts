@@ -12,7 +12,17 @@ type FormAction = (prev: ActionState, form: FormData) => Promise<ActionResult>;
  * React 19 (que apagaria o que a pessoa digitou quando há erro). Em sucesso: aviso
  * passageiro e, se pedido, limpa os campos.
  */
-export function useActionForm(action: FormAction, { resetOnSuccess = false } = {}) {
+export function useActionForm(
+  action: FormAction,
+  {
+    resetOnSuccess = false,
+    fields = [],
+  }: {
+    resetOnSuccess?: boolean;
+    /** Campos que mostram o próprio erro. Erro em campo fora da lista sobe para o alerta. */
+    fields?: readonly string[];
+  } = {},
+) {
   const [state, dispatch, pending] = useActionState<ActionState, FormData>(action, null);
   const ref = useRef<HTMLFormElement>(null);
 
@@ -30,11 +40,15 @@ export function useActionForm(action: FormAction, { resetOnSuccess = false } = {
 
   const fieldErrors = state && !state.ok ? (state.fieldErrors ?? {}) : {};
   const formError = state && !state.ok ? state.error : undefined;
+  // O alerta geral aparece sempre que nenhum erro de campo tem onde ser mostrado
+  // (ex.: `roomTypeId`, que é oculto): a pessoa nunca fica sem saber o que falhou.
+  const visible = Object.keys(fieldErrors).some((key) => fields.includes(key));
+  const formAlert = visible ? undefined : formError;
 
   return {
     pending,
     fieldErrors,
-    formError,
+    formAlert,
     formProps: { ref, onSubmit, noValidate: true } as const,
   };
 }

@@ -5,7 +5,7 @@
  */
 import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
-import { redirect } from 'next/navigation';
+import { redirect, unstable_rethrow } from 'next/navigation';
 import { ZodError } from 'zod';
 
 import type { ActionResult } from '@/lib/action-result';
@@ -196,6 +196,8 @@ export async function runSettingsAction(
     await work(requestHeaders);
     result = { ok: true, at, message: opts.success };
   } catch (error) {
+    // redirect/notFound/forbidden lançados dentro de `work` seguem para o Next, nunca viram erro.
+    unstable_rethrow(error);
     // Sessão expirada no meio (guarda ou serviço): volta para o login.
     if (error instanceof UnauthorizedError) redirect(`/entrar?next=${encodeURIComponent(back)}`);
     result = translate(error, opts, at);

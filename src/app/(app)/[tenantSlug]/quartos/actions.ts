@@ -35,6 +35,14 @@ const ROOM_FIELDS = {
   sortOrder: 'Informe um número inteiro a partir de 0.',
 };
 
+/**
+ * Remove as chaves `undefined`: o update do serviço mescla `{ ...gravado, ...patch }`, e uma
+ * chave presente com `undefined` apagaria o valor gravado (o schema poria o padrão).
+ */
+function definedOnly<T extends Record<string, unknown>>(input: T): T {
+  return Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as T;
+}
+
 function readRoomType(form: FormData) {
   const f = new FormReader(form);
   const input = {
@@ -45,10 +53,12 @@ function readRoomType(form: FormData) {
     extraChildPrice: f.money('extraChildPrice', { required: false }) ?? 0,
     baseOccupancy: f.int('baseOccupancy', OCCUPANCY),
     maxOccupancy: f.int('maxOccupancy', OCCUPANCY),
-    childMaxAge: f.optionalInt('childMaxAge', TYPE_FIELDS.childMaxAge) ?? 12,
+    // Em branco: undefined. Na criação o serviço aplica o padrão (12); na edição o valor
+    // gravado fica como está.
+    childMaxAge: f.optionalInt('childMaxAge', TYPE_FIELDS.childMaxAge) ?? undefined,
   };
   f.done();
-  return input;
+  return definedOnly(input);
 }
 
 function readRoom(form: FormData) {
@@ -57,10 +67,11 @@ function readRoom(form: FormData) {
     roomTypeId: f.text('roomTypeId'),
     name: f.text('name'),
     floor: f.optionalText('floor'),
-    sortOrder: f.optionalInt('sortOrder', ROOM_FIELDS.sortOrder) ?? 0,
+    // Em branco: o padrão do serviço (0) na criação, o valor gravado na edição.
+    sortOrder: f.optionalInt('sortOrder', ROOM_FIELDS.sortOrder) ?? undefined,
   };
   f.done();
-  return input;
+  return definedOnly(input);
 }
 
 export async function createRoomTypeAction(

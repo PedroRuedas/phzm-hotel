@@ -1,12 +1,15 @@
 'use client';
 
+import { Ellipsis, type LucideIcon } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useState } from 'react';
 
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { cn } from '@/lib/utils';
 import type { Role } from '@/server/auth/permissions';
 
-import { BOTTOM_BAR_LIMIT, type NavItem, navItemsFor } from './nav-items';
+import { type NavItem, bottomBarFor, navItemsFor } from './nav-items';
 
 function hrefFor(slug: string, item: NavItem): string {
   return item.segment ? `/${slug}/${item.segment}` : `/${slug}`;
@@ -78,55 +81,117 @@ export function SidebarNav({ slug, role }: { slug: string; role: Role }) {
   );
 }
 
-/** Barra inferior do celular: ações ao alcance do polegar, até 5 itens. */
+/** Barra inferior do celular: até 4 itens disponíveis ao alcance do polegar e o "Mais". */
 export function BottomNav({ slug, role }: { slug: string; role: Role }) {
-  const items = navItemsFor(role).slice(0, BOTTOM_BAR_LIMIT);
-  const active = useActiveKey(slug, items);
+  const { bar, more } = bottomBarFor(role);
+  const active = useActiveKey(slug, [...bar, ...more]);
+  const [open, setOpen] = useState(false);
+  const moreActive = more.some((item) => item.key === active);
+  const columns = bar.length + (more.length > 0 ? 1 : 0);
+  const base =
+    'flex min-h-14 w-full flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-xs leading-tight';
+
   return (
-    <ul className="grid" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
-      {items.map((item) => {
+    <ul className="grid" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+      {bar.map((item) => {
         const Icon = item.icon;
         const isActive = item.key === active;
-        const base =
-          'flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-xs leading-tight';
         return (
           <li key={item.key} className="flex">
-            {item.available ? (
-              <Link
-                href={hrefFor(slug, item)}
-                aria-current={isActive ? 'page' : undefined}
-                className={cn(
-                  base,
-                  'w-full rounded-lg',
-                  isActive ? 'font-semibold text-primary' : 'text-foreground',
-                )}
-              >
-                <span
-                  className={cn(
-                    'grid h-7 w-12 place-items-center rounded-full transition-colors',
-                    isActive && 'bg-primary/12',
-                  )}
-                >
-                  <Icon
-                    aria-hidden="true"
-                    className="size-5"
-                    strokeWidth={isActive ? 2.25 : 1.75}
-                  />
-                </span>
-                {item.label}
-              </Link>
-            ) : (
-              <span aria-disabled="true" className={cn(base, 'w-full text-muted-foreground')}>
-                <span className="grid h-7 w-12 place-items-center">
-                  <Icon aria-hidden="true" className="size-5 opacity-70" strokeWidth={1.75} />
-                </span>
-                <span className="truncate">{item.label}</span>
-                <span className="text-[0.6875rem]">em breve</span>
-              </span>
-            )}
+            <Link
+              href={hrefFor(slug, item)}
+              aria-current={isActive ? 'page' : undefined}
+              className={cn(base, isActive ? 'font-semibold text-primary' : 'text-foreground')}
+            >
+              <BarIcon icon={Icon} active={isActive} />
+              {item.label}
+            </Link>
           </li>
         );
       })}
+      {more.length > 0 ? (
+        <li className="flex">
+          <Sheet open={open} onOpenChange={setOpen}>
+            <SheetTrigger
+              className={cn(
+                base,
+                'cursor-pointer',
+                moreActive ? 'font-semibold text-primary' : 'text-foreground',
+              )}
+            >
+              <BarIcon icon={Ellipsis} active={moreActive} />
+              Mais
+            </SheetTrigger>
+            <SheetContent side="bottom" aria-describedby={undefined}>
+              <SheetHeader>
+                <SheetTitle>Mais opções</SheetTitle>
+              </SheetHeader>
+              <nav aria-label="Mais opções" className="px-3">
+                <ul className="flex flex-col gap-1">
+                  {more.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = item.key === active;
+                    const row = 'flex min-h-12 items-center gap-3 rounded-lg px-3 text-[0.9375rem]';
+                    return (
+                      <li key={item.key}>
+                        {item.available ? (
+                          <Link
+                            href={hrefFor(slug, item)}
+                            aria-current={isActive ? 'page' : undefined}
+                            onClick={() => setOpen(false)}
+                            className={cn(
+                              row,
+                              'transition-colors',
+                              isActive
+                                ? 'bg-primary/10 font-semibold text-primary'
+                                : 'hover:bg-muted',
+                            )}
+                          >
+                            <Icon
+                              aria-hidden="true"
+                              className="size-5 shrink-0"
+                              strokeWidth={1.75}
+                            />
+                            {item.label}
+                          </Link>
+                        ) : (
+                          <span
+                            aria-disabled="true"
+                            className={cn(row, 'cursor-not-allowed text-muted-foreground')}
+                          >
+                            <Icon
+                              aria-hidden="true"
+                              className="size-5 shrink-0 opacity-70"
+                              strokeWidth={1.75}
+                            />
+                            <span className="flex-1">{item.label}</span>
+                            <span className="rounded-full border border-border px-2 py-0.5 text-xs">
+                              em breve
+                            </span>
+                          </span>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </nav>
+            </SheetContent>
+          </Sheet>
+        </li>
+      ) : null}
     </ul>
+  );
+}
+
+function BarIcon({ icon: Icon, active }: { icon: LucideIcon; active: boolean }) {
+  return (
+    <span
+      className={cn(
+        'grid h-7 w-12 place-items-center rounded-full transition-colors',
+        active && 'bg-primary/12',
+      )}
+    >
+      <Icon aria-hidden="true" className="size-5" strokeWidth={active ? 2.25 : 1.75} />
+    </span>
   );
 }

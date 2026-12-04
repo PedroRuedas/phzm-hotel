@@ -94,8 +94,9 @@ Calculado a partir dos valores OKLCH convertidos para sRGB.
   `rounded-full`.
 - Sombras: nenhuma por padrão. A elevação vem do tom (`--card` sobre `--background`)
   e de bordas finas.
-- Camadas (z-index): cabeçalho e barra inferior do celular `z-20`; link "pular para o
-  conteúdo" `z-50`. Nada além disso sem atualizar este documento.
+- Camadas (z-index): cabeçalho e barra inferior do celular `z-20`; folha (`Sheet`, ex.:
+  "Mais" da barra inferior) e seu fundo `z-30`; link "pular para o conteúdo" `z-50`.
+  Nada além disso sem atualizar este documento.
 
 ## 5. Componentes e regras
 
@@ -116,8 +117,10 @@ Calculado a partir dos valores OKLCH convertidos para sRGB.
   Erros ficam no formulário, junto do campo.
 - **Selos de status:** fundo `*-soft` + texto do status + ícone. Ex.: `TrialBadge`.
 - **Shell do hotel:** lateral verde-mata no desktop (`lg+`), cabeçalho leve + barra
-  inferior no celular (até 5 itens, ordem do menu). Itens de fases futuras aparecem
-  desabilitados com "em breve"; itens são filtrados por papel com `can()`.
+  inferior no celular (até 5 alvos, ordem do menu: só itens disponíveis; se não couberem
+  todos, os 4 primeiros e um "Mais" que abre uma folha inferior com o resto). Itens de
+  fases futuras aparecem desabilitados com "em breve" (na lateral e na folha "Mais", nunca
+  na barra); itens são filtrados por papel com `can()`.
 - **Estados vazios:** título acolhedor em Fraunces, uma frase do que vai aparecer e,
   se houver, a próxima ação (ex.: "Convidar a equipe"). Sem números inventados.
 - **Ícones:** só `lucide-react` (o que o shadcn usa), traço 1.75 na navegação.
