@@ -166,6 +166,23 @@ O `pg` fica em 8.x (override em `pnpm-workspace.yaml`): o adapter-pg do Prisma 7
 aninhadas em paralelo na mesma conexão da transação, o que no pg 8 é só o aviso
 `client.query() when already executing` e no pg 9 vira erro.
 
+## Marca por hotel
+
+Um hotel pode ter logo, favicon e cores próprias (white-label). A marca é uma pasta revisada em
+`src/brands/<chave>/` com assets em `public/brands/<chave>/`; o hotel aponta para ela pela
+coluna `tenant.brand_key`. Sem marca, vale o tema do Phzm. O passo a passo (o que muda, o que
+nunca muda, receita de paleta e verificação) está na skill
+[`.claude/skills/hotel-branding/SKILL.md`](.claude/skills/hotel-branding/SKILL.md).
+
+```bash
+pnpm brand:set <slugDoHotel> <chave>   # aplica a marca (grava audit tenant.brand_changed)
+pnpm brand:set <slugDoHotel> padrao    # volta ao tema do Phzm
+pnpm vitest run tests/unit/brands.test.ts  # contraste e distinção do vermelho de erro
+```
+
+Demonstração local, com o seed já rodado: `pnpm brand:set pousada-demo hotel-lider` e abra
+`/pousada-demo` (marca Hotel Líder: preto, verde-esmeralda e vermelho do brasão).
+
 ## Variáveis de ambiente
 
 Todas estão documentadas, com exemplo e comentário, em [`.env.example`](.env.example); as de fases
