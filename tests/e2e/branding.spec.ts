@@ -181,3 +181,38 @@ test('ao sair, /entrar volta ao tema do Phzm', async ({ page }) => {
   await expect.poll(() => rootVar(page, '--primary')).not.toBe(hotelLider.light.primary);
   await expectSameColor(page, await rootVar(page, '--primary'), PHZM_PRIMARY);
 });
+
+test('/entrar/<slug> com marca: logo, cores e nome do hotel; o login leva ao hotel', async ({
+  browser,
+  baseURL,
+}) => {
+  const page = await freshPage(browser, baseURL);
+  await page.goto(`/entrar/${BRANDED.slug}`);
+
+  await expect(page.getByRole('img', { name: hotelLider.logo.alt }).first()).toBeVisible();
+  await expect(page.getByText(`Bem-vindo à recepção do ${hotelLider.displayName}.`)).toBeVisible();
+  await expect(page.getByText('por Phzm Hotel').first()).toBeVisible();
+  expect(await rootVar(page, '--primary')).toBe(hotelLider.light.primary);
+  await expect(page).toHaveTitle(new RegExp(hotelLider.displayName));
+
+  await page.getByLabel('E-mail').fill(BRANDED.email);
+  await page.getByLabel('Senha').fill(BRANDED.password);
+  await page.getByRole('button', { name: 'Entrar' }).click();
+  await expect(page).toHaveURL(new RegExp(`/${BRANDED.slug}$`));
+  await expect(page.locator('aside').getByRole('img', { name: hotelLider.logo.alt })).toBeVisible();
+  await expect(page).toHaveTitle(new RegExp(hotelLider.displayName));
+  await page.context().close();
+});
+
+test('/entrar/<slug> sem marca ou inexistente redireciona para /entrar', async ({
+  browser,
+  baseURL,
+}) => {
+  const page = await freshPage(browser, baseURL);
+  for (const slug of [PLAIN.slug, 'nao-existe', 'Fora-Do-Formato']) {
+    await page.goto(`/entrar/${slug}`);
+    await expect(page).toHaveURL(/\/entrar$/);
+    await expect(page.getByRole('img', { name: hotelLider.logo.alt })).toHaveCount(0);
+  }
+  await page.context().close();
+});

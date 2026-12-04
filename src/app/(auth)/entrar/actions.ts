@@ -2,6 +2,7 @@
 
 import { redirect } from 'next/navigation';
 
+import { isSlugFormat } from '@/modules/tenants/slug';
 import { safeNextPath } from '@/server/auth/page-guard';
 import { requireSession, listMyTenants } from '@/server/auth/session';
 import {
@@ -41,8 +42,12 @@ export async function signInAction(_prev: SignInState, formData: FormData): Prom
   const next = safeNextPath(text(formData, 'next'));
   if (next) redirect(next);
   const { userId } = await requireSession(sessionHeaders);
-  const [first] = await listMyTenants(userId);
-  redirect(first ? `/${first.slug}` : '/');
+  const hotels = await listMyTenants(userId);
+  // Login do hotel (`/entrar/<slug>`): vai para ele se o usuário é membro. O destino sai da
+  // lista de vínculos, nunca do campo do formulário, então não há redirect aberto.
+  const tenant = text(formData, 'tenant');
+  const target = (isSlugFormat(tenant) && hotels.find((h) => h.slug === tenant)) || hotels[0];
+  redirect(target ? `/${target.slug}` : '/');
 }
 
 export async function signOutAction(): Promise<void> {

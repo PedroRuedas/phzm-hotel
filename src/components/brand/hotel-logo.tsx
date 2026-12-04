@@ -3,8 +3,11 @@ import Image from 'next/image';
 import type { HotelBrand } from '@/brands/types';
 import { cn } from '@/lib/utils';
 
-/** Lado da logo em px: grande na lateral (e no login), pequena no cabeçalho do celular. */
-const SIZES = { sidebar: 112, header: 36 } as const;
+/**
+ * Lado da logo em px: destaque no login do hotel, grande na lateral, média no topo do login
+ * no celular e pequena no cabeçalho do celular.
+ */
+const SIZES = { hero: 208, sidebar: 112, compact: 120, header: 36 } as const;
 
 /**
  * Logo do hotel com marca. Só usa `brand.logo` (src, alt e proporção), por isso serve

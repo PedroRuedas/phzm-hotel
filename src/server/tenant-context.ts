@@ -53,3 +53,8 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
     };
   });
 });
+
+/** Nome do hotel nos títulos da aba: o `displayName` da marca, se houver; senão, o do hotel. */
+export function hotelDisplayName(ctx: Pick<TenantContext, 'brand' | 'tenant'>): string {
+  return ctx.brand?.displayName ?? ctx.tenant.name;
+}

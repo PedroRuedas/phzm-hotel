@@ -7,7 +7,7 @@ import { forbidden } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { getDeskFormOptions } from '@/modules/reservations/desk-form';
 import { can } from '@/server/auth/permissions';
-import { getTenantContext } from '@/server/tenant-context';
+import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { parseNewReservationQuery } from './_lib/prefill';
 import { NewReservationForm } from './new-reservation-form';
@@ -17,7 +17,7 @@ export async function generateMetadata({
 }: PageProps<'/[tenantSlug]/reservas/nova'>): Promise<Metadata> {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
-  return { title: `Nova reserva · ${ctx.tenant.name}` };
+  return { title: `Nova reserva · ${hotelDisplayName(ctx)}` };
 }
 
 export default async function NewReservationPage({

@@ -1,0 +1,80 @@
+import { randomUUID } from 'node:crypto';
+
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { hotelLider } from '@/brands/hotel-lider/brand';
+import { seedPilot } from '@/modules/demo/seed-pilot';
+import { getPublicBrand } from '@/modules/tenants/public-brand';
+import { db } from '@/server/db/client';
+
+import { ownerUrl } from '../setup/db';
+import { deleteTenantBySlugAsOwner } from '../setup/factories';
+
+let owner: pg.Client;
+const suffix = randomUUID().slice(0, 6);
+const slug = `piloto-${suffix}`;
+const email = `piloto-${suffix}@phzm.local`;
+const hotelName = `Hotel Piloto ${suffix}`;
+const password = 'senha-piloto-segura';
+
+beforeAll(async () => {
+  owner = new pg.Client(ownerUrl());
+  await owner.connect();
+});
+
+afterAll(async () => {
+  await deleteTenantBySlugAsOwner(owner, slug);
+  const ofUser = '(select id from "user" where email = $1)';
+  await owner.query(`delete from session where user_id in ${ofUser}`, [email]);
+  await owner.query(`delete from account where user_id in ${ofUser}`, [email]);
+  await owner.query('delete from "user" where email = $1', [email]);
+  await owner.end();
+  await db.$disconnect();
+});
+
+const brandAudits = async (): Promise<number> =>
+  (
+    await owner.query<{ n: number }>(
+      `select count(*)::int as n from audit_log
+       where action = 'tenant.brand_changed'
+         and tenant_id = (select id from organization where slug = $1)`,
+      [slug],
+    )
+  ).rows[0]!.n;
+
+describe('seedPilot', () => {
+  it('cria o hotel com o nome dado e a marca; rodar de novo não muda nada', async () => {
+    const options = {
+      slug,
+      email,
+      password,
+      hotelName,
+      ownerName: 'Dono do Piloto',
+      brandKey: hotelLider.key,
+    };
+    const first = await seedPilot(owner, options);
+    expect(first).toMatchObject({ created: true, slug, email, brandChanged: true });
+
+    const names = await owner.query<{ org: string; tenant: string }>(
+      `select o.name as org, t.name as tenant
+       from organization o join tenant t on t.id = o.id where o.slug = $1`,
+      [slug],
+    );
+    expect(names.rows[0]).toEqual({ org: hotelName, tenant: hotelName });
+    const rooms = await owner.query<{ n: number }>(
+      'select count(*)::int as n from room where tenant_id = (select id from organization where slug = $1)',
+      [slug],
+    );
+    expect(rooms.rows[0]!.n).toBe(6);
+
+    const brand = await getPublicBrand(slug);
+    expect(brand?.tenantName).toBe(hotelName);
+    expect(brand?.brand.key).toBe(hotelLider.key);
+    expect(await brandAudits()).toBe(1);
+
+    const second = await seedPilot(owner, options);
+    expect(second).toMatchObject({ created: false, brandChanged: false });
+    expect(await brandAudits()).toBe(1);
+  });
+});

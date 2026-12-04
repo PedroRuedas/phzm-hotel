@@ -6,7 +6,7 @@ import { forbidden } from 'next/navigation';
 import { formatBRL } from '@/lib/money';
 import { listInventory } from '@/modules/inventory/inventory';
 import { can } from '@/server/auth/permissions';
-import { getTenantContext } from '@/server/tenant-context';
+import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { AddRoomForm, EditRoomForm, RoomActiveForm } from './room-forms';
 import { DeleteRoomTypeForm, RoomTypeForm } from './room-type-form';
@@ -16,7 +16,7 @@ export async function generateMetadata({
 }: PageProps<'/[tenantSlug]/quartos'>): Promise<Metadata> {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
-  return { title: `Quartos · ${ctx.tenant.name}` };
+  return { title: `Quartos · ${hotelDisplayName(ctx)}` };
 }
 
 function capacity(base: number, max: number): string {

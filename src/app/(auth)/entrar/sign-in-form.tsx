@@ -10,7 +10,19 @@ import { FieldGroup } from '@/components/ui/field';
 
 import { type SignInState, signInAction } from './actions';
 
-export function SignInForm({ next }: { next?: string }) {
+/**
+ * `tenant`: slug do login do hotel (`/entrar/<slug>`); a action só o usa se o usuário for membro.
+ * `signUp`: o convite ao teste grátis do Phzm, que não cabe na tela de login de um hotel.
+ */
+export function SignInForm({
+  next,
+  tenant,
+  signUp = true,
+}: {
+  next?: string;
+  tenant?: string;
+  signUp?: boolean;
+}) {
   const [state, formAction, pending] = useActionState(signInAction, { email: '' } as SignInState);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -19,6 +31,7 @@ export function SignInForm({ next }: { next?: string }) {
     <form action={formAction} noValidate className="flex flex-col gap-6">
       {state.error ? <FormAlert>{state.error}</FormAlert> : null}
       {next ? <input type="hidden" name="next" value={next} /> : null}
+      {tenant ? <input type="hidden" name="tenant" value={tenant} /> : null}
       <FieldGroup>
         <TextField
           label="E-mail"
@@ -44,15 +57,17 @@ export function SignInForm({ next }: { next?: string }) {
         <SubmitButton pending={pending} pendingLabel="Entrando…" size="lg" className="w-full">
           Entrar
         </SubmitButton>
-        <p className="text-center text-sm text-muted-foreground">
-          Ainda não tem conta?{' '}
-          <Link
-            href="/cadastro"
-            className="font-medium text-primary underline-offset-4 hover:underline"
-          >
-            Começar teste grátis
-          </Link>
-        </p>
+        {signUp ? (
+          <p className="text-center text-sm text-muted-foreground">
+            Ainda não tem conta?{' '}
+            <Link
+              href="/cadastro"
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
+              Começar teste grátis
+            </Link>
+          </p>
+        ) : null}
       </div>
     </form>
   );

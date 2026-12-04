@@ -10,7 +10,7 @@ import { formatPhone } from '@/lib/phone';
 import { getReservationFolio, type ReservationFolio } from '@/modules/reservations/folio';
 import { NotFoundError } from '@/server/auth/errors';
 import { can } from '@/server/auth/permissions';
-import { getTenantContext } from '@/server/tenant-context';
+import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { StatusBadge } from '../../mapa/bar-details';
 import { CHANNEL, shortDate } from '../../mapa/labels';
@@ -34,7 +34,7 @@ export async function generateMetadata({
 }: PageProps<'/[tenantSlug]/reservas/[code]'>): Promise<Metadata> {
   const { tenantSlug, code } = await params;
   const ctx = await getTenantContext(tenantSlug);
-  return { title: `Reserva ${code.toUpperCase()} · ${ctx.tenant.name}` };
+  return { title: `Reserva ${code.toUpperCase()} · ${hotelDisplayName(ctx)}` };
 }
 
 export default async function ReservationFolioPage({

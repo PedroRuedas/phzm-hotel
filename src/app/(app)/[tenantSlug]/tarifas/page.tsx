@@ -17,7 +17,7 @@ import {
   listRatePlans,
 } from '@/modules/rates/rates';
 import { can } from '@/server/auth/permissions';
-import { getTenantContext } from '@/server/tenant-context';
+import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { formatDay, HolidaysSection } from './holidays-section';
 import { RULE_KIND_LABELS, WEEKDAY_LABELS, policyLabel } from './labels';
@@ -30,7 +30,7 @@ export async function generateMetadata({
 }: PageProps<'/[tenantSlug]/tarifas'>): Promise<Metadata> {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
-  return { title: `Tarifas · ${ctx.tenant.name}` };
+  return { title: `Tarifas · ${hotelDisplayName(ctx)}` };
 }
 
 /** Parâmetros da URL: inválidos são ignorados (cai no primeiro tipo e no mês de hoje). */

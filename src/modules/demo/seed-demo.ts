@@ -17,6 +17,9 @@ export interface SeedDemoOptions {
   password: string;
   slug?: string;
   email?: string;
+  /** Nome do hotel (padrão "Pousada Demo") e do dono (padrão "Dona da Pousada"). */
+  hotelName?: string;
+  ownerName?: string;
   /** Instante de referência: "hoje" é calculado no fuso do hotel. */
   now?: Date;
   log?: (message: string) => void;
@@ -59,10 +62,10 @@ export async function seedDemo(options: SeedDemoOptions): Promise<SeedDemoResult
   }
 
   const { tenantId } = await registerHotel({
-    ownerName: 'Dona da Pousada',
+    ownerName: options.ownerName ?? 'Dona da Pousada',
     email,
     password: options.password,
-    hotelName: 'Pousada Demo',
+    hotelName: options.hotelName ?? 'Pousada Demo',
     slug,
   });
   const headers = await signIn(email, options.password);

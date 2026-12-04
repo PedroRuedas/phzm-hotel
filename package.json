@@ -23,6 +23,7 @@
     "format:check": "prettier --check .",
     "db:setup": "tsx scripts/db-setup-cli.ts",
     "db:seed": "tsx scripts/seed-demo.ts",
+    "db:seed:pilot": "tsx scripts/seed-pilot.ts",
     "brand:set": "tsx scripts/brand-set.ts"
   },
   "dependencies": {

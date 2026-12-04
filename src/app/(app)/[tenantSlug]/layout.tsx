@@ -6,12 +6,12 @@ import { brandStyleSheet } from '@/brands/registry';
 
 import { signOutAction } from '@/app/(auth)/entrar/actions';
 import { BrandMark } from '@/components/brand/brand-mark';
+import { HotelLogo } from '@/components/brand/hotel-logo';
 import { Button } from '@/components/ui/button';
 import { ROLE_LABELS_PT } from '@/modules/invitations/invitation-email';
 import { getTenantContext } from '@/server/tenant-context';
 
 import { BottomNav, SidebarNav } from './_shell/app-nav';
-import { HotelLogo } from './_shell/hotel-logo';
 import { HotelSwitcher } from './_shell/hotel-switcher';
 
 /** Com marca, o favicon da área do hotel é o ícone da marca. */
@@ -55,7 +55,8 @@ export default async function TenantLayout({ children, params }: LayoutProps<'/[
             href={`/${tenantSlug}`}
             className="flex w-fit flex-col gap-3 rounded-lg px-2 focus-visible:outline-sidebar-ring"
           >
-            <HotelLogo brand={brand} size="sidebar" />
+            {/* `lighten`: logo de fundo escuro funde na lateral, sem caixa em volta. */}
+            <HotelLogo brand={brand} size="sidebar" className="mix-blend-lighten" />
             <span className="flex flex-col gap-0.5">
               <span className="font-heading text-lg leading-snug font-semibold">
                 {brand.displayName}

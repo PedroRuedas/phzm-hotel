@@ -47,6 +47,13 @@ export function slugify(name: string): string {
     .replace(/-+$/g, '');
 }
 
+const SLUG_FORMAT = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** Formato de slug de hotel (o que `slugify` produz). Valida entrada externa antes de consultar. */
+export function isSlugFormat(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_SLUG_LENGTH && SLUG_FORMAT.test(value);
+}
+
 export function isReservedSlug(slug: string): boolean {
   return RESERVED_SLUGS.has(slug);
 }

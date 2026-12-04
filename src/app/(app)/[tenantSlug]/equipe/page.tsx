@@ -4,7 +4,7 @@ import type { Metadata } from 'next';
 import { ROLE_LABELS_PT } from '@/modules/invitations/invitation-email';
 import { listTeam } from '@/modules/team/team';
 import { type Role, ROLES, can } from '@/server/auth/permissions';
-import { getTenantContext } from '@/server/tenant-context';
+import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { InviteForm } from './invite-form';
 
@@ -13,7 +13,7 @@ export async function generateMetadata({
 }: PageProps<'/[tenantSlug]/equipe'>): Promise<Metadata> {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
-  return { title: `Equipe · ${ctx.tenant.name}` };
+  return { title: `Equipe · ${hotelDisplayName(ctx)}` };
 }
 
 const EXPIRES_FORMAT = new Intl.DateTimeFormat('pt-BR', {

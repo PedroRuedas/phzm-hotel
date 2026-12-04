@@ -5,14 +5,14 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { trialDaysRemaining } from '@/modules/tenants/trial';
 import { can } from '@/server/auth/permissions';
-import { getTenantContext } from '@/server/tenant-context';
+import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { TrialBadge } from './_shell/trial-badge';
 
 export async function generateMetadata({ params }: PageProps<'/[tenantSlug]'>): Promise<Metadata> {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
-  return { title: `Hoje · ${ctx.tenant.name}` };
+  return { title: `Hoje · ${hotelDisplayName(ctx)}` };
 }
 
 const TODAY_FORMAT = new Intl.DateTimeFormat('pt-BR', {

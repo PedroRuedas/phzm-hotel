@@ -4,7 +4,7 @@ import { forbidden } from 'next/navigation';
 
 import { getMapView } from '@/modules/reservations/map-view';
 import { can } from '@/server/auth/permissions';
-import { getTenantContext } from '@/server/tenant-context';
+import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { parseMapQuery } from './_lib/query';
 import { MapBoard } from './map-board';
@@ -15,7 +15,7 @@ export async function generateMetadata({
 }: PageProps<'/[tenantSlug]/mapa'>): Promise<Metadata> {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
-  return { title: `Mapa · ${ctx.tenant.name}` };
+  return { title: `Mapa · ${hotelDisplayName(ctx)}` };
 }
 
 export default async function MapPage({ params, searchParams }: PageProps<'/[tenantSlug]/mapa'>) {

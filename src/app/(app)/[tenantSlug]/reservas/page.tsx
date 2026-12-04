@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label';
 import { formatBRL } from '@/lib/money';
 import { searchReservations } from '@/modules/reservations/folio';
 import { can } from '@/server/auth/permissions';
-import { getTenantContext } from '@/server/tenant-context';
+import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { StatusBadge } from '../mapa/bar-details';
 import { balanceLabel, shortDate } from '../mapa/labels';
@@ -35,7 +35,7 @@ export async function generateMetadata({
 }: PageProps<'/[tenantSlug]/reservas'>): Promise<Metadata> {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
-  return { title: `Reservas · ${ctx.tenant.name}` };
+  return { title: `Reservas · ${hotelDisplayName(ctx)}` };
 }
 
 /**
