@@ -22,26 +22,62 @@ import { deleteTenantBySlugAsOwner } from '../setup/factories';
  * Toda Server Action é um endpoint público: cada export dos `actions.ts` do hotel é chamado
  * sem sessão (e por um papel sem a permissão do módulo) e precisa recusar. A lista de
  * actions vem do próprio módulo, e a de módulos vem do disco: um `actions.ts` novo sem
- * entrada aqui faz o teste falhar.
+ * entrada aqui faz o teste falhar. Cada módulo diz o formato do resultado (`shape`), e um
+ * adaptador por formato sabe o que é "recusa" naquele formato.
  */
 const NO_SETTINGS = 'Você não tem permissão para mudar quartos e tarifas.';
 const NO_RESERVATIONS = 'Você não tem permissão para mudar reservas.';
 
+/** Formato do resultado da action: o que conta como recusa (e não como sucesso) nele. */
+const SHAPES = {
+  /** `ActionResult` (Fase 2): sem sessão lança (redirect /entrar); sem papel, `{ok:false}`. */
+  result: {
+    prev: null as unknown,
+    refusedResult: (outcome: unknown, denied: string) =>
+      (outcome as { ok?: boolean; error?: string } | null)?.ok === false &&
+      (outcome as { error?: string }).error === denied,
+    /** Sem sessão, devolver um resultado (em vez de lançar) já é falha. */
+    refusedWithoutSession: () => false,
+  },
+  /** `InviteState` (equipe, Fase 1): recusa = `formError` presente e nada enviado. */
+  invite: {
+    prev: { fieldErrors: {} } as unknown,
+    refusedResult: (outcome: unknown, denied: string) => {
+      const o = outcome as { formError?: string; sentAt?: number } | null;
+      return o?.formError === denied && o.sentAt === undefined;
+    },
+    refusedWithoutSession: (outcome: unknown) => {
+      const o = outcome as { formError?: string; sentAt?: number } | null;
+      return o?.formError !== undefined && o.sentAt === undefined;
+    },
+  },
+} as const;
+
 const MODULES = {
+  equipe: {
+    load: () => import('@/app/(app)/[tenantSlug]/equipe/actions'),
+    shape: 'invite',
+    role: 'front_desk',
+    permission: 'members.manage',
+    denied: 'Você não tem permissão para convidar com esse papel.',
+  },
   quartos: {
     load: () => import('@/app/(app)/[tenantSlug]/quartos/actions'),
+    shape: 'result',
     role: 'front_desk',
     permission: 'settings.manage',
     denied: NO_SETTINGS,
   },
   tarifas: {
     load: () => import('@/app/(app)/[tenantSlug]/tarifas/actions'),
+    shape: 'result',
     role: 'front_desk',
     permission: 'settings.manage',
     denied: NO_SETTINGS,
   },
   mapa: {
     load: () => import('@/app/(app)/[tenantSlug]/mapa/actions'),
+    shape: 'result',
     role: 'housekeeping',
     permission: 'reservations.write',
     denied: NO_RESERVATIONS,
@@ -62,14 +98,8 @@ function actionModulesOnDisk(dir = TENANT_APP, prefix = ''): string[] {
   return found.sort();
 }
 
-/**
- * Fora deste molde: `equipe` (Fase 1) devolve `InviteState`, não `ActionResult`, e sem
- * sessão responde com `formError` em vez de redirect; quem autoriza é o `inviteMember`.
- */
-const OTHER_SHAPE = ['equipe'];
-
 it('todo actions.ts do hotel está na lista deste teste', () => {
-  expect(actionModulesOnDisk()).toEqual([...Object.keys(MODULES), ...OTHER_SHAPE].sort());
+  expect(actionModulesOnDisk()).toEqual(Object.keys(MODULES).sort());
 });
 
 type AnyAction = (slug: string, prev: unknown, formData: FormData) => Promise<unknown>;
@@ -88,6 +118,8 @@ function redirectTarget(error: unknown): string | null {
   const digest = (error as { digest?: string } | null)?.digest ?? '';
   return digest.startsWith('NEXT_REDIRECT') ? (digest.split(';')[2] ?? '') : null;
 }
+
+const INVITEE = 'convidado-actions-auth@example.com';
 
 /** Um formulário "bem preenchido" o bastante para passar de qualquer validação de forma. */
 function plausibleForm(): FormData {
@@ -120,6 +152,8 @@ function plausibleForm(): FormData {
   form.set('startDate', '2030-01-10');
   form.set('endDate', '2030-01-12');
   form.set('reason', 'Teste');
+  form.set('email', INVITEE);
+  form.set('role', 'housekeeping');
   return form;
 }
 
@@ -129,8 +163,21 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
   const slug = `actions-auth-${name}-${tag}`;
   let owner: pg.Client;
   const { role, permission, denied } = MODULES[name];
+  const shape = SHAPES[MODULES[name].shape];
   let deniedHeaders: Headers;
   let auditBefore: number;
+
+  /** Audit do hotel e convites para o e-mail do formulário: recusa não grava nenhum. */
+  async function writes(): Promise<{ audit: number; invitations: number }> {
+    const { rows } = await owner.query<{ audit: number; invitations: number }>(
+      `select
+         (select count(*)::int from audit_log a join organization o on o.id = a.tenant_id
+           where o.slug = $1) as audit,
+         (select count(*)::int from invitation where email = $2) as invitations`,
+      [slug, INVITEE],
+    );
+    return rows[0]!;
+  }
 
   beforeAll(async () => {
     owner = new pg.Client(ownerUrl());
@@ -152,11 +199,7 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
       [tenantId, res.user.id, role],
     );
     deniedHeaders = await signInHeaders(email, PASSWORD);
-    const { rows } = await owner.query<{ n: number }>(
-      'select count(*)::int as n from audit_log where tenant_id = $1',
-      [tenantId],
-    );
-    auditBefore = rows[0]!.n;
+    auditBefore = (await writes()).audit;
   });
 
   afterAll(async () => {
@@ -172,10 +215,11 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
 
   it('sem sessão, toda action recusa (redirect para /entrar ou UnauthorizedError)', async () => {
     requestHeaders = new Headers();
+    const before = await writes();
     for (const [key, action] of await actionsOf(name)) {
       let outcome: unknown;
       try {
-        outcome = await action(slug, null, plausibleForm());
+        outcome = await action(slug, shape.prev, plausibleForm());
       } catch (error) {
         if (error instanceof UnauthorizedError) continue;
         const target = redirectTarget(error);
@@ -183,22 +227,20 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
         expect(target!.startsWith('/entrar'), `${key}: redirect para ${target}`).toBe(true);
         continue;
       }
+      if (shape.refusedWithoutSession(outcome)) continue;
       throw new Error(`${key} não recusou sem sessão: ${JSON.stringify(outcome)}`);
     }
+    expect(await writes()).toEqual(before);
   });
 
   it(`papel sem ${permission} recebe recusa e nada é gravado`, async () => {
     expect(can(role, permission), `${role} não deveria ter ${permission}`).toBe(false);
     requestHeaders = deniedHeaders;
+    const before = await writes();
     for (const [key, action] of await actionsOf(name)) {
-      const result = await action(slug, null, plausibleForm());
-      expect(result, key).toMatchObject({ ok: false, error: denied });
+      const result = await action(slug, shape.prev, plausibleForm());
+      expect(shape.refusedResult(result, denied), `${key}: ${JSON.stringify(result)}`).toBe(true);
     }
-    const { rows } = await owner.query<{ n: number }>(
-      `select count(*)::int as n from audit_log a join organization o on o.id = a.tenant_id
-        where o.slug = $1`,
-      [slug],
-    );
-    expect(rows[0]!.n).toBe(auditBefore);
+    expect(await writes()).toEqual({ ...before, audit: auditBefore });
   });
 });
