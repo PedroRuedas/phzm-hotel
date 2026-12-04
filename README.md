@@ -122,6 +122,42 @@ Regras que sustentam o isolamento e a consistência:
   Reavalie antes da Fase 6 (considere migrar para `X-Real-IP`) e não exponha o serviço `web` por
   outro caminho.
 
+## Fase 2: quartos, tarifas e mapa
+
+O que existe: tipos de quarto e quartos, planos de tarifa e regras de preço (fim de semana,
+temporada, feriado, data específica), feriados locais (os nacionais são calculados), o mapa de
+ocupação, reserva de balcão, bloqueios de manutenção e pagamentos manuais (dinheiro, cartão no
+balcão, Pix manual, transferência).
+
+Rodando localmente, com o setup acima já feito:
+
+```bash
+pnpm db:dev      # terminal 1: Postgres de desenvolvimento
+pnpm db:migrate  # aplica as migrations
+pnpm db:setup    # cria o login phzm_web (uma vez)
+pnpm db:seed     # hotel "Pousada Demo": 2 tipos, 6 quartos, regras, 5 reservas e 1 bloqueio
+pnpm dev
+```
+
+Entre em `APP_URL/entrar` com `demo@phzm.local` e a senha de `SEED_DEMO_PASSWORD` (padrão do
+`.env.example`: `demo-phzm-2026`); o hotel fica em `/pousada-demo`. As datas das reservas são
+relativas a hoje, então o mapa nunca fica vazio. O seed é idempotente (chave: slug `pousada-demo`):
+rodar de novo não cria nada, e ele recusa rodar com `NODE_ENV=production` sem `--force`.
+
+Regras de consistência da fase:
+
+- **Toda ocupação de quarto passa por `occupy`/`reshape`** (`src/modules/reservations/occupancy.ts`).
+  Nenhum código grava `room_occupancy` por fora delas: estadias e bloqueios compartilham a mesma
+  trava e a mesma verificação.
+- **FKs compostas por tenant.** As tabelas de negócio se referenciam por `(tenant_id, id)`, então
+  uma linha nunca aponta para dados de outro hotel, mesmo com um bug na aplicação.
+- **`EXCLUDE` em `room_occupancy`.** O Postgres recusa dois períodos ativos sobrepostos no mesmo
+  quarto: a última defesa contra overbooking, mesmo sob concorrência.
+
+Problemas comuns: `pnpm db:drift` exige `SHADOW_DATABASE_URL` apontando para um banco vazio e
+descartável (ex.: `postgresql://postgres:postgres@localhost:54320/phzm_shadow`; crie-o com
+`CREATE DATABASE phzm_shadow`). Sem a variável o comando para com uma mensagem explicando.
+
 ## Variáveis de ambiente
 
 Todas estão documentadas, com exemplo e comentário, em [`.env.example`](.env.example); as de fases

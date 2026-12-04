@@ -21,7 +21,8 @@
     "postinstall": "prisma generate",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "db:setup": "tsx scripts/db-setup-cli.ts"
+    "db:setup": "tsx scripts/db-setup-cli.ts",
+    "db:seed": "tsx scripts/seed-demo.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "6.3.1",
