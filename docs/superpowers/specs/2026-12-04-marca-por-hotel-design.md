@@ -85,3 +85,12 @@ A skill é escrita para o Claude que vai integrar o próximo hotel:
 ## Para o construtor decidir
 
 Os valores OKLCH exatos dentro das regras acima, desde que passem no teste de contraste. Também o tamanho exato da logo na lateral e no celular.
+
+## Adendo (2026-12-04): login com a marca do hotel
+
+Pedido direto do usuário: ver o sistema "como se fosse o login do meu amigo". Isso substitui o 🟡 que mantinha a entrada só com a marca Phzm.
+
+- Cada hotel com marca tem uma página de login própria, em `/entrar/<slug-do-hotel>`, com a logo, as cores e o nome do hotel. Embaixo fica "por Phzm Hotel".
+- Um slug sem marca ou inexistente redireciona para `/entrar`, sem distinguir os dois casos.
+- O cadastro e a landing continuam Phzm.
+- O hotel piloto é criado por `pnpm db:seed:pilot`: Hotel Líder, slug `hotel-lider`, com dados de exemplo e a marca aplicada.

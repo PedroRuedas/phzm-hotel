@@ -171,3 +171,42 @@
 - [ ] **Passo 5: README.** Acrescentar uma seção curta, "Marca por hotel", com os comandos e um link para a skill. Incluir a demonstração local: `pnpm brand:set pousada-demo hotel-lider`.
 - [ ] **Passo 6: Rodar** o e2e completo (porta temporária), `pnpm test`, `pnpm lint`, `pnpm typecheck`, `pnpm format:check` e `pnpm build`. Todos devem sair com exit 0.
 - [ ] **Passo 7: Commit** `feat(ui): logo e cores do hotel no shell, skill hotel-branding`.
+
+### Task 4: Login com a marca do hotel e o hotel piloto Hotel Líder
+
+> Acrescentada em 2026-12-04 por pedido direto do usuário: "quero ver como se fosse o login do meu amigo". Isso substitui o 🟡 do spec que deixava a entrada só com a marca Phzm.
+
+**Arquivos:**
+- Criar:
+  - `src/app/(hotel-auth)/entrar/[tenantSlug]/page.tsx` e o `layout.tsx` do grupo (ou outra estrutura equivalente que não colida com `/entrar`)
+  - `src/modules/tenants/public-brand.ts`
+  - `scripts/seed-pilot.ts`
+- Modificar:
+  - `src/modules/demo/seed-demo.ts` (aceitar `hotelName`)
+  - `package.json` (`"db:seed:pilot": "tsx scripts/seed-pilot.ts"`)
+  - `README.md`
+  - `.claude/skills/hotel-branding/SKILL.md` (passo "login do hotel" e "hotel piloto")
+- Testes: `tests/integration/public-brand.test.ts`, `tests/e2e/branding.spec.ts` (casos novos)
+
+**Interfaces:**
+- Consome: `getBrand` e `brandStyleSheet` (Task 1), `setTenantBrand` (Task 2), `HotelLogo` (Task 3).
+- Produz:
+  - `getPublicBrand(tenantSlug: string): Promise<{ tenantName: string; brand: HotelBrand } | null>`. Lê pela conexão owner só `name` e `brand_key`, sem sessão. Devolve `null` quando o slug não existe **ou** quando o hotel não tem marca, sem distinguir os dois casos.
+  - Rota pública `/entrar/<tenantSlug>`:
+    - com marca: a tela de login usa a logo grande, o `displayName` e o `<style>` da marca. O painel lateral do desktop fica preto, com a logo, e a frase passa a ser "Bem-vindo à recepção do <displayName>.". Embaixo, "por Phzm Hotel". Usa o mesmo `SignInForm`.
+    - sem marca ou slug desconhecido: `redirect('/entrar')`.
+    - depois de entrar, se o usuário é membro desse hotel, vai para `/<tenantSlug>`; se não, segue o destino normal do login.
+  - `pnpm db:seed:pilot`: cria (idempotente) o hotel "Hotel Líder", com slug `hotel-lider`, dono `lider@phzm.local`, senha `SEED_PILOT_PASSWORD` (padrão `lider-phzm-2026` só fora de produção) e os mesmos quartos e reservas de exemplo. Atribui a marca `hotel-lider` e imprime a URL `/entrar/hotel-lider` e as credenciais.
+
+- [ ] **Passo 1: Testes que falham:**
+  - `getPublicBrand('hotel-lider')` com marca → `{ tenantName, brand.key === 'hotel-lider' }`.
+  - Para um slug sem marca e para um slug inexistente, `getPublicBrand` devolve `null` nos dois casos, com o mesmo formato.
+  - e2e em `/entrar/<slug-com-marca>`:
+    - mostra `img[alt=<logo.alt>]`;
+    - `--primary` é o da marca;
+    - o login leva a `/<slug>`, com a logo na lateral.
+  - e2e: `/entrar/nao-existe` redireciona para `/entrar`.
+- [ ] **Passo 2:** RED.
+- [ ] **Passo 3:** Implementar. Rodar `pnpm db:seed:pilot` no banco de dev, que deve imprimir a URL e as credenciais.
+- [ ] **Passo 4:** GREEN. Rodar `pnpm test`, o e2e completo (porta temporária), `lint`, `typecheck`, `format:check` e `build`.
+- [ ] **Passo 5: Commit** `feat(brands): login com a marca do hotel e hotel piloto Hotel Líder`.
