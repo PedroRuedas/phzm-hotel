@@ -37,7 +37,7 @@
 
 ---
 
-### Tarefa 1: Registro de marcas, marca Hotel Líder e guarda de contraste
+### Task 1: Registro de marcas, marca Hotel Líder e guarda de contraste
 
 **Arquivos:**
 - Criar:
@@ -84,7 +84,7 @@
 - [ ] **Passo 4: Rodar** de novo. Resultado esperado: PASS. Rodar também `pnpm typecheck`, `pnpm lint` e `pnpm format:check`, todos com exit 0.
 - [ ] **Passo 5: Commit** `feat(brands): registro de marcas por hotel, marca Hotel Líder e guarda de contraste`.
 
-### Tarefa 2: `tenant.brand_key`, contexto do tenant e script `brand:set`
+### Task 2: `tenant.brand_key`, contexto do tenant e script `brand:set`
 
 **Arquivos:**
 - Modificar:
@@ -100,7 +100,7 @@
   - `tests/integration/actions-auth.test.ts` (acrescentar a garantia do Review Focus 5)
 
 **Interfaces:**
-- Consome: `getBrand`, `BRANDS` e `HotelBrand` (Tarefa 1).
+- Consome: `getBrand`, `BRANDS` e `HotelBrand` (Task 1).
 - Produz:
   - `TenantContext.brand: HotelBrand | null`
   - `setTenantBrand(ownerDb, { tenantSlug: string; brandKey: string | null }): Promise<{ previous: string | null; current: string | null }>`, em `src/modules/tenants/brand.ts`. Recebe o client owner e:
@@ -122,7 +122,7 @@
 - [ ] **Passo 4: Rodar** os testes. Resultado esperado: PASS. Rodar também `pnpm db:drift` (com `SHADOW_DATABASE_URL` do `.env.example` inline), que deve imprimir "No difference detected", e `pnpm typecheck`.
 - [ ] **Passo 5: Commit** `feat(tenants): brand_key por hotel e script brand:set com auditoria`.
 
-### Tarefa 3: Aplicar a marca no shell, mais a skill e o README
+### Task 3: Aplicar a marca no shell, mais a skill e o README
 
 **Arquivos:**
 - Modificar: `src/app/(app)/[tenantSlug]/layout.tsx`, `README.md`
@@ -132,7 +132,7 @@
 - Testes: `tests/e2e/branding.spec.ts`
 
 **Interfaces:**
-- Consome: `TenantContext.brand` e `brandStyleSheet` (Tarefas 1 e 2), além de `setTenantBrand` nos fixtures do e2e.
+- Consome: `TenantContext.brand` e `brandStyleSheet` (Tasks 1 e 2), além de `setTenantBrand` nos fixtures do e2e.
 - Produz:
   - `HotelLogo({ brand, size: 'sidebar' | 'header' })`: `next/image` com `alt` da marca. Tamanho `sidebar` ≈ 112 px, `header` ≈ 36 px.
   - `generateMetadata` no layout, que devolve `icons: { icon: brand.icon }` quando há marca.
