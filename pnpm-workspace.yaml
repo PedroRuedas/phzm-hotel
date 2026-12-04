@@ -12,3 +12,10 @@ allowBuilds:
   esbuild: true
   '@prisma/engines': true
   prisma: true
+
+overrides:
+  # pg 9 transforma "client.query() when already executing" (hoje só um DeprecationWarning)
+  # em erro, e o adapter-pg do Prisma 7 roda leituras aninhadas em paralelo na mesma
+  # conexão da transação interativa. Fica em pg 8 até o Prisma serializar essas leituras.
+  # O pg do runtime é o do adapter (o `pg` direto em devDependencies já é exato, 8.x).
+  '@prisma/adapter-pg>pg': '<9'
