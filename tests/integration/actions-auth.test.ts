@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import pg from 'pg';
@@ -107,6 +107,13 @@ function actionModulesOnDisk(dir = TENANT_APP, prefix = ''): string[] {
 
 it('todo actions.ts do hotel está na lista deste teste', () => {
   expect(actionModulesOnDisk()).toEqual(Object.keys(MODULES).sort());
+});
+
+it('nenhum actions.ts do hotel referencia a marca (só o script brand:set escreve brand_key)', () => {
+  for (const name of actionModulesOnDisk()) {
+    const source = readFileSync(path.join(TENANT_APP, name, 'actions.ts'), 'utf8');
+    expect(source, `${name}/actions.ts`).not.toMatch(/brandKey|brand_key/);
+  }
 });
 
 type AnyAction = (slug: string, prev: unknown, formData: FormData) => Promise<unknown>;

@@ -153,6 +153,8 @@ model Tenant {
   checkOutTime String       @default("11:00") @map("check_out_time")
   status       TenantStatus @default(TRIAL)
   trialEndsAt  DateTime     @map("trial_ends_at") @db.Timestamptz(3)
+  /// Chave da marca em src/brands (sem CHECK: o registro vive no código). Só `brand:set` escreve.
+  brandKey     String?      @map("brand_key")
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
 
   organization Organization    @relation(fields: [id], references: [id], onDelete: Cascade)

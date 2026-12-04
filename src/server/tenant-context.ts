@@ -1,6 +1,8 @@
 import { headers } from 'next/headers';
 import { cache } from 'react';
 
+import { getBrand } from '@/brands/registry';
+import type { HotelBrand } from '@/brands/types';
 import type { TenantStatus } from '@/generated/prisma/enums';
 import { guardPage } from '@/server/auth/page-guard';
 import type { Role } from '@/server/auth/permissions';
@@ -15,6 +17,8 @@ export interface TenantContext {
   role: Role;
   tenant: { slug: string; name: string; status: TenantStatus; trialEndsAt: Date };
   hotels: Array<{ slug: string; name: string }>;
+  /** Marca do hotel; null (sem marca ou chave desconhecida) usa o tema do Phzm. */
+  brand: HotelBrand | null;
 }
 
 /**
@@ -29,7 +33,7 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
       withTenant(tenantId, (tx) =>
         tx.tenant.findUnique({
           where: { id: tenantId },
-          select: { slug: true, name: true, status: true, trialEndsAt: true },
+          select: { slug: true, name: true, status: true, trialEndsAt: true, brandKey: true },
         }),
       ),
       listMyTenants(userId),
@@ -37,13 +41,15 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
     ]);
     if (!tenant)
       throw new Error(`Tenant ${tenantId} sem registro em tenant (cadastro incompleto).`);
+    const { brandKey, ...tenantInfo } = tenant;
     return {
       userId,
       userName: user?.name ?? '',
       tenantId,
       role,
-      tenant,
+      tenant: tenantInfo,
       hotels: hotels.map((h) => ({ slug: h.slug, name: h.name })),
+      brand: getBrand(brandKey),
     };
   });
 });
