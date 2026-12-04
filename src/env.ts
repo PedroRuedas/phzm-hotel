@@ -18,9 +18,16 @@ export type Env = z.infer<typeof envSchema>;
 
 let cached: Env | undefined;
 
-/** Valida um conjunto de variáveis (o `getEnv` passa o `process.env`). */
+/**
+ * Valida um conjunto de variáveis (o `getEnv` passa o `process.env`). Valor em branco
+ * (`RESEND_API_KEY=` copiado do `.env.example`) conta como ausente: a opcional fica
+ * `undefined` ou com o padrão, e a obrigatória continua recusada.
+ */
 export function parseEnv(raw: Record<string, string | undefined>): Env {
-  return envSchema.parse(raw);
+  const present = Object.fromEntries(
+    Object.entries(raw).filter(([, value]) => value !== undefined && value.trim() !== ''),
+  );
+  return envSchema.parse(present);
 }
 
 /**
