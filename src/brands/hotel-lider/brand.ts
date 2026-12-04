@@ -69,7 +69,7 @@ export const hotelLider: HotelBrand = {
     'muted-foreground': 'oklch(0.74 0.006 90)',
     accent: 'oklch(0.3 0.06 28)',
     'accent-foreground': 'oklch(0.93 0.03 28)',
-    destructive: 'oklch(0.68 0.16 15)',
+    destructive: 'oklch(0.73 0.15 12)',
     success: 'oklch(0.76 0.09 185)',
     'success-soft': 'oklch(0.3 0.04 185)',
     border: 'oklch(0.3 0.005 60)',

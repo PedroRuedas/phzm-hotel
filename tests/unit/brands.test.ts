@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { contrastRatio } from '@/brands/contrast';
+import { contrastRatio, parseOklch } from '@/brands/contrast';
 import { BRANDS, brandStyleSheet, getBrand } from '@/brands/registry';
 import { THEME_TOKENS, type HotelBrand, type ThemeToken } from '@/brands/types';
 
@@ -31,12 +31,6 @@ function effective(brand: HotelBrand, mode: 'light' | 'dark'): Record<string, st
     : { ...ROOT_VARS, ...DARK_VARS, ...brand.dark };
 }
 
-function parseOklch(value: string): { l: number; c: number; h: number } {
-  const m = /^oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)$/.exec(value);
-  if (!m) throw new Error(`cor fora do formato oklch(L C H): ${value}`);
-  return { l: Number(m[1]), c: Number(m[2]), h: Number(m[3]) };
-}
-
 const TEXT_PAIRS: Array<[ThemeToken, ThemeToken]> = [
   ['foreground', 'background'],
   ['card-foreground', 'card'],
@@ -46,10 +40,19 @@ const TEXT_PAIRS: Array<[ThemeToken, ThemeToken]> = [
   ['accent-foreground', 'accent'],
   ['muted-foreground', 'background'],
   ['warning-foreground', 'warning'],
+  ['popover-foreground', 'popover'],
+  ['secondary-foreground', 'secondary'],
+  ['sidebar-accent-foreground', 'sidebar-accent'],
+  ['muted-foreground', 'muted'],
+  ['muted-foreground', 'card'],
 ];
+/** Contornos e cores de UI usadas como texto curto/ícone: 3:1. */
 const UI_PAIRS: Array<[ThemeToken, ThemeToken]> = [
   ['ring', 'background'],
   ['input', 'background'],
+  ['sidebar-muted', 'sidebar'],
+  ['success', 'background'],
+  ['destructive', 'background'],
 ];
 
 describe('contrastRatio', () => {
@@ -121,7 +124,7 @@ describe.each(Object.values(BRANDS).map((b) => [b.key, b] as const))('marca %s',
       expect(contrastRatio(tokens[fg]!, tokens[bg]!)).toBeGreaterThanOrEqual(3);
     });
 
-    it.each(['sidebar-primary', 'accent'] as const)(
+    it.each(['sidebar-primary', 'accent', 'sidebar-ring', 'chart-1'] as const)(
       'destructive distinto de %s (ΔL ≥ 0.08 ou Δmatiz ≥ 15°)',
       (other) => {
         const d = parseOklch(tokens.destructive!);

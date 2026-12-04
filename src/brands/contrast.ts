@@ -3,16 +3,17 @@
  * OKLCH → OKLab → sRGB linear (canais clampados em [0,1]) → luminância relativa.
  */
 
-function parse(color: string): [number, number, number] {
+/** Lê `oklch(L C H)` (formato de globals.css); lança erro em qualquer outro formato. */
+export function parseOklch(color: string): { l: number; c: number; h: number } {
   const m = /^oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)$/.exec(color.trim());
   if (!m) throw new Error(`Cor fora do formato oklch(L C H): ${color}`);
-  return [Number(m[1]), Number(m[2]), Number(m[3])];
+  return { l: Number(m[1]), c: Number(m[2]), h: Number(m[3]) };
 }
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
 function luminance(color: string): number {
-  const [L, C, H] = parse(color);
+  const { l: L, c: C, h: H } = parseOklch(color);
   const rad = (H * Math.PI) / 180;
   const a = C * Math.cos(rad);
   const b = C * Math.sin(rad);
