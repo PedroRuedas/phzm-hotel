@@ -123,6 +123,67 @@ test.describe('desktop', () => {
     await expect(bar(page, IN_101)).toHaveCount(0);
   });
 
+  test('Esc durante o arrastar desiste: sem diálogo e a barra fica no 101', async ({ page }) => {
+    await page.goto(`/${SLUG}/mapa`);
+    const lucia = bar(page, IN_101);
+    await expect(lucia).toBeVisible();
+    const box = (await lucia.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const target = await laneCenter(page, '102', lucia);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 8, y, { steps: 4 });
+    await page.mouse.move(target.x, target.y, { steps: 12 });
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    // `toHaveCount(0)` passaria antes de um diálogo (errado) abrir: espera o drop assentar.
+    await page.waitForTimeout(500);
+    await expect(page.getByRole('dialog', { name: 'Mover reserva' })).toHaveCount(0);
+    await expect(bar(page, IN_101)).toBeVisible();
+  });
+
+  test('soltar a barra fora de qualquer quarto desiste: sem diálogo', async ({ page }) => {
+    await page.goto(`/${SLUG}/mapa`);
+    const lucia = bar(page, IN_101);
+    await expect(lucia).toBeVisible();
+    const heading = (await page.getByRole('heading', { level: 1 }).boundingBox())!;
+    const b = (await lucia.boundingBox())!;
+    await dragTo(page, lucia, { x: b.x + b.width / 2 + 120, y: heading.y + heading.height / 2 });
+    // `toHaveCount(0)` passaria antes de um diálogo (errado) abrir: espera o drop assentar.
+    await page.waitForTimeout(500);
+    await expect(page.getByRole('dialog', { name: 'Mover reserva' })).toHaveCount(0);
+    await expect(bar(page, IN_101)).toBeVisible();
+  });
+
+  test('um clique simples numa faixa vazia não abre "Nova reserva"', async ({ page }) => {
+    await page.goto(`/${SLUG}/mapa`);
+    const lucia = bar(page, IN_101);
+    await expect(lucia).toBeVisible();
+    const spot = await laneCenter(page, '102', lucia);
+    await page.mouse.click(spot.x, spot.y);
+    // Dá tempo a uma navegação que (não) aconteceria.
+    await page.waitForTimeout(500);
+    expect(new URL(page.url()).pathname).toBe(`/${SLUG}/mapa`);
+  });
+
+  test('arrastar por dias vazios abre "Nova reserva" com quarto e datas', async ({ page }) => {
+    await page.goto(`/${SLUG}/mapa`);
+    const lucia = bar(page, IN_101);
+    await expect(lucia).toBeVisible();
+    const spot = await laneCenter(page, '102', lucia);
+    const lane = (await page.locator('[data-lane="102"]').boundingBox())!;
+    const dayWidth = lane.width / 14;
+    await page.mouse.move(spot.x, spot.y);
+    await page.mouse.down();
+    await page.mouse.move(spot.x + 2 * dayWidth, spot.y, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForURL(/\/reservas\/nova\?/);
+    const url = new URL(page.url());
+    expect(url.searchParams.get('quarto')).toBe(seed.rooms.r102);
+    expect(url.searchParams.get('de')! < url.searchParams.get('ate')!).toBe(true);
+  });
+
   test('arrastar sobre outra ocupação é recusado e a barra fica onde estava', async ({ page }) => {
     await seedReservation(db, tenantId, {
       guest: 'Caio Ferraz',

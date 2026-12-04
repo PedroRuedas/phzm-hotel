@@ -25,7 +25,10 @@ export async function previewMoveAction(
   _prev: unknown,
   form: FormData,
 ): Promise<Guarded<MovePreview>> {
-  return runReservationAction(tenantSlug, (h) => previewMove(h, tenantSlug, readMove(form)));
+  // Só leitura: não revalida o mapa (cada mudança de campo no diálogo chama esta action).
+  return runReservationAction(tenantSlug, (h) => previewMove(h, tenantSlug, readMove(form)), {
+    revalidate: false,
+  });
 }
 
 export async function moveStayAction(

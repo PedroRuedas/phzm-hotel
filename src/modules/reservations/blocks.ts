@@ -7,13 +7,22 @@ import { z } from 'zod';
 
 import { diffDays, fromDbDate, toDbDate, type LocalDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
-import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
+import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
 import { occupy } from './occupancy';
 import { lockRooms } from './room-lock';
 import { isLocalDate, localDate, mapConflict } from './shared';
+
+/** Bloqueio `EXTERNAL` (iCal) não se remove à mão: quem o tira é a sincronização. */
+export class ExternalBlockError extends Error {
+  readonly code = 'EXTERNAL_BLOCK' as const;
+  constructor(readonly blockId: string) {
+    super('Bloqueios externos são removidos pela sincronização do calendário.');
+    this.name = 'ExternalBlockError';
+  }
+}
 
 /** Teto de dias de um bloqueio: evita um bloqueio de anos por engano. */
 const MAX_BLOCK_DAYS = 365;
@@ -113,7 +122,7 @@ export async function createBlock(
 
 /**
  * Remove o bloqueio de manutenção e audita `block.removed` (exige `reservations.write`).
- * `EXTERNAL` → `ForbiddenError` (é removido pelo sync do iCal); bloqueio de outro hotel ou
+ * `EXTERNAL` → `ExternalBlockError` (é removido pelo sync do iCal); bloqueio de outro hotel ou
  * inexistente → `NotFoundError`. Nada muda em caso de recusa.
  */
 export async function removeBlock(
@@ -138,9 +147,7 @@ export async function removeBlock(
       });
       if (!block) throw new NotFoundError();
       if (block.kind !== 'MAINTENANCE') {
-        throw new ForbiddenError(
-          'Bloqueios externos são removidos pela sincronização do calendário.',
-        );
+        throw new ExternalBlockError(blockId);
       }
       // ÚNICO DELETE direto de room_occupancy permitido: a FK de 5 colunas para o bloqueio é
       // ON DELETE RESTRICT, então `release` (active=false) não basta: a linha, mesmo inativa,

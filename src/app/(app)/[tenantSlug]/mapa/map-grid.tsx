@@ -27,8 +27,12 @@ import {
   type StayRange,
 } from './_lib/drag-math';
 import { CHANGEABLE } from './bar-details';
+import { dragAccessibility } from './drag-a11y';
 import { weekdayShort, shortDate } from './labels';
 import { type BarPlacement, type DragData, MapBarView } from './map-bar';
+
+/** Pixels que separam um clique de um arrastar (o mesmo limiar do sensor do dnd-kit). */
+const CLICK_SLOP = 6;
 
 /** Coluna 1 = nomes dos quartos; depois, 2 meias-colunas por dia. */
 const FIRST = 2;
@@ -123,6 +127,8 @@ function placementOf(g: Geometry, range: StayRange): BarPlacement | null {
 function dropTarget(event: DragMoveEvent | DragEndEvent, days: number): StayRange | null {
   const data = event.active.data.current as DragData | undefined;
   if (!data) return null;
+  // Barra inteira solta fora de qualquer quarto: é desistência, não "mesmo quarto".
+  if (data.mode === 'move' && !event.over) return null;
   const lane = document.querySelector<HTMLElement>(`[data-lane-id="${data.bar.roomId}"]`);
   const dayWidth = (lane?.getBoundingClientRect().width ?? 0) / days;
   const target = applyDrag(
@@ -179,6 +185,7 @@ export function MapGrid({
   const { rows, rowOf } = useMemo(() => layoutRows(view.rooms), [view.rooms]);
   const geometry = useMemo(() => ({ from: view.from, days, rowOf }), [view.from, days, rowOf]);
   const roomName = useMemo(() => new Map(view.rooms.map((r) => [r.id, r.name])), [view.rooms]);
+  const accessibility = useMemo(() => dragAccessibility(roomName), [roomName]);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const justDragged = useRef(false);
   const selection = useRef<HTMLDivElement>(null);
@@ -208,6 +215,10 @@ export function MapGrid({
         Math.min(days - 1, Math.max(0, Math.floor(((x - rect.left) / rect.width) * days)));
       const first = cell(event.clientX);
       let last = first;
+      // Clique simples não navega: só seleção de 2+ dias ou movimento real do ponteiro.
+      const startX = event.clientX;
+      const startY = event.clientY;
+      let moved = false;
       const box = selection.current!;
       const paint = () => {
         box.style.gridRow = String(row);
@@ -217,6 +228,7 @@ export function MapGrid({
       paint();
       lane.setPointerCapture(event.pointerId);
       const move = (e: PointerEvent) => {
+        if (Math.hypot(e.clientX - startX, e.clientY - startY) > CLICK_SLOP) moved = true;
         last = cell(e.clientX);
         paint();
       };
@@ -225,7 +237,7 @@ export function MapGrid({
         lane.removeEventListener('pointerup', end);
         lane.removeEventListener('pointercancel', end);
         box.hidden = true;
-        if (e.type !== 'pointerup') return;
+        if (e.type !== 'pointerup' || (first === last && !moved)) return;
         const { checkIn, checkOut } = rangeFromCells(view.from, first, last);
         const qs = new URLSearchParams({ quarto: room.id, de: checkIn, ate: checkOut });
         router.push(`/${tenantSlug}/reservas/nova?${qs.toString()}`);
@@ -246,7 +258,12 @@ export function MapGrid({
       aria-label="Mapa de reservas"
       className="overflow-x-auto rounded-2xl border border-border bg-card"
     >
-      <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragEnd={onDragEnd}>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={pointerWithin}
+        onDragEnd={onDragEnd}
+        accessibility={accessibility}
+      >
         <div
           className="relative isolate grid w-full"
           style={{

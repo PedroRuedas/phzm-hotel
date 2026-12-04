@@ -6,7 +6,7 @@ import { ZodError } from 'zod';
 
 import { createRoomType } from '@/modules/inventory/inventory';
 import { createDeskReservation } from '@/modules/reservations/desk';
-import { createBlock, removeBlock } from '@/modules/reservations/blocks';
+import { ExternalBlockError, createBlock, removeBlock } from '@/modules/reservations/blocks';
 import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
@@ -270,9 +270,10 @@ describe('removeBlock', () => {
     const h = await hotel('external');
     const roomId = await newRoom(h);
     const blockId = await externalBlock(h, roomId, '2032-11-10', '2032-11-14');
-    await expect(removeBlock(h.headers, h.slug, { blockId })).rejects.toBeInstanceOf(
-      ForbiddenError,
-    );
+    // Erro próprio (não um ForbiddenError genérico): a interface traduz só este caso.
+    const refusal = removeBlock(h.headers, h.slug, { blockId });
+    await expect(refusal).rejects.toBeInstanceOf(ExternalBlockError);
+    await expect(refusal).rejects.not.toBeInstanceOf(ForbiddenError);
     expect(await blockRows(blockId)).toEqual({ blocks: 1, occupancies: 1 });
     const { rows } = await owner.query(
       `select count(*)::int as n from audit_log where tenant_id = $1 and action = 'block.removed'`,

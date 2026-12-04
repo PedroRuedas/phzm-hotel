@@ -7,6 +7,7 @@ import { ZodError } from 'zod';
 
 import type { ActionResult } from '@/lib/action-result';
 import { InvalidStayError } from '@/modules/rates/quote';
+import { ExternalBlockError } from '@/modules/reservations/blocks';
 import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
 import {
   InvalidTransitionError,
@@ -76,15 +77,21 @@ export function translateReservationError(error: unknown, at: number): ActionFai
     const own = error.message !== new NotFoundError().message;
     return { ok: false, at, error: own ? error.message : NOT_FOUND };
   }
-  if (error instanceof ForbiddenError) return { ok: false, at, error: EXTERNAL_BLOCK };
+  if (error instanceof ExternalBlockError) return { ok: false, at, error: EXTERNAL_BLOCK };
+  // O serviço autoriza de novo: papel mudado entre a guarda e a escrita.
+  if (error instanceof ForbiddenError) return { ok: false, at, error: NO_PERMISSION };
   console.error('mapa: falha inesperada', error);
   return { ok: false, at, error: GENERIC };
 }
 
-/** Roda `work` com `reservations.write`; em sucesso revalida o mapa. */
+/**
+ * Roda `work` com `reservations.write`. Em sucesso revalida o mapa, a não ser que a action
+ * só leia (`revalidate: false`, ex.: a prévia de mover).
+ */
 export async function runReservationAction<T>(
   tenantSlug: string,
   work: (requestHeaders: Headers) => Promise<T>,
+  { revalidate = true }: { revalidate?: boolean } = {},
 ): Promise<Guarded<T>> {
   const result = await runMemberAction(
     tenantSlug,
@@ -92,7 +99,7 @@ export async function runReservationAction<T>(
     work,
     translateReservationError,
   );
-  if (result.ok) revalidatePath(`/${tenantSlug}/mapa`);
+  if (result.ok && revalidate) revalidatePath(`/${tenantSlug}/mapa`);
   return result;
 }
 

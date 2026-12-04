@@ -22,6 +22,7 @@ import { shortDate } from './labels';
 const ROOM_TAKEN = 'Esse quarto já está ocupado nessas datas.';
 const STARTED = 'Esta reserva já começou ou foi encerrada e não pode ser movida por aqui.';
 const CHANGEABLE = ['PENDING', 'CONFIRMED'];
+const PREVIEW_FAILED = 'Não foi possível calcular a prévia agora. Tente de novo.';
 
 interface Values {
   roomId: string;
@@ -99,9 +100,12 @@ export function MoveForm({
     onTarget.current?.(
       isDate(checkIn) && isDate(checkOut) && !unchanged ? { roomId, checkIn, checkOut } : null,
     );
-    void previewMoveAction(tenantSlug, null, toForm(stayId, values)).then((value) => {
-      if (latest.current === key) setResult({ key, value });
-    });
+    // Falha de rede/servidor vira erro na tela: o diálogo nunca fica preso em "…".
+    void previewMoveAction(tenantSlug, null, toForm(stayId, values))
+      .catch((): Guarded<MovePreview> => ({ ok: false, at: Date.now(), error: PREVIEW_FAILED }))
+      .then((value) => {
+        if (latest.current === key) setResult({ key, value });
+      });
   }, [key, values, unchanged, stayId, tenantSlug]);
 
   const preview = result?.key === key ? result.value : null;
