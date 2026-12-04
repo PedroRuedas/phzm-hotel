@@ -2,7 +2,7 @@ import type { HotelBrand } from '../types';
 
 /**
  * Hotel Líder (Catanduva-SP). Paleta pedida: verde, vermelho e preto, vermelho em ~20%.
- * Preto é a base (lateral e texto), verde-esmeralda é a ação, vermelho do brasão é o acento.
+ * Preto é a base (lateral quase preta, para a logo de fundo preto fundir nela, e texto), verde-esmeralda é a ação, vermelho do brasão é o acento.
  * O vermelho forte fica só em `sidebar-primary`, `sidebar-ring` e `chart-1`; `accent` é fundo de
  * destaque (hoje no mapa, hover, hospedada), por isso é um rosé suave do mesmo vermelho.
  * Erro/destrutivo em carmim mais escuro, separado do vermelho da marca.
@@ -44,14 +44,14 @@ export const hotelLider: HotelBrand = {
     'chart-3': 'oklch(0.8 0.14 88)',
     'chart-4': 'oklch(0.2 0.006 60)',
     'chart-5': 'oklch(0.7 0.01 90)',
-    sidebar: 'oklch(0.18 0.005 60)',
+    sidebar: 'oklch(0.13 0.004 60)',
     'sidebar-foreground': 'oklch(0.93 0.004 90)',
     'sidebar-muted': 'oklch(0.72 0.006 90)',
     'sidebar-primary': 'oklch(0.55 0.2 28)',
     'sidebar-primary-foreground': 'oklch(0.985 0.003 90)',
-    'sidebar-accent': 'oklch(0.25 0.006 60)',
+    'sidebar-accent': 'oklch(0.22 0.005 60)',
     'sidebar-accent-foreground': 'oklch(0.97 0.003 90)',
-    'sidebar-border': 'oklch(0.27 0.006 60)',
+    'sidebar-border': 'oklch(0.24 0.005 60)',
     'sidebar-ring': 'oklch(0.64 0.21 29)',
   },
   dark: {
