@@ -10,17 +10,24 @@ const envSchema = z.object({
   // Sem chave, os e-mails vão para o console (desenvolvimento e testes).
   RESEND_API_KEY: z.string().min(1).optional(),
   EMAIL_FROM: z.string().min(1).default('Phzm Hotel <nao-responda@phzm.com.br>'),
+  // Cadastros por IP por hora. Só os testes e2e sobem (todos vêm do mesmo IP).
+  SIGNUP_LIMIT_PER_HOUR: z.coerce.number().int().positive().default(5),
 });
 
 export type Env = z.infer<typeof envSchema>;
 
 let cached: Env | undefined;
 
+/** Valida um conjunto de variáveis (o `getEnv` passa o `process.env`). */
+export function parseEnv(raw: Record<string, string | undefined>): Env {
+  return envSchema.parse(raw);
+}
+
 /**
  * Valida `process.env` no primeiro uso (preguiçoso), para importar o módulo em
  * testes ou no build sem as variáveis não lançar erro.
  */
 export function getEnv(): Env {
-  cached ??= envSchema.parse(process.env);
+  cached ??= parseEnv(process.env);
   return cached;
 }

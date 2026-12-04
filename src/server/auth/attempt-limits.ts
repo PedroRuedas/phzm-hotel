@@ -1,5 +1,6 @@
 import { headers } from 'next/headers';
 
+import { getEnv } from '@/env';
 import { RateLimitedError, consumeRateLimit } from '@/server/security/rate-limit';
 
 const SIGN_IN_WINDOW = 15 * 60;
@@ -26,7 +27,8 @@ export async function enforceSignInLimit(email: string): Promise<void> {
   await consumeOrThrow(`signin:ip:${await clientIp()}`, 20, SIGN_IN_WINDOW);
 }
 
-/** Antes de criar conta: 5 cadastros por IP por hora. */
+/** Antes de criar conta: `SIGNUP_LIMIT_PER_HOUR` cadastros por IP por hora (padrão 5). */
 export async function enforceSignUpLimit(): Promise<void> {
-  await consumeOrThrow(`signup:ip:${await clientIp()}`, 5, SIGN_UP_WINDOW);
+  const limit = getEnv().SIGNUP_LIMIT_PER_HOUR;
+  await consumeOrThrow(`signup:ip:${await clientIp()}`, limit, SIGN_UP_WINDOW);
 }

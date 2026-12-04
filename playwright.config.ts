@@ -36,6 +36,8 @@ export default defineConfig({
       BETTER_AUTH_SECRET: 'e2e-secret-e2e-secret-e2e-secret-0123456789',
       BETTER_AUTH_URL: baseURL,
       APP_URL: baseURL,
+      // Todos os cadastros dos specs vêm do mesmo IP: o limite real (5/h) quebraria a suíte.
+      SIGNUP_LIMIT_PER_HOUR: '1000',
     },
   },
 });
