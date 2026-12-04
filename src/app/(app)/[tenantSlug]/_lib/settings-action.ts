@@ -11,6 +11,7 @@ import { InvalidMoneyError, parseBRL } from '@/lib/money';
 import {
   DuplicateNameError,
   RoomHasFutureStaysError,
+  type RoomHasFutureStaysReason,
   RoomTypeInUseError,
   type RoomTypeInUseReason,
 } from '@/modules/inventory/inventory';
@@ -30,8 +31,10 @@ const ROOM_TYPE_IN_USE: Record<RoomTypeInUseReason, string> = {
     'Este tipo tem regras de preço ou planos extras. Remova-os na tela de Tarifas antes de excluir.',
   REFERENCED: 'Este tipo já foi usado em reservas e não pode ser excluído.',
 };
-export const ROOM_HAS_FUTURE_STAYS =
-  'Este quarto tem reservas futuras. Mova ou cancele antes de desativar.';
+export const ROOM_HAS_FUTURE_STAYS: Record<RoomHasFutureStaysReason, string> = {
+  DEACTIVATE: 'Este quarto tem reservas futuras. Mova ou cancele antes de desativar.',
+  RETYPE: 'Este quarto tem reservas futuras. Mova ou cancele antes de mudar o tipo.',
+};
 
 /** Erro de leitura do formulário (antes do serviço): mensagens por campo. */
 export class FormInputError extends Error {
@@ -161,7 +164,7 @@ function translate(error: unknown, opts: SettingsActionOptions, at: number): Act
     return { ok: false, at, error: ROOM_TYPE_IN_USE[error.reason] };
   }
   if (error instanceof RoomHasFutureStaysError) {
-    return { ok: false, at, error: ROOM_HAS_FUTURE_STAYS };
+    return { ok: false, at, error: ROOM_HAS_FUTURE_STAYS[error.reason] };
   }
   if (error instanceof NotFoundError) return { ok: false, at, error: NOT_FOUND };
   if (error instanceof ForbiddenError) return { ok: false, at, error: NO_PERMISSION };

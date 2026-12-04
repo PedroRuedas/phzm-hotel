@@ -181,6 +181,23 @@ describe('actions de quartos e tarifas', () => {
     }
   });
 
+  it('trocar o tipo de quarto com estadias futuras mostra a mensagem de troca de tipo', async () => {
+    forced.updateRoom = new RoomHasFutureStaysError('RETYPE');
+    try {
+      const result = await updateRoomAction(
+        slug,
+        null,
+        form({ id: randomUUID(), name: 'Q1', roomTypeId: randomUUID() }),
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        error: 'Este quarto tem reservas futuras. Mova ou cancele antes de mudar o tipo.',
+      });
+    } finally {
+      delete forced.updateRoom;
+    }
+  });
+
   it('desativar quarto com estadias futuras mostra a mensagem do brief', async () => {
     forced.updateRoom = new RoomHasFutureStaysError();
     try {

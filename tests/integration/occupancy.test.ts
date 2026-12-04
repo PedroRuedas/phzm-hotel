@@ -801,3 +801,82 @@ describe('deactivating a room (Review Focus 4)', () => {
     ).resolves.toBeUndefined();
   });
 });
+
+describe('changing a room type (final review I1)', () => {
+  async function otherType(h: Hotel) {
+    return (
+      await createRoomType(h.headers, h.slug, {
+        name: `Luxo ${randomUUID().slice(0, 4)}`,
+        baseOccupancy: 2,
+        maxOccupancy: 3,
+        basePrice: 40000,
+      })
+    ).id;
+  }
+
+  async function roomTypeOf(roomId: string) {
+    const { rows } = await owner.query<{ room_type_id: string; active: boolean }>(
+      'select room_type_id, active from room where id = $1',
+      [roomId],
+    );
+    return rows[0];
+  }
+
+  it('retyping a room with a future stay is refused with a type-change message; nothing changes', async () => {
+    const h = await hotel('retype-future');
+    const today = todayIn('America/Sao_Paulo', new Date());
+    const luxo = await otherType(h);
+    const room = await newRoom(h);
+    await book(h, room, addDays(today, 5), addDays(today, 7));
+
+    const error = await updateRoom(h.headers, h.slug, {
+      id: room,
+      roomTypeId: luxo,
+      name: 'Renomeado',
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RoomHasFutureStaysError);
+    expect((error as RoomHasFutureStaysError).reason).toBe('RETYPE');
+    expect((error as Error).message).toBe(
+      'Este quarto tem reservas futuras. Mova ou cancele antes de mudar o tipo.',
+    );
+    expect(await roomTypeOf(room)).toEqual({ room_type_id: h.roomTypeId, active: true });
+    const { rows } = await owner.query('select name from room where id = $1', [room]);
+    expect(rows[0].name).not.toBe('Renomeado');
+  });
+
+  it('deactivation keeps its own message (reason DEACTIVATE)', async () => {
+    const h = await hotel('deactivate-msg');
+    const today = todayIn('America/Sao_Paulo', new Date());
+    const room = await newRoom(h);
+    await book(h, room, addDays(today, 5), addDays(today, 7));
+    const error = await updateRoom(h.headers, h.slug, { id: room, active: false }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(RoomHasFutureStaysError);
+    expect((error as RoomHasFutureStaysError).reason).toBe('DEACTIVATE');
+  });
+
+  it('retyping a room with only past stays (checkout today or earlier) succeeds', async () => {
+    const h = await hotel('retype-past');
+    const today = todayIn('America/Sao_Paulo', new Date());
+    const luxo = await otherType(h);
+    const room = await newRoom(h);
+    await book(h, room, addDays(today, -10), addDays(today, -7));
+    await book(h, room, addDays(today, -2), today);
+    await expect(
+      updateRoom(h.headers, h.slug, { id: room, roomTypeId: luxo }),
+    ).resolves.toBeUndefined();
+    expect((await roomTypeOf(room))?.room_type_id).toBe(luxo);
+  });
+
+  it('setting the same type on a room with a future stay is a no-op type and succeeds', async () => {
+    const h = await hotel('retype-same');
+    const today = todayIn('America/Sao_Paulo', new Date());
+    const room = await newRoom(h);
+    await book(h, room, addDays(today, 5), addDays(today, 7));
+    await expect(
+      updateRoom(h.headers, h.slug, { id: room, roomTypeId: h.roomTypeId, name: 'Mesmo tipo' }),
+    ).resolves.toBeUndefined();
+    expect((await roomTypeOf(room))?.room_type_id).toBe(h.roomTypeId);
+  });
+});

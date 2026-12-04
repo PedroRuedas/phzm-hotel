@@ -33,10 +33,20 @@ function isFkViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2003';
 }
 
-/** Lançado ao desativar um quarto com estadias futuras ou em curso. */
+const ROOM_HAS_FUTURE_STAYS_MESSAGES = {
+  DEACTIVATE: 'Este quarto tem reservas futuras. Mova ou cancele antes de desativar.',
+  RETYPE: 'Este quarto tem reservas futuras. Mova ou cancele antes de mudar o tipo.',
+} as const;
+
+export type RoomHasFutureStaysReason = keyof typeof ROOM_HAS_FUTURE_STAYS_MESSAGES;
+
+/** Lançado ao desativar ou mudar o tipo de um quarto com estadias futuras ou em curso. */
 export class RoomHasFutureStaysError extends Error {
   readonly code = 'ROOM_HAS_FUTURE_STAYS' as const;
-  constructor(message = 'Este quarto tem reservas futuras. Mova ou cancele as reservas antes.') {
+  constructor(
+    readonly reason: RoomHasFutureStaysReason = 'DEACTIVATE',
+    message: string = ROOM_HAS_FUTURE_STAYS_MESSAGES[reason],
+  ) {
     super(message);
     this.name = 'RoomHasFutureStaysError';
   }
@@ -47,7 +57,12 @@ export class RoomHasFutureStaysError extends Error {
  * Inclui o hóspede na casa; quem sai hoje (`end_date == hoje`) já conta como passado.
  * Bloqueios não contam: são do próprio quarto e não prendem hóspede.
  */
-async function assertNoFutureStays(tx: TenantTx, tenantId: string, roomId: string) {
+async function assertNoFutureStays(
+  tx: TenantTx,
+  tenantId: string,
+  roomId: string,
+  reason: RoomHasFutureStaysReason,
+) {
   // Mesmo lock de occupy/reshape: um occupy em andamento termina antes da contagem, e um
   // que chegue depois espera esta transação e então vê o quarto inativo (RoomInactiveError).
   await lockRooms(tx, [roomId]);
@@ -60,7 +75,7 @@ async function assertNoFutureStays(tx: TenantTx, tenantId: string, roomId: strin
   const future = await tx.roomOccupancy.count({
     where: { tenantId, roomId, kind: 'STAY', active: true, endDate: { gt: toDbDate(today) } },
   });
-  if (future > 0) throw new RoomHasFutureStaysError();
+  if (future > 0) throw new RoomHasFutureStaysError(reason);
 }
 
 export class DuplicateNameError extends Error {
@@ -289,7 +304,10 @@ export async function updateRoom(
   const patch = definedOnly(parsed);
   await mapUnique(ROOM_DUPLICATE, () =>
     withTenant(tenantId, async (tx) => {
-      const current = await tx.room.findFirst({ where: { id, tenantId }, select: { id: true } });
+      const current = await tx.room.findFirst({
+        where: { id, tenantId },
+        select: { id: true, roomTypeId: true },
+      });
       if (!current) throw new NotFoundError();
       if (patch.roomTypeId) {
         const type = await tx.roomType.findFirst({
@@ -298,7 +316,11 @@ export async function updateRoom(
         });
         if (!type) throw new NotFoundError();
       }
-      if (active === false) await assertNoFutureStays(tx, tenantId, id);
+      // Estadias futuras prendem o quarto ao tipo vendido (preço, plano, lotação) e ao mapa.
+      // Desativar ou trocar o tipo exige movê-las antes; o mesmo tipo é no-op e passa.
+      const retype = patch.roomTypeId !== undefined && patch.roomTypeId !== current.roomTypeId;
+      if (active === false) await assertNoFutureStays(tx, tenantId, id, 'DEACTIVATE');
+      else if (retype) await assertNoFutureStays(tx, tenantId, id, 'RETYPE');
       await tx.room.update({
         where: { id, tenantId },
         data: {
