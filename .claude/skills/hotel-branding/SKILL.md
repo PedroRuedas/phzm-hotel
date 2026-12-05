@@ -69,7 +69,7 @@ mesmo `SignInForm` (sem o convite ao teste grátis). Depois de entrar, membro do
 ## 6. Hotel piloto
 
 `pnpm db:seed:pilot` cria, de forma idempotente, o "Hotel Líder" (`hotel-lider`, dono
-`lider@phzm.local`, senha `SEED_PILOT_PASSWORD`, padrão `lider-phzm-2026` fora de produção),
+`lider@phzm.local`, senha `SEED_PILOT_PASSWORD`, padrão `lider-phzm-2026` só com banco local),
 com os quartos e reservas do demo e a marca aplicada por `setTenantBrand`. Imprime a URL e as
 credenciais. Para outro piloto, siga o mesmo molde (`seedPilot` em
 `src/modules/demo/seed-pilot.ts`) com nome, slug, e-mail e chave próprios.

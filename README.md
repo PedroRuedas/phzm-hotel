@@ -192,7 +192,8 @@ Hotel piloto, com dados de exemplo e a marca já aplicada (idempotente):
 pnpm db:seed:pilot   # Hotel Líder: /entrar/hotel-lider, lider@phzm.local
 ```
 
-A senha é `SEED_PILOT_PASSWORD` (padrão `lider-phzm-2026`, só fora de produção). O comando
+A senha é `SEED_PILOT_PASSWORD` (padrão `lider-phzm-2026`, só com banco local: localhost, 127.0.0.1 ou ::1). Se o slug
+`hotel-lider` já for de outro dono, o comando recusa e não aplica a marca. O comando
 imprime a URL e as credenciais.
 
 ## Variáveis de ambiente

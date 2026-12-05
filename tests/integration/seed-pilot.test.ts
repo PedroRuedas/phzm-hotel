@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hotelLider } from '@/brands/hotel-lider/brand';
 import { seedPilot } from '@/modules/demo/seed-pilot';
 import { getPublicBrand } from '@/modules/tenants/public-brand';
+import { registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
 
 import { ownerUrl } from '../setup/db';
@@ -76,5 +77,54 @@ describe('seedPilot', () => {
     const second = await seedPilot(owner, options);
     expect(second).toMatchObject({ created: false, brandChanged: false });
     expect(await brandAudits()).toBe(1);
+  });
+});
+
+describe('seedPilot com slug de outro dono', () => {
+  const otherSlug = `alheio-${suffix}`;
+  const otherEmail = `alheio-${suffix}@example.com`;
+  const pilotEmail = `intruso-${suffix}@phzm.local`;
+
+  beforeAll(async () => {
+    await registerHotel({
+      ownerName: 'Outra Dona',
+      email: otherEmail,
+      password,
+      hotelName: `Pousada Alheia ${suffix}`,
+      slug: otherSlug,
+    });
+  });
+
+  afterAll(async () => {
+    await deleteTenantBySlugAsOwner(owner, otherSlug);
+    for (const e of [otherEmail, pilotEmail]) {
+      const ofUser = '(select id from "user" where email = $1)';
+      await owner.query(`delete from session where user_id in ${ofUser}`, [e]);
+      await owner.query(`delete from account where user_id in ${ofUser}`, [e]);
+      await owner.query('delete from "user" where email = $1', [e]);
+    }
+  });
+
+  it('recusa em pt-BR e não aplica a marca nem cria o usuário do piloto', async () => {
+    await expect(
+      seedPilot(owner, {
+        slug: otherSlug,
+        email: pilotEmail,
+        password,
+        hotelName: 'Hotel Líder',
+        brandKey: hotelLider.key,
+      }),
+    ).rejects.toThrow(/já existe e pertence a outro dono/);
+
+    expect(await getPublicBrand(otherSlug)).toBeNull();
+    const audits = await owner.query<{ n: number }>(
+      `select count(*)::int as n from audit_log
+       where action = 'tenant.brand_changed'
+         and tenant_id = (select id from organization where slug = $1)`,
+      [otherSlug],
+    );
+    expect(audits.rows[0]!.n).toBe(0);
+    const users = await owner.query('select 1 from "user" where email = $1', [pilotEmail]);
+    expect(users.rowCount).toBe(0);
   });
 });

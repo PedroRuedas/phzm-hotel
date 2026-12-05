@@ -1,3 +1,5 @@
+import { cache } from 'react';
+
 import { getBrand } from '@/brands/registry';
 import type { HotelBrand } from '@/brands/types';
 import { db } from '@/server/db/client';
@@ -18,8 +20,12 @@ export interface PublicBrand {
  * Usa o papel da aplicação, não o owner: o slug vira id pela função SECURITY DEFINER
  * `tenant_id_by_slug` (a mesma de `requireMembership`) e o RLS de `tenant` limita a leitura
  * àquele hotel. O web não precisa de DATABASE_URL_OWNER para isso.
+ *
+ * Memoizado por request (`cache`): `generateMetadata` e a página consultam o banco uma vez.
  */
-export async function getPublicBrand(tenantSlug: string): Promise<PublicBrand | null> {
+export const getPublicBrand = cache(async function getPublicBrand(
+  tenantSlug: string,
+): Promise<PublicBrand | null> {
   if (!isSlugFormat(tenantSlug)) return null;
 
   const rows = await db.$queryRaw<
@@ -34,4 +40,4 @@ export async function getPublicBrand(tenantSlug: string): Promise<PublicBrand | 
   if (!tenant?.brandKey) return null;
   const brand = getBrand(tenant.brandKey);
   return brand ? { tenantName: tenant.name, brand } : null;
-}
+});
