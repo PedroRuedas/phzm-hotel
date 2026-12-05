@@ -27,6 +27,9 @@ export const metadata: Metadata = {
   description:
     'Sistema de gestão para pousadas e pequenos hotéis: reservas organizadas, zero overbooking e reservas diretas com Pix e WhatsApp.',
   applicationName: APP_NAME,
+  // Declarado aqui (e não como src/app/favicon.ico, que o Next sempre injeta) para que a área
+  // e o login de um hotel com marca troquem `icons` e fiquem só com o ícone da marca.
+  icons: { icon: '/favicon.ico' },
 };
 
 export const viewport: Viewport = {

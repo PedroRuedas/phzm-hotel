@@ -67,6 +67,13 @@ function rootVar(page: Page, name: string): Promise<string> {
   );
 }
 
+/** `href` de todos os `<link rel="icon">` da página (sem a query de cache, se houver). */
+function iconHrefs(page: Page): Promise<string[]> {
+  return page
+    .locator('link[rel="icon"]')
+    .evaluateAll((links) => links.map((l) => (l.getAttribute('href') ?? '').split('?')[0]!));
+}
+
 /** Cor computada que o navegador dá a um valor CSS, para comparar com a de um elemento. */
 function computedColor(page: Page, value: string): Promise<string> {
   return page.evaluate((v) => {
@@ -123,7 +130,20 @@ test('desktop: lateral com a logo do hotel, cores da marca e favicon', async ({ 
   await expect(sidebar.getByText('P', { exact: true })).toHaveCount(0);
 
   expect(await rootVar(page, '--primary')).toBe(hotelLider.light.primary);
-  await expect(page.locator(`link[rel="icon"][href="${hotelLider.icon}"]`)).toHaveCount(1);
+  // Só o ícone da marca: nenhum favicon do Phzm competindo com ele.
+  expect(await iconHrefs(page)).toEqual([hotelLider.icon]);
+});
+
+test('favicon: login do hotel só com o da marca; /entrar com o do Phzm', async ({
+  browser,
+  baseURL,
+}) => {
+  const page = await freshPage(browser, baseURL);
+  await page.goto(`/entrar/${BRANDED.slug}`);
+  expect(await iconHrefs(page)).toEqual([hotelLider.icon]);
+  await page.goto('/entrar');
+  expect(await iconHrefs(page)).toEqual(['/favicon.ico']);
+  await page.context().close();
 });
 
 test('celular: logo no cabeçalho e a folha "Mais" (portal) com as cores da marca', async ({

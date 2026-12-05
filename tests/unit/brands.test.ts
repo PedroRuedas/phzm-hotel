@@ -136,6 +136,11 @@ describe.each(Object.values(BRANDS).map((b) => [b.key, b] as const))('marca %s',
       },
     );
 
+    // A logo usa `mix-blend-lighten` na lateral e no login: só funciona sobre fundo escuro.
+    it('sidebar é escura (L ≤ 0.35)', () => {
+      expect(parseOklch(tokens.sidebar!).l).toBeLessThanOrEqual(0.35);
+    });
+
     it('usa só cores oklch(L C H)', () => {
       for (const value of Object.values(mode === 'light' ? brand.light : brand.dark)) {
         expect(() => parseOklch(value)).not.toThrow();
