@@ -1,5 +1,8 @@
 import type { PaymentKind, PaymentMethod, PaymentStatus } from '@/generated/prisma/enums';
 import type { LocalDate } from '@/lib/dates';
+// O módulo da lista, não `payments.ts`: este arquivo vai para o cliente, e `payments.ts`
+// importa o banco. `payments.ts` reexporta a mesma constante.
+import { DESK_PAYMENT_METHODS } from '@/modules/reservations/payment-methods';
 
 import { weekdayShort } from '../../mapa/labels';
 
@@ -12,7 +15,7 @@ export const PAYMENT_METHODS: Record<PaymentMethod, string> = {
 };
 
 /** Formas que o balcão lança à mão (o Pix do Mercado Pago chega pelo provedor). */
-export const DESK_METHODS = ['CASH', 'CARD_DESK', 'PIX_MANUAL', 'TRANSFER'] as const;
+export const DESK_METHODS = DESK_PAYMENT_METHODS;
 
 export const PAYMENT_KINDS: Record<PaymentKind, string> = {
   DEPOSIT: 'Sinal',

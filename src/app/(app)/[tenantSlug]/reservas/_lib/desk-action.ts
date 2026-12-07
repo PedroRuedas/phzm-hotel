@@ -10,6 +10,7 @@ import { ZodError } from 'zod';
 import { normalizeBrPhone } from '@/lib/phone';
 import {
   type ConfirmDepositInput,
+  LateDepositPastCheckInError,
   LateDepositRoomTakenError,
 } from '@/modules/reservations/deposit';
 import type { DeskReservationInput } from '@/modules/reservations/desk';
@@ -99,7 +100,7 @@ export function translateDeskError(
     const fieldErrors = staysWithRoom(roomIds, error.roomId, 'roomId', error.message);
     return { ok: false, at, error: error.message, fieldErrors };
   }
-  if (error instanceof LateDepositRoomTakenError) {
+  if (error instanceof LateDepositRoomTakenError || error instanceof LateDepositPastCheckInError) {
     return { ok: false, at, error: error.message };
   }
   if (error instanceof ReservationCodeExhaustedError) {

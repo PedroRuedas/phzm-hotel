@@ -5,7 +5,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createRoomType } from '@/modules/inventory/inventory';
 import { cancelReservation } from '@/modules/reservations/change';
-import { LateDepositRoomTakenError, confirmDeposit } from '@/modules/reservations/deposit';
+import {
+  LateDepositPastCheckInError,
+  LateDepositRoomTakenError,
+  confirmDeposit,
+} from '@/modules/reservations/deposit';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { getReservationFolio, searchReservations } from '@/modules/reservations/folio';
 import { reservationBalance } from '@/modules/reservations/payments';
@@ -298,6 +302,81 @@ describe('confirmDeposit', () => {
     expect(after.occupancies).toEqual([false, false]);
     expect(after.payments).toEqual([]);
     expect(await audits(h.tenantId, 'reservation.deposit_confirmed')).toEqual([]);
+  });
+
+  it('EXPIRED com uma ocupação ainda ativa: reativa só as outras, sem P2002', async () => {
+    const h = await hotel('avulsa');
+    const { reservationId } = await pending(h, [await room(h), await room(h)]);
+    await expire(reservationId);
+    // Linha avulsa: uma das ocupações ficou ativa (ex.: correção manual).
+    await owner.query(
+      `update room_occupancy set active = true
+        where stay_id = (select id from stay where reservation_id = $1 order by id limit 1)`,
+      [reservationId],
+    );
+    const result = await confirmDeposit(h.headers, h.slug, {
+      reservationId,
+      method: 'PIX_MANUAL',
+    });
+    expect(result).toEqual({ reactivated: true });
+    const after = await snapshot(reservationId);
+    expect(after.status).toBe('CONFIRMED');
+    expect(after.occupancies).toEqual([true, true]);
+  });
+
+  it('EXPIRED com a entrada já passada: LateDepositPastCheckInError e nada muda', async () => {
+    const h = await hotel('passou');
+    const { reservationId } = await pending(h, [await room(h)]);
+    await expire(reservationId);
+    const before = await snapshot(reservationId);
+    // 2034-02-11 08:00 em São Paulo: a entrada (10/02) foi ontem no fuso do hotel.
+    const late = confirmDeposit(
+      h.headers,
+      h.slug,
+      { reservationId, method: 'PIX_MANUAL' },
+      { now: () => new Date('2034-02-11T11:00:00.000Z') },
+    );
+    await expect(late).rejects.toBeInstanceOf(LateDepositPastCheckInError);
+    await expect(late).rejects.toThrow(
+      'A data de entrada já passou. Devolva o Pix ao hóspede ou faça uma nova reserva.',
+    );
+    expect(await snapshot(reservationId)).toEqual(before);
+
+    // No próprio dia da entrada (fuso do hotel: 10/02 às 23:30) ainda reativa.
+    const sameDay = await confirmDeposit(
+      h.headers,
+      h.slug,
+      { reservationId, method: 'PIX_MANUAL' },
+      { now: () => new Date('2034-02-11T02:30:00.000Z') },
+    );
+    expect(sameDay).toEqual({ reactivated: true });
+  });
+
+  it('PENDING com a entrada já passada ainda confirma (o hóspede pode chegar atrasado)', async () => {
+    const h = await hotel('pend-passou');
+    const { reservationId } = await pending(h, [await room(h)]);
+    const result = await confirmDeposit(
+      h.headers,
+      h.slug,
+      { reservationId, method: 'PIX_MANUAL' },
+      { now: () => new Date('2034-02-11T11:00:00.000Z') },
+    );
+    expect(result).toEqual({ reactivated: false });
+  });
+
+  it('EXPIRED com o quarto desativado: mesma orientação do quarto tomado', async () => {
+    const h = await hotel('desativado');
+    const roomId = await room(h);
+    const { reservationId } = await pending(h, [roomId]);
+    await expire(reservationId);
+    await owner.query('update room set active = false where id = $1', [roomId]);
+    const before = await snapshot(reservationId);
+    const attempt = confirmDeposit(h.headers, h.slug, { reservationId, method: 'PIX_MANUAL' });
+    await expect(attempt).rejects.toBeInstanceOf(LateDepositRoomTakenError);
+    await expect(attempt).rejects.toThrow(
+      'O quarto foi desativado. Devolva o Pix ao hóspede ou faça uma nova reserva.',
+    );
+    expect(await snapshot(reservationId)).toEqual(before);
   });
 
   it('CANCELLED e CONFIRMED: InvalidTransitionError, sem pagamento', async () => {

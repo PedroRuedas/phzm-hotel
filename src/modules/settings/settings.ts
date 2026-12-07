@@ -66,8 +66,8 @@ const settingsFields = z.object({
 
 const settingsPatch = settingsFields.partial();
 
-/** Regra entre campos: confere o resultado da mesclagem (gravado + patch), não o patch solto. */
-const settingsRules = settingsFields.superRefine((s, ctx) => {
+/** Regras entre campos: conferem o resultado da mesclagem (gravado + patch), não o patch solto. */
+const depositRule = settingsFields.superRefine((s, ctx) => {
   if (s.depositType === 'PCT' && s.depositValue > 100) {
     ctx.addIssue({
       code: 'custom',
@@ -75,7 +75,14 @@ const settingsRules = settingsFields.superRefine((s, ctx) => {
       message: 'O percentual do sinal vai de 0 a 100.',
     });
   }
-  // Chave sem tipo (ou tipo sem chave) não serve para o hóspede pagar: os dois andam juntos.
+});
+
+/**
+ * Chave sem tipo (ou tipo sem chave) não serve para o hóspede pagar: os dois andam juntos.
+ * Só vale quando o patch mexe na chave ou no tipo: uma linha antiga com chave e sem tipo
+ * ainda grava os outros campos (a página pública já a trata como sem Pix).
+ */
+const pixRule = settingsFields.superRefine((s, ctx) => {
   if (s.pixKey !== null && s.pixKeyType === null) {
     ctx.addIssue({ code: 'custom', path: ['pixKeyType'], message: 'Escolha o tipo da chave Pix.' });
   }
@@ -142,7 +149,9 @@ export async function updateTenantSettings(
         ([key, value]) => current[key as keyof SettingsView] !== value,
       ),
     ) as SettingsPatch;
-    settingsRules.parse({ ...current, ...patch });
+    const merged = { ...current, ...patch };
+    depositRule.parse(merged);
+    if ('pixKey' in parsed || 'pixKeyType' in parsed) pixRule.parse(merged);
     if (Object.keys(patch).length === 0) return;
     await tx.tenantSettings.upsert({
       where: { tenantId },

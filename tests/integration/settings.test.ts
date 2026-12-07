@@ -189,6 +189,21 @@ describe('settings', () => {
     );
   });
 
+  it('linha antiga com chave sem tipo ainda grava outros campos', async () => {
+    const h = await hotel(`pix-legado-${Date.now().toString(36)}`);
+    await owner.query(
+      `insert into tenant_settings (tenant_id, pix_key, updated_at) values ($1, 'velha@pix.com', now())`,
+      [h.tenantId],
+    );
+    await updateTenantSettings(h.headers, h.slug, { siteHoldMinutes: 45 });
+    const view = await getTenantSettings(h.headers, h.slug);
+    expect(view).toMatchObject({ siteHoldMinutes: 45, pixKey: 'velha@pix.com', pixKeyType: null });
+    // Mexer na chave volta a exigir o par.
+    await expect(
+      updateTenantSettings(h.headers, h.slug, { pixKey: 'nova@pix.com' }),
+    ).rejects.toBeInstanceOf(ZodError);
+  });
+
   it('escolher pagamento total preserva o valor do sinal gravado', async () => {
     const h = await hotel('full');
     await updateTenantSettings(h.headers, h.slug, { depositType: 'PCT', depositValue: 40 });

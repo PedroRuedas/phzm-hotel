@@ -152,9 +152,16 @@ describe('esquema da reserva direta', () => {
       `update reservation set consent_version = '2026-12-07', consent_at = now() where id = $1`,
       [id],
     );
-    const { rows } = await owner.query('select consent_version from reservation where id = $1', [
-      id,
-    ]);
+    const { rows } = await owner.query(
+      'select consent_version, consent_at from reservation where id = $1',
+      [id],
+    );
     expect(rows[0].consent_version).toBe('2026-12-07');
+    expect(rows[0].consent_at).toBeInstanceOf(Date);
+    const guest = await owner.query('select consent_version, consent_at from guest where id = $1', [
+      h.guestId,
+    ]);
+    expect(guest.rows[0].consent_version).toBe('2026-12-07');
+    expect(guest.rows[0].consent_at).toBeInstanceOf(Date);
   });
 });
