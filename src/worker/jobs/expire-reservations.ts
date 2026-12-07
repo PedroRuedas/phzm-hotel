@@ -7,6 +7,9 @@ import type { JobDeps } from '../boss';
 export async function runExpireReservations(
   deps: JobDeps,
   ownerDb: OwnerQuery = ownerQuery(),
-): Promise<{ expired: number }> {
-  return expireDueReservations(ownerDb, deps.now());
+): Promise<{ expired: number; failed: number }> {
+  const result = await expireDueReservations(ownerDb, deps.now());
+  // As demais já expiraram; falhar aqui só faz o pg-boss registrar o problema.
+  if (result.failed > 0) throw new Error(`${result.failed} reserva(s) não puderam expirar`);
+  return result;
 }

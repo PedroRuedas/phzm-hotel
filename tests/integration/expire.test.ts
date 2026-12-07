@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createRoomType } from '@/modules/inventory/inventory';
 import { confirmDeposit } from '@/modules/reservations/deposit';
@@ -10,7 +10,9 @@ import { expireDueReservations } from '@/modules/reservations/expire';
 import { findAvailableRooms, occupy } from '@/modules/reservations/occupancy';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
+import { closeOwner } from '@/server/db/owner';
 import { withTenant } from '@/server/db/tenant';
+import { runExpireReservations } from '@/worker/jobs/expire-reservations';
 import type { LocalDate } from '@/lib/dates';
 
 import { signInHeaders } from '../setup/auth';
@@ -232,5 +234,73 @@ describe('expireDueReservations', () => {
         expect(snap.occupancies).toEqual([false]);
       }
     }
+  });
+
+  it('uma reserva com erro não trava as outras (mesmo hotel e outro hotel)', async () => {
+    const a = await hotel('poison-a');
+    const b = await hotel('poison-b');
+    const bad = await pending(a, await newRoom(a));
+    const sameTenant = await pending(a, await newRoom(a));
+    const otherTenant = await pending(b, await newRoom(b));
+    // Sem a ocupação, `release` lança NotFoundError só para esta reserva.
+    await owner.query(
+      `delete from room_occupancy where stay_id in (select id from stay where reservation_id = $1)`,
+      [bad.reservationId],
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const out = await expireDueReservations(owner, AFTER_HOLD);
+      expect(out.failed).toBe(1);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining(bad.reservationId));
+    } finally {
+      error.mockRestore();
+    }
+    expect((await snapshot(bad.reservationId)).status).toBe('PENDING');
+    expect((await snapshot(sameTenant.reservationId)).status).toBe('EXPIRED');
+    expect((await snapshot(otherTenant.reservationId)).status).toBe('EXPIRED');
+    // Limpa a reserva defeituosa para não quebrar as próximas execuções do job.
+    await owner.query(`update reservation set status = 'CANCELLED' where id = $1`, [
+      bad.reservationId,
+    ]);
+  });
+
+  it('o job de produção roda de ponta a ponta pela conexão owner (ownerQuery)', async () => {
+    const h = await hotel('prod');
+    const res = await pending(h, await newRoom(h));
+    const previous = process.env.DATABASE_URL_OWNER;
+    process.env.DATABASE_URL_OWNER = ownerUrl();
+    try {
+      const out = await runExpireReservations({ now: () => AFTER_HOLD });
+      expect(out.expired).toBeGreaterThanOrEqual(1);
+      expect(out.failed).toBe(0);
+      expect(await snapshot(res.reservationId)).toEqual({
+        status: 'EXPIRED',
+        occupancies: [false],
+      });
+    } finally {
+      await closeOwner();
+      if (previous === undefined) delete process.env.DATABASE_URL_OWNER;
+      else process.env.DATABASE_URL_OWNER = previous;
+    }
+  });
+
+  it('o job lança quando alguma reserva falhou, para o pg-boss registrar', async () => {
+    const h = await hotel('throw');
+    const bad = await pending(h, await newRoom(h));
+    await owner.query(
+      `delete from room_occupancy where stay_id in (select id from stay where reservation_id = $1)`,
+      [bad.reservationId],
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(runExpireReservations({ now: () => AFTER_HOLD }, owner)).rejects.toThrow(
+        /não puderam expirar/,
+      );
+    } finally {
+      error.mockRestore();
+    }
+    await owner.query(`update reservation set status = 'CANCELLED' where id = $1`, [
+      bad.reservationId,
+    ]);
   });
 });

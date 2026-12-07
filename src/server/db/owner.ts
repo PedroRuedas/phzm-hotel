@@ -27,3 +27,10 @@ export function ownerQuery(): OwnerQuery {
     },
   };
 }
+
+/** Encerra a conexão owner (no desligamento do worker). */
+export async function closeOwner(): Promise<void> {
+  const client = ownerClient;
+  ownerClient = undefined;
+  if (client) await client.$disconnect();
+}

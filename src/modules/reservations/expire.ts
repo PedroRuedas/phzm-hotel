@@ -51,11 +51,11 @@ async function expireOne(
   return true;
 }
 
-/** Expira as `PENDING` com prazo vencido em `now`, hotel a hotel. Devolve quantas expirou. */
+/** Expira as `PENDING` com prazo vencido em `now`, hotel a hotel. Devolve quantas expirou e quantas falharam. */
 export async function expireDueReservations(
   ownerDb: OwnerQuery,
   now: Date,
-): Promise<{ expired: number }> {
+): Promise<{ expired: number; failed: number }> {
   const { rows: tenants } = await ownerDb.query<{ tenant_id: string }>(
     `select distinct tenant_id from reservation
       where status = 'PENDING' and hold_expires_at <= $1`,
@@ -63,6 +63,7 @@ export async function expireDueReservations(
   );
 
   let expired = 0;
+  let failed = 0;
   for (const { tenant_id: tenantId } of tenants) {
     // Uma transação por reserva: uma recusa não desfaz as que já expiraram, e a trava
     // da reserva fica o mínimo possível.
@@ -76,8 +77,21 @@ export async function expireDueReservations(
          order by hold_expires_at, id`,
     );
     for (const { id } of due) {
-      if (await withTenant(tenantId, (tx) => expireOne(tx, tenantId, id, now))) expired += 1;
+      try {
+        if (await withTenant(tenantId, (tx) => expireOne(tx, tenantId, id, now))) expired += 1;
+      } catch (error) {
+        // Uma reserva com erro não pode travar a expiração das outras (nem a dos outros hotéis).
+        failed += 1;
+        console.error(
+          JSON.stringify({
+            event: 'reservation.expire_failed',
+            tenantId,
+            reservationId: id,
+            error: error instanceof Error ? error.name : 'unknown',
+          }),
+        );
+      }
     }
   }
-  return { expired };
+  return { expired, failed };
 }
