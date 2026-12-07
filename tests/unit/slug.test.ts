@@ -41,6 +41,7 @@ describe('slugs reservados x rotas do app (I3)', () => {
       'robots',
       'sitemap',
       'reservas',
+      'reservar',
       'r',
       'p',
       'icon',
