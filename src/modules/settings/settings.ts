@@ -75,6 +75,13 @@ const settingsRules = settingsFields.superRefine((s, ctx) => {
       message: 'O percentual do sinal vai de 0 a 100.',
     });
   }
+  // Chave sem tipo (ou tipo sem chave) não serve para o hóspede pagar: os dois andam juntos.
+  if (s.pixKey !== null && s.pixKeyType === null) {
+    ctx.addIssue({ code: 'custom', path: ['pixKeyType'], message: 'Escolha o tipo da chave Pix.' });
+  }
+  if (s.pixKey === null && s.pixKeyType !== null) {
+    ctx.addIssue({ code: 'custom', path: ['pixKey'], message: 'Informe a chave Pix.' });
+  }
 });
 
 export type SettingsPatch = z.input<typeof settingsPatch>;
@@ -113,8 +120,10 @@ export async function getTenantSettings(
 }
 
 /**
- * Grava só as chaves presentes no patch (`null` limpa um campo opcional). O audit lista as
- * chaves alteradas, nunca os valores (a chave Pix não pode ir para o log).
+ * Grava só as chaves presentes no patch cujo valor muda (`null` limpa um campo opcional).
+ * O audit lista as chaves alteradas, nunca os valores (a chave Pix não pode ir para o log);
+ * sem mudança, nada é gravado. Com o sinal em pagamento total, o `depositValue` gravado
+ * fica como está: voltar para percentual ou valor fixo recupera o número anterior.
  */
 export async function updateTenantSettings(
   headers: Headers,
@@ -122,10 +131,19 @@ export async function updateTenantSettings(
   rawPatch: SettingsPatch,
 ): Promise<void> {
   const { tenantId, userId } = await requireMembership(headers, tenantSlug, 'settings.manage');
-  const patch = definedOnly(settingsPatch.parse(rawPatch));
+  const parsed = definedOnly(settingsPatch.parse(rawPatch));
   await withTenant(tenantId, async (tx) => {
     const current = await getSettings(tx, tenantId);
+    const { depositValue, ...rest } = parsed;
+    const full = (parsed.depositType ?? current.depositType) === 'FULL';
+    const candidate: SettingsPatch = full || depositValue === undefined ? rest : parsed;
+    const patch = Object.fromEntries(
+      Object.entries(candidate).filter(
+        ([key, value]) => current[key as keyof SettingsView] !== value,
+      ),
+    ) as SettingsPatch;
     settingsRules.parse({ ...current, ...patch });
+    if (Object.keys(patch).length === 0) return;
     await tx.tenantSettings.upsert({
       where: { tenantId },
       create: { tenantId, ...patch },

@@ -32,10 +32,16 @@ function readSettings(form: FormData) {
   const pixKeyType = rawKeyType ? oneOf(PIX_KEY_TYPES, rawKeyType) : null;
   if (rawKeyType && !pixKeyType) f.fail('pixKeyType', FIELDS.pixKeyType);
 
-  // PCT é percentual inteiro; FIXED é em reais (vira centavos); FULL ignora o valor.
-  let depositValue = 0;
+  // PCT é percentual inteiro; FIXED é em reais (vira centavos); FULL não envia o valor, e o
+  // gravado fica para quando o hotel voltar a cobrar só uma parte.
+  let depositValue: number | undefined;
   if (depositType === 'PCT') depositValue = f.int('depositValue', FIELDS.depositValue);
   if (depositType === 'FIXED') depositValue = f.money('depositValue', { required: true }) ?? 0;
+
+  // Chave e tipo andam juntos (o serviço confere de novo).
+  const pixKey = f.optionalText('pixKey');
+  if (pixKey && !rawKeyType) f.fail('pixKeyType', 'Escolha o tipo da chave Pix.');
+  if (!pixKey && rawKeyType) f.fail('pixKey', 'Informe a chave Pix.');
 
   const input = {
     depositType: depositType ?? 'PCT',
@@ -43,7 +49,7 @@ function readSettings(form: FormData) {
     siteHoldMinutes: f.int('siteHoldMinutes', FIELDS.siteHoldMinutes),
     deskHoldHours: f.int('deskHoldHours', FIELDS.deskHoldHours),
     noShowCutoffTime: f.text('noShowCutoffTime'),
-    pixKey: f.optionalText('pixKey'),
+    pixKey,
     pixKeyType,
     pixHolderName: f.optionalText('pixHolderName'),
     whatsappContact: f.optionalText('whatsappContact'),

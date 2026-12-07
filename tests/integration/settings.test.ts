@@ -154,6 +154,56 @@ describe('settings', () => {
     expect(JSON.stringify(rows[0])).not.toContain('segredo-pix-12345');
   });
 
+  it('o audit lista só o que mudou e não grava nada se nada mudou', async () => {
+    const h = await hotel('audit-diff');
+    const all = { ...SETTINGS_DEFAULTS, deskHoldHours: 24, siteHoldMinutes: 45 };
+    await updateTenantSettings(h.headers, h.slug, all);
+    await updateTenantSettings(h.headers, h.slug, all);
+    await updateTenantSettings(h.headers, h.slug, { ...all, deskHoldHours: 12 });
+    const { rows } = await owner.query<{ metadata: { fields: string[] } }>(
+      `select metadata from audit_log where tenant_id = $1 and action = 'settings.updated'
+        order by created_at`,
+      [h.tenantId],
+    );
+    expect(rows.map((r) => r.metadata.fields)).toEqual([['siteHoldMinutes'], ['deskHoldHours']]);
+  });
+
+  it('chave Pix e tipo vão juntos', async () => {
+    const h = await hotel('pix-par');
+    const onlyKey = updateTenantSettings(h.headers, h.slug, { pixKey: 'pix@pousada.com' });
+    await expect(onlyKey).rejects.toBeInstanceOf(ZodError);
+    await expect(onlyKey).rejects.toMatchObject({
+      issues: [
+        expect.objectContaining({ path: ['pixKeyType'], message: 'Escolha o tipo da chave Pix.' }),
+      ],
+    });
+    await expect(
+      updateTenantSettings(h.headers, h.slug, { pixKeyType: 'EMAIL' }),
+    ).rejects.toMatchObject({
+      issues: [expect.objectContaining({ path: ['pixKey'], message: 'Informe a chave Pix.' })],
+    });
+    await updateTenantSettings(h.headers, h.slug, { pixKey: 'a@b.com', pixKeyType: 'EMAIL' });
+    // Limpar só a chave deixaria o tipo solto.
+    await expect(updateTenantSettings(h.headers, h.slug, { pixKey: null })).rejects.toBeInstanceOf(
+      ZodError,
+    );
+  });
+
+  it('escolher pagamento total preserva o valor do sinal gravado', async () => {
+    const h = await hotel('full');
+    await updateTenantSettings(h.headers, h.slug, { depositType: 'PCT', depositValue: 40 });
+    await updateTenantSettings(h.headers, h.slug, { depositType: 'FULL', depositValue: 0 });
+    expect(await getTenantSettings(h.headers, h.slug)).toMatchObject({
+      depositType: 'FULL',
+      depositValue: 40,
+    });
+    await updateTenantSettings(h.headers, h.slug, { depositType: 'PCT' });
+    expect(await getTenantSettings(h.headers, h.slug)).toMatchObject({
+      depositType: 'PCT',
+      depositValue: 40,
+    });
+  });
+
   it('o CHECK do banco recusa PCT 101 (insert cru pela conexão owner)', async () => {
     const h = await hotel('check');
     await expect(
