@@ -1,0 +1,831 @@
+'use client';
+
+import {
+  BedDouble,
+  CalendarDays,
+  Check,
+  Lock,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+  TriangleAlert,
+  Users,
+} from 'lucide-react';
+import { type FormEvent, useEffect, useId, useRef, useState, useTransition } from 'react';
+
+import { describePolicy } from '@/app/(app)/[tenantSlug]/reservas/_lib/policy-text';
+import { policyLabel } from '@/app/(app)/[tenantSlug]/tarifas/labels';
+import { CheckboxField } from '@/components/form/checkbox-field';
+import { FieldErrorText } from '@/components/form/field-error-text';
+import { FormAlert } from '@/components/form/form-alert';
+import { SelectField } from '@/components/form/select-field';
+import { SubmitButton } from '@/components/form/submit-button';
+import { TextField } from '@/components/form/text-field';
+import { Button } from '@/components/ui/button';
+import { addDays, type LocalDate } from '@/lib/dates';
+import { formatBRL } from '@/lib/money';
+import { cn } from '@/lib/utils';
+import { CONSENT_VERSION } from '@/modules/booking/consent';
+import type { SearchPlan, SearchResult, SearchRoomType } from '@/modules/booking/public-search';
+import { MAX_PUBLIC_STAYS } from '@/modules/reservations/limits';
+import { type DepositPolicy, depositFor } from '@/modules/settings/deposit';
+
+import { nightsLabel, peopleLabel, stayDate } from './_lib/format';
+import {
+  type BookingField,
+  createReservationAction,
+  searchAction,
+  type SearchActionResult,
+} from './actions';
+
+interface CartItem {
+  key: string;
+  roomTypeId: string;
+  roomTypeName: string;
+  ratePlanId: string;
+  planName: string;
+  roomId?: string;
+  unitName?: string;
+  checkIn: LocalDate;
+  checkOut: LocalDate;
+  adults: number;
+  children: number;
+  nights: number;
+  total: number;
+  policy: SearchPlan['policy'];
+}
+
+interface Query {
+  checkIn: string;
+  checkOut: string;
+  adults: string;
+  children: string;
+}
+
+const ADULT_OPTIONS = Array.from({ length: 10 }, (_, i) => ({
+  value: String(i + 1),
+  label: i === 0 ? '1 adulto' : `${i + 1} adultos`,
+}));
+const CHILD_OPTIONS = Array.from({ length: 7 }, (_, i) => ({
+  value: String(i),
+  label: i === 0 ? 'Nenhuma' : i === 1 ? '1 criança' : `${i} crianças`,
+}));
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function initialQuery(
+  today: LocalDate,
+  initial: Partial<Record<keyof Query, string | undefined>>,
+): Query {
+  const checkIn = initial.checkIn && DATE.test(initial.checkIn) ? initial.checkIn : '';
+  const checkOut = initial.checkOut && DATE.test(initial.checkOut) ? initial.checkOut : '';
+  const adults = ADULT_OPTIONS.some((o) => o.value === initial.adults) ? initial.adults! : '2';
+  const children = CHILD_OPTIONS.some((o) => o.value === initial.children)
+    ? initial.children!
+    : '0';
+  return {
+    checkIn: checkIn && checkIn >= today ? checkIn : '',
+    checkOut,
+    adults,
+    children,
+  };
+}
+
+/**
+ * Fluxo do hóspede numa página só: datas e pessoas → quartos com preço → carrinho (até 5
+ * quartos, cada um com as datas da busca em que entrou) → dados e consentimento → criar.
+ * O preço mostrado é só vitrine: o servidor recalcula tudo ao criar.
+ */
+export function BookingFlow({
+  tenantSlug,
+  today,
+  deposit,
+  holdMinutes,
+  initial,
+}: {
+  tenantSlug: string;
+  today: LocalDate;
+  deposit: DepositPolicy;
+  holdMinutes: number;
+  initial: Partial<Record<keyof Query, string | undefined>>;
+}) {
+  const [query, setQuery] = useState<Query>(() => initialQuery(today, initial));
+  const [search, setSearch] = useState<SearchActionResult | null>(null);
+  const [searching, startSearch] = useTransition();
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [justAdded, setJustAdded] = useState<string | null>(null);
+  const resultsRef = useRef<HTMLHeadingElement>(null);
+  const autoSearched = useRef(false);
+
+  function runSearch(q: Query, focusResults: boolean) {
+    startSearch(async () => {
+      const outcome = await searchAction(tenantSlug, {
+        checkIn: q.checkIn,
+        checkOut: q.checkOut,
+        adults: Number(q.adults),
+        children: Number(q.children),
+      });
+      setSearch(outcome);
+      if (focusResults && outcome.ok) {
+        requestAnimationFrame(() => resultsRef.current?.focus());
+      }
+    });
+  }
+
+  // Datas vindas da URL (botão "Reservar" do site do hotel): já abre com os quartos.
+  useEffect(() => {
+    if (autoSearched.current) return;
+    autoSearched.current = true;
+    if (query.checkIn && query.checkOut) runSearch(query, false);
+    // Só na montagem.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function onSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    runSearch(query, true);
+  }
+
+  function setCheckIn(value: string) {
+    setQuery((q) => {
+      const next = { ...q, checkIn: value };
+      // Saída antes da nova entrada: puxa para a noite seguinte.
+      if (DATE.test(value) && (!q.checkOut || q.checkOut <= value)) {
+        next.checkOut = addDays(value as LocalDate, 1);
+      }
+      return next;
+    });
+  }
+
+  function addToCart(
+    type: SearchRoomType,
+    plan: SearchPlan,
+    result: SearchResult,
+    unit?: { roomId: string; name: string },
+  ) {
+    const item: CartItem = {
+      key: `${type.roomTypeId}:${plan.ratePlanId}:${unit?.roomId ?? ''}:${result.checkIn}:${Date.now()}`,
+      roomTypeId: type.roomTypeId,
+      roomTypeName: type.name,
+      ratePlanId: plan.ratePlanId,
+      planName: plan.name,
+      ...(unit ? { roomId: unit.roomId, unitName: unit.name } : {}),
+      checkIn: result.checkIn,
+      checkOut: result.checkOut,
+      adults: result.adults,
+      children: result.children,
+      nights: plan.nights,
+      total: plan.total,
+      policy: plan.policy,
+    };
+    setCart((c) => [...c, item]);
+    setJustAdded(type.roomTypeId);
+  }
+
+  const result = search?.ok ? search.result : null;
+  const cartTotal = cart.reduce((sum, i) => sum + i.total, 0);
+  const cartDeposit = depositFor(cartTotal, deposit);
+  const cartFull = cart.length >= MAX_PUBLIC_STAYS;
+
+  return (
+    <div className="flex flex-col gap-10">
+      <SearchForm
+        today={today}
+        query={query}
+        setQuery={setQuery}
+        setCheckIn={setCheckIn}
+        onSubmit={onSearch}
+        searching={searching}
+        outcome={search}
+      />
+
+      <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
+        <div className="flex min-w-0 flex-col gap-6">
+          {result ? (
+            <Results
+              result={result}
+              headingRef={resultsRef}
+              cart={cart}
+              cartFull={cartFull}
+              justAdded={justAdded}
+              onAdd={addToCart}
+            />
+          ) : (
+            <Welcome />
+          )}
+        </div>
+
+        <aside className="flex flex-col gap-6 lg:sticky lg:top-6">
+          <Cart
+            cart={cart}
+            total={cartTotal}
+            deposit={cartDeposit}
+            holdMinutes={holdMinutes}
+            onRemove={(key) => setCart((c) => c.filter((i) => i.key !== key))}
+          />
+          {cart.length > 0 ? (
+            <GuestForm
+              tenantSlug={tenantSlug}
+              cart={cart}
+              deposit={cartDeposit}
+              holdMinutes={holdMinutes}
+              onStale={() => {
+                if (query.checkIn && query.checkOut) runSearch(query, false);
+              }}
+            />
+          ) : null}
+        </aside>
+      </div>
+
+      {cart.length > 0 ? <MobileCartBar count={cart.length} total={cartTotal} /> : null}
+    </div>
+  );
+}
+
+function SearchForm({
+  today,
+  query,
+  setQuery,
+  setCheckIn,
+  onSubmit,
+  searching,
+  outcome,
+}: {
+  today: LocalDate;
+  query: Query;
+  setQuery: (update: (q: Query) => Query) => void;
+  setCheckIn: (value: string) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  searching: boolean;
+  outcome: SearchActionResult | null;
+}) {
+  const failure = outcome && !outcome.ok ? outcome : null;
+  const fieldErrors = failure?.fieldErrors ?? {};
+  const hasFieldError = Boolean(fieldErrors.checkIn || fieldErrors.checkOut);
+  const minCheckOut = DATE.test(query.checkIn) ? addDays(query.checkIn as LocalDate, 1) : today;
+
+  return (
+    <form
+      role="search"
+      aria-label="Buscar quartos"
+      onSubmit={onSubmit}
+      noValidate
+      className="relative z-10 -mt-6 flex flex-col gap-5 rounded-2xl border border-border bg-card p-5 sm:-mt-8 sm:p-6"
+    >
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-[1fr_1fr_1fr_1fr_auto] lg:items-end">
+        <TextField
+          label="Entrada"
+          name="checkIn"
+          type="date"
+          required
+          min={today}
+          value={query.checkIn}
+          onChange={(e) => setCheckIn(e.target.value)}
+          error={fieldErrors.checkIn}
+          className="tabular-nums"
+        />
+        <TextField
+          label="Saída"
+          name="checkOut"
+          type="date"
+          required
+          min={minCheckOut}
+          value={query.checkOut}
+          onChange={(e) => {
+            const value = e.target.value;
+            setQuery((q) => ({ ...q, checkOut: value }));
+          }}
+          error={fieldErrors.checkOut}
+          className="tabular-nums"
+        />
+        <SelectField
+          label="Adultos"
+          name="adults"
+          options={ADULT_OPTIONS}
+          value={query.adults}
+          onChange={(e) => {
+            const value = e.target.value;
+            setQuery((q) => ({ ...q, adults: value }));
+          }}
+        />
+        <SelectField
+          label="Crianças"
+          name="children"
+          options={CHILD_OPTIONS}
+          value={query.children}
+          onChange={(e) => {
+            const value = e.target.value;
+            setQuery((q) => ({ ...q, children: value }));
+          }}
+        />
+        <SubmitButton
+          pending={searching}
+          pendingLabel="Buscando..."
+          size="lg"
+          className="col-span-2 w-full lg:col-span-1 lg:h-11 lg:w-auto"
+        >
+          <Search aria-hidden="true" />
+          Ver quartos
+        </SubmitButton>
+      </div>
+      <p className="-mt-1 text-sm text-muted-foreground">Pessoas por quarto.</p>
+      {failure && !hasFieldError ? <FormAlert>{failure.error}</FormAlert> : null}
+    </form>
+  );
+}
+
+function Welcome() {
+  return (
+    <div className="flex flex-col gap-3 rounded-2xl border border-dashed border-border px-6 py-12 text-center">
+      <CalendarDays aria-hidden="true" className="mx-auto size-8 text-primary" />
+      <h2 className="font-heading text-2xl font-semibold tracking-tight">
+        Escolha as datas da sua estadia
+      </h2>
+      <p className="mx-auto max-w-md text-base leading-relaxed text-pretty text-muted-foreground">
+        Mostramos os quartos livres com o preço total, já com as diárias das datas escolhidas. Você
+        reserva direto com o hotel e garante com um sinal por Pix.
+      </p>
+    </div>
+  );
+}
+
+function Results({
+  result,
+  headingRef,
+  cart,
+  cartFull,
+  justAdded,
+  onAdd,
+}: {
+  result: SearchResult;
+  headingRef: React.Ref<HTMLHeadingElement>;
+  cart: CartItem[];
+  cartFull: boolean;
+  justAdded: string | null;
+  onAdd: (
+    type: SearchRoomType,
+    plan: SearchPlan,
+    result: SearchResult,
+    unit?: { roomId: string; name: string },
+  ) => void;
+}) {
+  const nights = result.roomTypes[0]?.plans[0]?.nights;
+  return (
+    <section aria-labelledby="resultados" className="flex flex-col gap-5">
+      <header className="flex flex-col gap-1">
+        <h2
+          id="resultados"
+          ref={headingRef}
+          tabIndex={-1}
+          className="font-heading text-2xl font-semibold tracking-tight outline-none sm:text-3xl"
+        >
+          {result.roomTypes.length === 0 ? 'Nenhum quarto livre nessas datas' : 'Quartos livres'}
+        </h2>
+        <p className="text-sm text-muted-foreground tabular-nums">
+          {stayDate(result.checkIn)} → {stayDate(result.checkOut)}
+          {nights ? ` · ${nightsLabel(nights)}` : ''} ·{' '}
+          {peopleLabel(result.adults, result.children)} por quarto
+        </p>
+      </header>
+      {result.roomTypes.length === 0 ? (
+        <p className="rounded-2xl bg-muted px-5 py-6 text-base leading-relaxed text-muted-foreground">
+          Tente outras datas ou menos pessoas por quarto. Se preferir, fale com o hotel pelo
+          WhatsApp.
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-5">
+          {result.roomTypes.map((type) => {
+            const inCart = cart.filter(
+              (i) =>
+                i.roomTypeId === type.roomTypeId &&
+                i.checkIn < result.checkOut &&
+                result.checkIn < i.checkOut,
+            );
+            return (
+              <li key={type.roomTypeId}>
+                <RoomTypeCard
+                  type={type}
+                  result={result}
+                  inCart={inCart}
+                  cartFull={cartFull}
+                  added={justAdded === type.roomTypeId}
+                  onAdd={onAdd}
+                />
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function RoomTypeCard({
+  type,
+  result,
+  inCart,
+  cartFull,
+  added,
+  onAdd,
+}: {
+  type: SearchRoomType;
+  result: SearchResult;
+  inCart: CartItem[];
+  cartFull: boolean;
+  added: boolean;
+  onAdd: (
+    type: SearchRoomType,
+    plan: SearchPlan,
+    result: SearchResult,
+    unit?: { roomId: string; name: string },
+  ) => void;
+}) {
+  const titleId = useId();
+  const unitId = useId();
+  const taken = new Set(inCart.map((i) => i.roomId).filter(Boolean));
+  const freeUnits = (type.units ?? []).filter((u) => !taken.has(u.roomId));
+  const [unit, setUnit] = useState<string>('');
+  const chosenUnit = freeUnits.find((u) => u.roomId === unit) ?? freeUnits[0];
+  const left = type.available - inCart.length;
+  const photo = type.photos[0];
+
+  return (
+    <article
+      aria-labelledby={titleId}
+      className="overflow-hidden rounded-2xl border border-border bg-card sm:grid sm:grid-cols-[12rem_minmax(0,1fr)]"
+    >
+      {photo ? (
+        // Fotos são URLs do próprio hotel (sem domínio fixo para o otimizador do Next).
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={photo}
+          alt={`Foto do quarto ${type.name}`}
+          loading="lazy"
+          className="aspect-[16/10] w-full bg-muted object-cover sm:aspect-auto sm:h-full"
+        />
+      ) : (
+        <div
+          aria-hidden="true"
+          className="hidden bg-[radial-gradient(circle_at_30%_20%,color-mix(in_oklch,var(--primary),transparent_82%),transparent_60%)] bg-muted sm:grid sm:place-items-center"
+        >
+          <BedDouble className="size-10 text-primary/60" />
+        </div>
+      )}
+      <div className="flex flex-col gap-4 p-5 sm:p-6">
+        <div className="flex flex-col gap-1.5">
+          <h3 id={titleId} className="font-heading text-2xl font-semibold tracking-tight">
+            {type.name}
+          </h3>
+          <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+              <Users aria-hidden="true" className="size-4" />
+              Até {type.maxOccupancy} {type.maxOccupancy === 1 ? 'pessoa' : 'pessoas'}
+            </span>
+            {left > 0 && left <= 2 ? (
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                <TriangleAlert aria-hidden="true" className="size-4 text-warning-foreground" />
+                {left === 1 ? 'Último quarto livre' : `Últimos ${left} quartos livres`}
+              </span>
+            ) : null}
+          </p>
+          {type.description ? (
+            <p className="text-base leading-relaxed text-pretty text-muted-foreground">
+              {type.description}
+            </p>
+          ) : null}
+        </div>
+
+        {type.guestPicksUnit && freeUnits.length > 0 ? (
+          <div className="flex flex-col gap-2">
+            <label htmlFor={unitId} className="text-sm font-medium">
+              Escolha o quarto
+            </label>
+            <select
+              id={unitId}
+              value={chosenUnit?.roomId ?? ''}
+              onChange={(e) => setUnit(e.target.value)}
+              className="h-11 w-full rounded-lg border border-input bg-card px-3 text-base text-foreground sm:max-w-xs dark:bg-input/30"
+            >
+              {freeUnits.map((u) => (
+                <option key={u.roomId} value={u.roomId}>
+                  {u.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+
+        <ul className="flex flex-col divide-y divide-border border-t border-border">
+          {type.plans.map((plan) => {
+            const blocked = plan.minStayViolated
+              ? `Estadia mínima de ${plan.minStay} noites nessas datas.`
+              : left <= 0 || (type.guestPicksUnit && !chosenUnit)
+                ? 'Todos os quartos livres deste tipo já estão na sua reserva.'
+                : cartFull
+                  ? `Até ${MAX_PUBLIC_STAYS} quartos por reserva.`
+                  : null;
+            return (
+              <li key={plan.ratePlanId} className="flex flex-col gap-3 pt-4">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <p className="text-[0.9375rem] font-medium">{plan.name}</p>
+                  <p className="inline-flex items-start gap-1.5 text-sm text-muted-foreground">
+                    <ShieldCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                    {policyLabel(plan.policy)}
+                  </p>
+                </div>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
+                  <p className="flex items-baseline gap-2 whitespace-nowrap sm:flex-col sm:gap-0">
+                    <span className="text-2xl font-semibold tracking-tight tabular-nums">
+                      {formatBRL(plan.total)}
+                    </span>
+                    <span className="text-sm text-muted-foreground">
+                      total, {nightsLabel(plan.nights)}
+                    </span>
+                  </p>
+                  {blocked ? (
+                    <p className="text-sm text-muted-foreground sm:max-w-56 sm:text-right">
+                      {blocked}
+                    </p>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant={added ? 'outline' : 'default'}
+                      onClick={() =>
+                        onAdd(type, plan, result, type.guestPicksUnit ? chosenUnit : undefined)
+                      }
+                      className="w-full shrink-0 sm:w-auto"
+                      aria-label={`${added ? 'Adicionar mais um' : 'Adicionar'}: ${type.name}, ${plan.name}`}
+                    >
+                      {added ? <Check aria-hidden="true" /> : <Plus aria-hidden="true" />}
+                      {added ? 'Adicionar mais um' : 'Adicionar'}
+                    </Button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </article>
+  );
+}
+
+function Cart({
+  cart,
+  total,
+  deposit,
+  holdMinutes,
+  onRemove,
+}: {
+  cart: CartItem[];
+  total: number;
+  deposit: number;
+  holdMinutes: number;
+  onRemove: (key: string) => void;
+}) {
+  return (
+    <section
+      id="sua-reserva"
+      aria-labelledby="sua-reserva-titulo"
+      className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 sm:p-6"
+    >
+      <h2 id="sua-reserva-titulo" className="font-heading text-xl font-semibold tracking-tight">
+        Sua reserva
+      </h2>
+      {cart.length === 0 ? (
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          Os quartos que você escolher aparecem aqui. Dá para juntar até {MAX_PUBLIC_STAYS} quartos
+          na mesma reserva.
+        </p>
+      ) : (
+        <>
+          <ul className="flex flex-col divide-y divide-border">
+            {cart.map((item) => (
+              <li key={item.key} className="flex items-start gap-3 py-3 first:pt-0">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <p className="font-medium">
+                    {item.roomTypeName}
+                    {item.unitName ? ` · ${item.unitName}` : ''}
+                  </p>
+                  <p className="text-sm text-muted-foreground tabular-nums">
+                    {stayDate(item.checkIn)} → {stayDate(item.checkOut)}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    {peopleLabel(item.adults, item.children)} · {item.planName}
+                  </p>
+                  <p className="text-sm font-medium tabular-nums">{formatBRL(item.total)}</p>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => onRemove(item.key)}
+                  aria-label={`Remover ${item.roomTypeName}`}
+                  className="-mr-2 text-muted-foreground"
+                >
+                  <Trash2 aria-hidden="true" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <dl className="flex flex-col gap-2 border-t border-border pt-4 text-sm">
+            <div className="flex items-baseline justify-between gap-4">
+              <dt className="text-muted-foreground">Total da estadia</dt>
+              <dd className="font-medium tabular-nums">{formatBRL(total)}</dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4">
+              <dt className="font-medium">Sinal por Pix para garantir</dt>
+              <dd className="text-lg font-semibold text-primary tabular-nums">
+                {formatBRL(deposit)}
+              </dd>
+            </div>
+            {total > deposit ? (
+              <div className="flex items-baseline justify-between gap-4">
+                <dt className="text-muted-foreground">Restante, pago no hotel</dt>
+                <dd className="tabular-nums">{formatBRL(total - deposit)}</dd>
+              </div>
+            ) : null}
+          </dl>
+          <p className="flex items-start gap-2 text-sm text-muted-foreground">
+            <Lock aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            Os quartos ficam separados para você por {holdMinutes} minutos enquanto paga o sinal.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+function GuestForm({
+  tenantSlug,
+  cart,
+  deposit,
+  holdMinutes,
+  onStale,
+}: {
+  tenantSlug: string;
+  cart: CartItem[];
+  deposit: number;
+  holdMinutes: number;
+  onStale: () => void;
+}) {
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<BookingField, string>>>({});
+  const consentErrorId = useId();
+  const policies = [...new Map(cart.map((i) => [JSON.stringify(i.policy), i.policy])).values()].map(
+    describePolicy,
+  );
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const text = (name: string) => String(form.get(name) ?? '').trim();
+    const consent = form.get('consent') === 'on';
+    startTransition(async () => {
+      const outcome = await createReservationAction(tenantSlug, {
+        guest: { name: text('name'), phone: text('phone'), email: text('email') },
+        items: cart.map((i) => ({
+          roomTypeId: i.roomTypeId,
+          ratePlanId: i.ratePlanId,
+          ...(i.roomId ? { roomId: i.roomId } : {}),
+          checkIn: i.checkIn,
+          checkOut: i.checkOut,
+          adults: i.adults,
+          children: i.children,
+        })),
+        // `literal(true)` no servidor: sem o aceite, a recusa volta no campo.
+        consent: consent as true,
+      });
+      // Só volta quando não criou (em sucesso, o servidor redireciona).
+      if (outcome) {
+        setFieldErrors(outcome.fieldErrors ?? {});
+        setError(outcome.error);
+        if (outcome.stale) onStale();
+      }
+    });
+  }
+
+  const showAlert = error && Object.keys(fieldErrors).length === 0;
+
+  return (
+    <form
+      id="seus-dados"
+      aria-label="Seus dados"
+      onSubmit={onSubmit}
+      noValidate
+      className="flex scroll-mt-6 flex-col gap-5 rounded-2xl border border-border bg-card p-5 sm:p-6"
+    >
+      <div className="flex flex-col gap-1">
+        <h2 className="font-heading text-xl font-semibold tracking-tight">Seus dados</h2>
+        <p className="text-sm text-muted-foreground">
+          Para o hotel confirmar a reserva e falar com você.
+        </p>
+      </div>
+      {showAlert ? <FormAlert>{error}</FormAlert> : null}
+      <TextField
+        label="Nome completo"
+        name="name"
+        autoComplete="name"
+        required
+        maxLength={120}
+        error={fieldErrors.name}
+      />
+      <TextField
+        label="WhatsApp"
+        name="phone"
+        type="tel"
+        inputMode="tel"
+        autoComplete="tel"
+        required
+        placeholder="(11) 98765-4321"
+        description="Com DDD."
+        error={fieldErrors.phone}
+      />
+      <TextField
+        label="E-mail"
+        name="email"
+        type="email"
+        inputMode="email"
+        autoComplete="email"
+        required
+        maxLength={254}
+        error={fieldErrors.email}
+      />
+
+      <div className="flex flex-col gap-3 rounded-xl bg-muted/70 p-4 text-sm leading-relaxed">
+        <div className="flex flex-col gap-1">
+          <p className="font-medium">Política de cancelamento</p>
+          {policies.map((p) => (
+            <p key={p} className="text-muted-foreground">
+              {p}
+            </p>
+          ))}
+        </div>
+        <div className="flex flex-col gap-1">
+          <p className="font-medium">Privacidade</p>
+          <p className="text-muted-foreground">
+            Seu nome, WhatsApp e e-mail ficam com o hotel e são usados só para esta reserva e para
+            falar com você sobre ela. Você pode pedir ao hotel para corrigir ou apagar seus dados.
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <CheckboxField
+          name="consent"
+          label="Li e aceito a política de cancelamento e a de privacidade."
+          aria-invalid={fieldErrors.consent ? true : undefined}
+          aria-describedby={fieldErrors.consent ? consentErrorId : undefined}
+          data-consent-version={CONSENT_VERSION}
+        />
+        {fieldErrors.consent ? (
+          <FieldErrorText id={consentErrorId}>{fieldErrors.consent}</FieldErrorText>
+        ) : null}
+      </div>
+
+      <SubmitButton pending={pending} pendingLabel="Reservando..." size="lg" className="w-full">
+        Reservar e pagar o sinal
+      </SubmitButton>
+      <p className="text-center text-sm text-balance text-muted-foreground">
+        Na próxima tela, a chave Pix para pagar {formatBRL(deposit)}. Você tem {holdMinutes}{' '}
+        minutos.
+      </p>
+    </form>
+  );
+}
+
+/** Celular: resumo do carrinho preso ao rodapé, até o formulário aparecer na tela. */
+function MobileCartBar({ count, total }: { count: number; total: number }) {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    const target = document.getElementById('seus-dados');
+    if (!target) return;
+    const observer = new IntersectionObserver(([entry]) => setHidden(entry!.isIntersecting));
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div
+      className={cn(
+        'fixed inset-x-0 bottom-0 z-20 border-t border-border bg-card/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] lg:hidden',
+        hidden && 'pointer-events-none translate-y-full',
+      )}
+      aria-hidden={hidden || undefined}
+    >
+      <div className="mx-auto flex max-w-5xl items-center justify-between gap-4">
+        <p className="flex flex-col">
+          <span className="text-sm text-muted-foreground">
+            {count === 1 ? '1 quarto' : `${count} quartos`}
+          </span>
+          <span className="text-lg font-semibold tabular-nums">{formatBRL(total)}</span>
+        </p>
+        <Button asChild size="lg" tabIndex={hidden ? -1 : undefined}>
+          <a href="#seus-dados">Continuar</a>
+        </Button>
+      </div>
+    </div>
+  );
+}
