@@ -17,7 +17,10 @@ import { withTenant, type TenantTx } from '@/server/db/tenant';
 import { InvalidTransitionError, lockReservation, mapped } from './shared';
 
 /** Teto do `int4` da coluna `amount`: acima disso o banco recusaria com erro cru. */
-const MAX_AMOUNT = 2_147_483_647;
+export const MAX_AMOUNT = 2_147_483_647;
+
+/** Formas que o balcão lança à mão (o `PIX_MP` chega pelo provedor). */
+export const DESK_PAYMENT_METHODS = ['CASH', 'CARD_DESK', 'PIX_MANUAL', 'TRANSFER'] as const;
 
 /** Recebe pagamento: antes, durante e depois da estadia, e a multa de não comparecimento. */
 export const PAYABLE: readonly ReservationStatus[] = [
@@ -30,7 +33,7 @@ export const PAYABLE: readonly ReservationStatus[] = [
 
 const deskPaymentInput = z.object({
   reservationId: z.uuid(),
-  method: z.enum(['CASH', 'CARD_DESK', 'PIX_MANUAL', 'TRANSFER']),
+  method: z.enum(DESK_PAYMENT_METHODS),
   kind: z.enum(['DEPOSIT', 'BALANCE', 'EXTRA']),
   /** Centavos. */
   amount: z.number().int().positive().max(MAX_AMOUNT),

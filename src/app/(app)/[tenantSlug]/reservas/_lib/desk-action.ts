@@ -8,6 +8,10 @@ import { revalidatePath } from 'next/cache';
 import { ZodError } from 'zod';
 
 import { normalizeBrPhone } from '@/lib/phone';
+import {
+  type ConfirmDepositInput,
+  LateDepositRoomTakenError,
+} from '@/modules/reservations/deposit';
 import type { DeskReservationInput } from '@/modules/reservations/desk';
 import { ReservationCodeExhaustedError } from '@/modules/reservations/desk';
 import { MAX_STAYS } from '@/modules/reservations/limits';
@@ -95,6 +99,9 @@ export function translateDeskError(
     const fieldErrors = staysWithRoom(roomIds, error.roomId, 'roomId', error.message);
     return { ok: false, at, error: error.message, fieldErrors };
   }
+  if (error instanceof LateDepositRoomTakenError) {
+    return { ok: false, at, error: error.message };
+  }
   if (error instanceof ReservationCodeExhaustedError) {
     return { ok: false, at, error: error.message };
   }
@@ -180,6 +187,7 @@ export function readDeskReservation(form: FormData): DeskReservationInput {
     guest: { name, phone: phone ?? undefined, email: f.text('guest.email') },
     stays,
     notes: f.text('notes'),
+    awaitDeposit: f.checked('awaitDeposit'),
   };
 }
 
@@ -211,6 +219,20 @@ export function readPayment(form: FormData): DeskPaymentInput {
     method: f.text('method') as DeskPaymentInput['method'],
     kind: f.text('kind') as DeskPaymentInput['kind'],
     amount: amount ?? 0,
+  };
+  f.done();
+  return input;
+}
+
+/** Confirmar o sinal: forma e valor em reais (vazio: o sinal combinado na reserva). */
+export function readConfirmDeposit(form: FormData): ConfirmDepositInput {
+  const f = new FormReader(form);
+  const amount = f.money('amount', { required: false });
+  if (amount === 0) f.fail('amount', FIELD_MESSAGES.amount!);
+  const input = {
+    reservationId: f.text('reservationId'),
+    method: f.text('method') as ConfirmDepositInput['method'],
+    ...(amount ? { amount } : {}),
   };
   f.done();
   return input;

@@ -3,6 +3,7 @@
 import { Plus } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
+import { CheckboxField } from '@/components/form/checkbox-field';
 import { FormAlert } from '@/components/form/form-alert';
 import { SubmitButton } from '@/components/form/submit-button';
 import { TextField } from '@/components/form/text-field';
@@ -28,10 +29,13 @@ export function NewReservationForm({
   tenantSlug,
   roomTypes,
   prefill,
+  deskHoldHours,
 }: {
   tenantSlug: string;
   roomTypes: readonly DeskRoomType[];
   prefill: NewReservationPrefill;
+  /** Horas que a reserva aguardando sinal segura o quarto. */
+  deskHoldHours: number;
 }) {
   const nextKey = useRef(1);
   const [stays, setStays] = useState<StayDraft[]>(() => [initialDraft(0, roomTypes, prefill)]);
@@ -184,6 +188,11 @@ export function NewReservationForm({
           {stays.length === 1 ? '1 quarto' : `${stays.length} quartos`}. O preço fica gravado na
           reserva; pagamentos entram depois, na ficha.
         </p>
+        <CheckboxField
+          name="awaitDeposit"
+          label={`Aguardar sinal (segura o quarto por ${deskHoldHours === 1 ? '1 hora' : `${deskHoldHours} horas`})`}
+          description="A reserva fica aguardando o sinal. Sem a confirmação no prazo, ela expira e o quarto volta para a venda."
+        />
         <SubmitButton pending={pending} pendingLabel="Criando reserva..." className="w-full">
           Criar reserva
         </SubmitButton>

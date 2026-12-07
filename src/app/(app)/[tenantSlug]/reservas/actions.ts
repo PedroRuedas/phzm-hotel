@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation';
 
 import type { ActionResult, ActionState } from '@/lib/action-result';
 import { cancelReservation } from '@/modules/reservations/change';
+import { confirmDeposit } from '@/modules/reservations/deposit';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { checkDeskStay, type StayCheck } from '@/modules/reservations/desk-form';
 import { recordDeskPayment } from '@/modules/reservations/payments';
@@ -11,6 +12,7 @@ import { recordDeskPayment } from '@/modules/reservations/payments';
 import type { Guarded } from '../_lib/member-action';
 import { readCancel } from '../mapa/_lib/reservation-action';
 import {
+  readConfirmDeposit,
   readDeskReservation,
   readPayment,
   readStayCheck,
@@ -72,4 +74,19 @@ export async function cancelFromFolioAction(
     cancelReservation(h, tenantSlug, readCancel(form)),
   );
   return result.ok ? { ok: true, at: result.at, message: 'Reserva cancelada.' } : result;
+}
+
+export async function confirmDepositAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runDeskAction(tenantSlug, 'reservas', (h) =>
+    confirmDeposit(h, tenantSlug, readConfirmDeposit(form)),
+  );
+  if (!result.ok) return result;
+  const message = result.value.reactivated
+    ? 'Sinal confirmado. A reserva tinha expirado e voltou: o quarto está garantido de novo.'
+    : 'Sinal confirmado. A reserva está confirmada.';
+  return { ok: true, at: result.at, message };
 }

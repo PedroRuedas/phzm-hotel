@@ -1,6 +1,8 @@
 /**
  * Reserva de balcão (canal DESK): um hóspede, de 1 a 10 estadias, tudo ou nada numa única
- * `withTenant`. Nasce `CONFIRMED` (sinal com prazo é da Fase 3). Preço e política ficam
+ * `withTenant`. Nasce `CONFIRMED`, ou `PENDING` com `awaitDeposit` (o quarto fica segurado
+ * por `deskHoldHours` até a recepção confirmar o sinal, em `deposit.ts`). O sinal da
+ * política do hotel fica gravado em `depositAmount` nos dois casos. Preço e política ficam
  * gravados como snapshot: mudar a tarifa depois não altera reservas existentes.
  *
  * Mover/estender e cancelar ficam em `change.ts`; erros e validadores comuns, em `shared.ts`.
@@ -11,6 +13,8 @@ import { toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
 import { quoteStay, type Quote } from '@/modules/rates/quote';
 import { CancellationPolicy, getPricingContext } from '@/modules/rates/rates';
+import { depositFor } from '@/modules/settings/deposit';
+import { getSettings } from '@/modules/settings/settings';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
@@ -74,6 +78,8 @@ const deskInput = z.object({
   }),
   stays: z.array(stayInput).min(1).max(MAX_STAYS),
   notes: optionalText(2000),
+  /** Nasce `PENDING`, segurando o quarto até a recepção confirmar o sinal. */
+  awaitDeposit: z.boolean().default(false),
 });
 
 export type DeskReservationInput = z.input<typeof deskInput>;
@@ -82,7 +88,11 @@ type ParsedInput = z.output<typeof deskInput>;
 export interface DeskReservationOptions {
   /** Injetável para teste (colisão de código determinística). */
   generateCode?: () => string;
+  /** Relógio injetável (prazo do sinal). */
+  now?: () => Date;
 }
+
+const HOUR_MS = 3_600_000;
 
 interface Priced {
   stay: ParsedInput['stays'][number];
@@ -136,9 +146,9 @@ async function priceStays(tx: TenantTx, tenantId: string, input: ParsedInput): P
 
 async function book(
   tx: TenantTx,
-  args: { tenantId: string; userId: string; code: string; input: ParsedInput },
+  args: { tenantId: string; userId: string; code: string; input: ParsedInput; now: Date },
 ): Promise<{ reservationId: string; code: string }> {
-  const { tenantId, userId, code, input } = args;
+  const { tenantId, userId, code, input, now } = args;
   const priced = await priceStays(tx, tenantId, input);
 
   const first = input.stays[0]!;
@@ -161,14 +171,23 @@ async function book(
   });
 
   const total = priced.reduce((sum, p) => sum + p.quote.total, 0);
+  const settings = await getSettings(tx, tenantId);
+  const depositAmount = depositFor(total, {
+    type: settings.depositType,
+    value: settings.depositValue,
+  });
   const reservation = await tx.reservation.create({
     data: {
       tenantId,
       code,
       guestId: guest.id,
       channel: 'DESK',
-      status: 'CONFIRMED',
+      status: input.awaitDeposit ? 'PENDING' : 'CONFIRMED',
+      holdExpiresAt: input.awaitDeposit
+        ? new Date(now.getTime() + settings.deskHoldHours * HOUR_MS)
+        : null,
       total,
+      depositAmount,
       policySnapshot,
       notes: input.notes ?? null,
       createdByUserId: userId,
@@ -212,6 +231,8 @@ async function book(
       code,
       channel: 'DESK',
       total,
+      depositAmount,
+      awaitDeposit: input.awaitDeposit,
       stays: input.stays.map((s) => ({
         roomId: s.roomId,
         checkIn: s.checkIn,
@@ -239,11 +260,14 @@ export async function createDeskReservation(
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
   const input = deskInput.parse(rawInput);
   const nextCode = options.generateCode ?? (() => generateReservationCode());
+  const now = options.now ?? (() => new Date());
 
   for (let attempt = 1; ; attempt++) {
     const code = nextCode();
     try {
-      return await withTenant(tenantId, (tx) => book(tx, { tenantId, userId, code, input }));
+      return await withTenant(tenantId, (tx) =>
+        book(tx, { tenantId, userId, code, input, now: now() }),
+      );
     } catch (error) {
       if (isUniqueViolationOn(error, RESERVATION_CODE_UNIQUE)) {
         if (attempt >= CODE_ATTEMPTS) throw new ReservationCodeExhaustedError();

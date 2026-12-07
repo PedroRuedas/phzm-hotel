@@ -228,7 +228,8 @@ async function loadOwner(
 }
 
 /**
- * Cria a ocupação ativa da estadia ou do bloqueio. Quarto e datas informados precisam ser
+ * Cria (ou reativa, se foi liberada) a ocupação ativa da estadia ou do bloqueio. Quarto e
+ * datas informados precisam ser
  * iguais aos do dono (senão `OccupancyOwnerMismatchError`); dono inexistente ou de outro
  * hotel → `NotFoundError`; noites já ocupadas → `RoomUnavailableError`.
  */
@@ -243,6 +244,15 @@ export async function occupy(tx: TenantTx, rawInput: OccupyInput): Promise<void>
     throw new OccupancyOwnerMismatchError();
   }
   await guarded(tx, input.tenantId, [input.roomId], input, async () => {
+    // Dono com ocupação liberada (ex.: reserva expirada cujo sinal chegou depois): a linha
+    // é única por dono, então volta a ficar ativa em vez de nascer outra. Quarto e datas já
+    // são os do dono (cascade), e a EXCLUDE reavalia a linha ao reativar.
+    const byOwner = input.kind === 'STAY' ? { stayId: input.stayId } : { blockId: input.blockId };
+    const { count } = await tx.roomOccupancy.updateMany({
+      where: { tenantId: input.tenantId, ...byOwner, active: false },
+      data: { active: true },
+    });
+    if (count > 0) return;
     try {
       await tx.roomOccupancy.create({
         data: {

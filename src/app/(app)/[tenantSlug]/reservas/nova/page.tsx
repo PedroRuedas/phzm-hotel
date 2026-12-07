@@ -45,7 +45,8 @@ export default async function NewReservationPage({
         <div className="flex flex-col gap-1.5">
           <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">Nova reserva</h1>
           <p className="text-base text-muted-foreground">
-            Reserva de balcão: nasce confirmada e o quarto sai da venda na hora.
+            Reserva de balcão: nasce confirmada, ou aguardando o sinal, e o quarto sai da venda na
+            hora.
           </p>
         </div>
       </header>
@@ -67,6 +68,7 @@ export default async function NewReservationPage({
           tenantSlug={tenantSlug}
           roomTypes={options.roomTypes}
           prefill={prefill}
+          deskHoldHours={options.deskHoldHours}
         />
       )}
     </div>

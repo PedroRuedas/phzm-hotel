@@ -34,7 +34,7 @@ interface Tone {
 
 export const STATUS: Record<ReservationStatus, Tone> = {
   PENDING: {
-    label: 'Pendente',
+    label: 'Aguardando sinal',
     icon: Hourglass,
     className: 'bg-warning-soft text-foreground border-warning',
   },

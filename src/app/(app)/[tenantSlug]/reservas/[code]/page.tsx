@@ -1,4 +1,4 @@
-import { ChevronLeft, Mail, MessageCircle, TriangleAlert } from 'lucide-react';
+import { ChevronLeft, Hourglass, Mail, MessageCircle, TriangleAlert } from 'lucide-react';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import Link from 'next/link';
@@ -14,6 +14,7 @@ import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { StatusBadge } from '../../mapa/bar-details';
 import { CHANNEL, shortDate } from '../../mapa/labels';
+import { dateTimeIn } from '../_lib/labels';
 import { describePolicy } from '../_lib/policy-text';
 import { FolioActions } from './folio-actions';
 import { PaymentsSection } from './payments-section';
@@ -100,6 +101,27 @@ export default async function ReservationFolioPage({
             </dd>
           </div>
         </dl>
+        {folio.status === 'PENDING' ? (
+          <p
+            role="status"
+            className="flex items-start gap-2 rounded-lg border border-warning bg-warning-soft px-3.5 py-3 text-sm"
+          >
+            <Hourglass aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            <span>
+              Aguardando o sinal de{' '}
+              <strong className="tabular-nums">{formatBRL(folio.depositAmount)}</strong>
+              {folio.holdExpiresAt ? (
+                <>
+                  . O quarto fica segurado até{' '}
+                  <strong className="tabular-nums">
+                    {dateTimeIn(folio.holdExpiresAt, folio.timezone)}
+                  </strong>
+                </>
+              ) : null}
+              .
+            </span>
+          </p>
+        ) : null}
         {balance < 0 ? (
           <p
             role="status"
@@ -120,12 +142,21 @@ export default async function ReservationFolioPage({
             summary={summary}
             canPay={folio.canPay}
             canCancel={folio.canCancel}
+            deposit={
+              folio.canConfirmDeposit
+                ? { amount: folio.depositAmount, expired: folio.status === 'EXPIRED' }
+                : null
+            }
           />
         ) : null}
-        {!folio.canPay && !folio.canCancel ? (
+        {folio.status === 'EXPIRED' ? (
           <p className="text-sm text-muted-foreground">
-            Reserva {folio.status === 'EXPIRED' ? 'expirada' : 'cancelada'}: não aceita pagamentos
-            nem mudanças.
+            Reserva expirada: o prazo do sinal venceu e o quarto foi liberado. Se o sinal chegou
+            depois, confirme o recebimento: ela volta se o quarto ainda estiver livre.
+          </p>
+        ) : !folio.canPay && !folio.canCancel ? (
+          <p className="text-sm text-muted-foreground">
+            Reserva cancelada: não aceita pagamentos nem mudanças.
           </p>
         ) : null}
       </section>

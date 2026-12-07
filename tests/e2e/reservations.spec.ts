@@ -73,7 +73,12 @@ async function expectMobileFriendly(page: Page) {
   const count = await targets.count();
   expect(count).toBeGreaterThan(0);
   for (let i = 0; i < count; i++) {
-    const box = await targets.nth(i).boundingBox();
+    const target = targets.nth(i);
+    // Caixa de seleção: o alvo de toque é o rótulo inteiro que a envolve (CheckboxField).
+    const isCheckbox = (await target.getAttribute('type')) === 'checkbox';
+    const box = await (
+      isCheckbox ? target.locator('xpath=ancestor::label[1]') : target
+    ).boundingBox();
     expect(box!.height, `alvo ${i} com menos de 44px`).toBeGreaterThanOrEqual(44);
   }
 }
@@ -162,6 +167,43 @@ test('pela lista: busca por nome, abre a ficha e cancela com confirmação', asy
   await expect(page.getByText('Cancelada', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Registrar pagamento' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Cancelar reserva' })).toHaveCount(0);
+});
+
+test('aguardar sinal: nasce aguardando, aparece no filtro e a confirmação a deixa confirmada', async ({
+  page,
+}) => {
+  const de = addDays(today, 30);
+  await page.goto(
+    `/${SLUG}/reservas/nova?quarto=${seed.rooms.r101}&de=${de}&ate=${addDays(de, 2)}`,
+  );
+  const form = page.getByRole('form', { name: 'Nova reserva' });
+  await form.getByLabel('Nome do hóspede').fill('Sara Pimenta');
+  await expect(form.locator('[data-field="total"]')).toHaveText(/R\$\s500,00/);
+  await form.getByLabel('Aguardar sinal (segura o quarto por 24 horas)').check();
+  await form.getByRole('button', { name: 'Criar reserva' }).click();
+  await page.waitForURL(new RegExp(`/${SLUG}/reservas/[A-Z0-9]{6}$`));
+  const code = new URL(page.url()).pathname.split('/').at(-1)!;
+
+  const header = page.locator('main header');
+  await expect(header.getByText('Aguardando sinal', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Aguardando o sinal de R\$\s150,00/)).toBeVisible();
+
+  await page.goto(`/${SLUG}/reservas`);
+  await page.getByRole('link', { name: 'Aguardando sinal', exact: true }).click();
+  await expect(page).toHaveURL(/sinal=1/);
+  await expect(page.getByRole('list', { name: 'Reservas' }).getByRole('link')).toHaveCount(1);
+  await page.getByRole('link', { name: /Sara Pimenta/ }).click();
+  await page.waitForURL(new RegExp(`/${SLUG}/reservas/${code}$`));
+
+  await page.getByRole('button', { name: 'Confirmar recebimento do sinal' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Confirmar recebimento do sinal' });
+  await expect(dialog.getByLabel('Forma de pagamento')).toHaveValue('PIX_MANUAL');
+  await expect(dialog.getByLabel('Valor recebido')).toHaveValue('150,00');
+  await dialog.getByRole('button', { name: 'Confirmar sinal' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(header.getByText('Confirmada', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-field="balance"]')).toHaveText(/R\$\s350,00/);
+  await expect(page.getByRole('button', { name: 'Confirmar recebimento do sinal' })).toHaveCount(0);
 });
 
 test.describe('celular', () => {

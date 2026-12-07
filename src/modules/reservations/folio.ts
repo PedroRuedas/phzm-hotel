@@ -78,6 +78,12 @@ export interface ReservationFolio {
   canPay: boolean;
   /** O status aceita cancelamento. */
   canCancel: boolean;
+  /** Sinal combinado (centavos). */
+  depositAmount: number;
+  /** Até quando a reserva `PENDING` segura o quarto; `null` fora disso. */
+  holdExpiresAt: Date | null;
+  /** `PENDING` ou `EXPIRED`: a recepção pode confirmar o sinal (o serviço confere de novo). */
+  canConfirmDeposit: boolean;
 }
 
 /** Noite do snapshot: `QuoteNight` (total) ou o formato curto antigo (price). */
@@ -125,6 +131,8 @@ export async function getReservationFolio(
         cancelledAt: true,
         notes: true,
         policySnapshot: true,
+        depositAmount: true,
+        holdExpiresAt: true,
         guest: { select: { name: true, phone: true, email: true } },
         stays: {
           orderBy: [{ checkIn: 'asc' }, { id: 'asc' }],
@@ -186,12 +194,17 @@ export async function getReservationFolio(
       balance: await reservationBalance(tx, tenantId, r.id),
       canPay: PAYABLE.includes(r.status),
       canCancel: CHANGEABLE.includes(r.status),
+      depositAmount: r.depositAmount,
+      holdExpiresAt: r.holdExpiresAt,
+      canConfirmDeposit: r.status === 'PENDING' || r.status === 'EXPIRED',
     };
   });
 }
 
 const searchInput = z.object({
   q: z.string().trim().max(120).optional(),
+  /** Só as reservas `PENDING` (aguardando o sinal). */
+  awaitingDeposit: z.boolean().default(false),
   page: z.number().int().min(1).max(10_000).default(1),
   pageSize: z.number().int().min(1).max(100).default(20),
 });
@@ -217,7 +230,7 @@ export interface ReservationList {
 /**
  * Reservas do hotel, as criadas por último primeiro, paginadas no banco. `q` busca no
  * código (sem diferença de maiúsculas) ou no nome do hóspede (trecho, sem diferença de
- * maiúsculas).
+ * maiúsculas); `awaitingDeposit` deixa só as que aguardam o sinal.
  */
 export async function searchReservations(
   headers: Headers,
@@ -225,11 +238,12 @@ export async function searchReservations(
   rawInput: z.input<typeof searchInput>,
 ): Promise<ReservationList> {
   const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
-  const { q, page, pageSize } = searchInput.parse(rawInput);
+  const { q, awaitingDeposit, page, pageSize } = searchInput.parse(rawInput);
   return withTenant(tenantId, async (tx) => {
     const rows = await tx.reservation.findMany({
       where: {
         tenantId,
+        ...(awaitingDeposit ? { status: 'PENDING' as const } : {}),
         ...(q
           ? {
               OR: [
