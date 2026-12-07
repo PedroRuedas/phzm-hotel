@@ -4,6 +4,7 @@ import { addHoliday, createPriceRule, listRatePlans } from '@/modules/rates/rate
 import { createBlock } from '@/modules/reservations/blocks';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { recordDeskPayment, reservationBalance } from '@/modules/reservations/payments';
+import { updateTenantSettings } from '@/modules/settings/settings';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { db } from '@/server/db/client';
@@ -71,6 +72,14 @@ export async function seedDemo(options: SeedDemoOptions): Promise<SeedDemoResult
   const headers = await signIn(email, options.password);
   const today: LocalDate = todayIn(DEMO_TIMEZONE, options.now ?? new Date());
   const day = (n: number): LocalDate => addDays(today, n);
+
+  // A demo já aceita reservas pelo site, com uma chave Pix fictícia.
+  await updateTenantSettings(headers, slug, {
+    publicBookingEnabled: true,
+    pixKey: 'pix@pousada-demo.local',
+    pixKeyType: 'EMAIL',
+    pixHolderName: 'Pousada Demo Ltda',
+  });
 
   const standard = await createRoomType(headers, slug, {
     name: 'Standard',

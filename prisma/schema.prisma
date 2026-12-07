@@ -170,6 +170,7 @@ model Tenant {
   blocks       Block[]
   occupancies  RoomOccupancy[]
   payments     Payment[]
+  settings     TenantSettings?
 
   @@map("tenant")
 }
@@ -331,6 +332,50 @@ model Holiday {
 
   @@unique([tenantId, date])
   @@map("holiday")
+}
+
+enum DepositType {
+  PCT
+  FIXED
+  FULL
+
+  @@map("deposit_type")
+}
+
+enum PixKeyType {
+  CPF
+  CNPJ
+  EMAIL
+  PHONE
+  RANDOM
+
+  @@map("pix_key_type")
+}
+
+/// Configurações do hotel (1:1 com tenant; a linha nasce na primeira gravação, e sem linha
+/// valem os padrões de src/modules/settings). CHECKs e RLS ficam na migration (SQL manual).
+model TenantSettings {
+  tenantId             String      @id @map("tenant_id") @db.Uuid
+  /// PCT: percentual (0..100); FIXED: centavos; FULL: ignorado.
+  depositType          DepositType @default(PCT) @map("deposit_type")
+  depositValue         Int         @default(30) @map("deposit_value")
+  siteHoldMinutes      Int         @default(30) @map("site_hold_minutes")
+  deskHoldHours        Int         @default(24) @map("desk_hold_hours")
+  /// HH:MM no fuso do hotel.
+  noShowCutoffTime     String      @default("18:00") @map("no_show_cutoff_time")
+  pixKey               String?     @map("pix_key")
+  pixKeyType           PixKeyType? @map("pix_key_type")
+  pixHolderName        String?     @map("pix_holder_name")
+  /// E.164.
+  whatsappContact      String?     @map("whatsapp_contact")
+  addressLine          String?     @map("address_line")
+  publicDescription    String?     @map("public_description")
+  publicBookingEnabled Boolean     @default(false) @map("public_booking_enabled")
+  updatedAt            DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@map("tenant_settings")
 }
 
 // ---------------------------------------------------------------------------

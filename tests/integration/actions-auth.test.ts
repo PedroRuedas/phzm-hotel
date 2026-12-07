@@ -75,6 +75,13 @@ const MODULES = {
     permission: 'settings.manage',
     denied: NO_SETTINGS,
   },
+  configuracoes: {
+    load: () => import('@/app/(app)/[tenantSlug]/configuracoes/actions'),
+    shape: 'result',
+    role: 'front_desk',
+    permission: 'settings.manage',
+    denied: NO_SETTINGS,
+  },
   mapa: {
     load: () => import('@/app/(app)/[tenantSlug]/mapa/actions'),
     shape: 'result',

@@ -9,11 +9,8 @@ describe('bottomBarFor', () => {
     const { bar, more } = bottomBarFor('owner');
     expect(keys(bar)).toEqual(['hoje', 'mapa', 'reservas', 'equipe']);
     expect(bar.every((i) => i.available)).toBe(true);
-    expect(keys(more)).toEqual(['quartos', 'tarifas', 'governanca', 'configuracoes']);
-    expect(more.filter((i) => !i.available).map((i) => i.key)).toEqual([
-      'governanca',
-      'configuracoes',
-    ]);
+    expect(keys(more)).toEqual(['quartos', 'tarifas', 'configuracoes', 'governanca']);
+    expect(more.filter((i) => !i.available).map((i) => i.key)).toEqual(['governanca']);
   });
 
   it('recepção: Quartos e Tarifas nunca aparecem; "em breve" fica fora da barra', () => {

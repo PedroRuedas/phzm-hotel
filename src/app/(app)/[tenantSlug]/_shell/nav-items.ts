@@ -73,7 +73,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     segment: 'configuracoes',
     icon: Settings2,
     action: 'settings.manage',
-    available: false,
+    available: true,
   },
 ];
 
