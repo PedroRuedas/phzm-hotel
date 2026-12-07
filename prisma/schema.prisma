@@ -157,20 +157,21 @@ model Tenant {
   brandKey     String?      @map("brand_key")
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  organization Organization    @relation(fields: [id], references: [id], onDelete: Cascade)
-  auditLogs    AuditLog[]
-  roomTypes    RoomType[]
-  rooms        Room[]
-  ratePlans    RatePlan[]
-  priceRules   PriceRule[]
-  holidays     Holiday[]
-  guests       Guest[]
-  reservations Reservation[]
-  stays        Stay[]
-  blocks       Block[]
-  occupancies  RoomOccupancy[]
-  payments     Payment[]
-  settings     TenantSettings?
+  organization   Organization    @relation(fields: [id], references: [id], onDelete: Cascade)
+  auditLogs      AuditLog[]
+  roomTypes      RoomType[]
+  rooms          Room[]
+  ratePlans      RatePlan[]
+  priceRules     PriceRule[]
+  holidays       Holiday[]
+  guests         Guest[]
+  reservations   Reservation[]
+  stays          Stay[]
+  blocks         Block[]
+  occupancies    RoomOccupancy[]
+  payments       Payment[]
+  refundRequests RefundRequest[]
+  settings       TenantSettings?
 
   @@map("tenant")
 }
@@ -452,13 +453,16 @@ enum PaymentStatus {
 
 /// Hóspede. `phone` em E.164. Campos FNRH chegam na Fase 5.
 model Guest {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  name      String
-  phone     String?
-  email     String?
-  notes     String?
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  name           String
+  phone          String?
+  email          String?
+  notes          String?
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Versão do texto de consentimento aceito e quando (reserva direta).
+  consentVersion String?   @map("consent_version")
+  consentAt      DateTime? @map("consent_at") @db.Timestamptz(3)
 
   tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   reservations Reservation[]
@@ -477,6 +481,12 @@ model Reservation {
   channel         ReservationChannel
   status          ReservationStatus
   total           Int
+  /// Sinal em centavos (0 <= depositAmount <= total, CHECK no banco).
+  depositAmount   Int                @default(0) @map("deposit_amount")
+  /// Token público (32 bytes base64url) da página da reserva; único.
+  publicToken     String?            @unique @map("public_token")
+  consentVersion  String?            @map("consent_version")
+  consentAt       DateTime?          @map("consent_at") @db.Timestamptz(3)
   policySnapshot  Json               @map("policy_snapshot")
   holdExpiresAt   DateTime?          @map("hold_expires_at") @db.Timestamptz(3)
   notes           String?
@@ -484,10 +494,11 @@ model Reservation {
   createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   cancelledAt     DateTime?          @map("cancelled_at") @db.Timestamptz(3)
 
-  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  guest    Guest     @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
-  stays    Stay[]
-  payments Payment[]
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  guest          Guest           @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
+  stays          Stay[]
+  payments       Payment[]
+  refundRequests RefundRequest[]
 
   @@unique([tenantId, code])
   @@unique([tenantId, id])
@@ -605,6 +616,35 @@ model Payment {
   @@unique([tenantId, providerPaymentId])
   @@index([tenantId, reservationId])
   @@map("payment")
+}
+
+enum RefundRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+
+  @@map("refund_request_status")
+}
+
+/// Pedido de reembolso aguardando decisão. Só um PENDING por reserva (índice único parcial
+/// em SQL manual). `amount` em centavos, > 0.
+model RefundRequest {
+  id                String              @id @default(uuid()) @db.Uuid
+  tenantId          String              @map("tenant_id") @db.Uuid
+  reservationId     String              @map("reservation_id") @db.Uuid
+  amount            Int
+  reason            String
+  status            RefundRequestStatus @default(PENDING)
+  requestedByUserId String              @map("requested_by_user_id")
+  decidedByUserId   String?             @map("decided_by_user_id")
+  decidedAt         DateTime?           @map("decided_at") @db.Timestamptz(3)
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, reservationId])
+  @@map("refund_request")
 }
 
 /// Último batimento do worker de jobs (linha única, id = 1). Global: sem tenant e sem RLS.

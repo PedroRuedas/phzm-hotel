@@ -40,6 +40,7 @@ export async function deleteTenantAsOwner(owner: pg.Client, id: string): Promise
   await owner.query('delete from payment where tenant_id = $1', [id]);
   await owner.query('delete from stay where tenant_id = $1', [id]);
   await owner.query('delete from block where tenant_id = $1', [id]);
+  await owner.query('delete from refund_request where tenant_id = $1', [id]);
   await owner.query('delete from reservation where tenant_id = $1', [id]);
   await owner.query('delete from guest where tenant_id = $1', [id]);
   await owner.query('delete from price_rule where tenant_id = $1', [id]);
