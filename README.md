@@ -209,7 +209,7 @@ minutos, balcão 24 horas) e o horário de corte do não comparecimento (18:00).
 manual: o hóspede paga pela chave do hotel e a recepção confirma o sinal.
 
 Como testar o fluxo inteiro, com `pnpm db:seed:pilot` rodado (Hotel Líder, chave Pix FICTÍCIA
-`pix-teste@phzm.local`, uma reserva de exemplo PENDING pelo site) ou com `pnpm db:seed`
+`pix-teste@phzm.local`, uma reserva de exemplo PENDING pelo site, com prazo de 7 dias) ou com `pnpm db:seed`
 (Pousada Demo, também com a página ligada):
 
 1. Suba `pnpm dev` e, em outro terminal, `pnpm worker:dev` (o worker expira as retenções).
@@ -217,7 +217,8 @@ Como testar o fluxo inteiro, com `pnpm db:seed:pilot` rodado (Hotel Líder, chav
    quarto, preencha os dados, aceite a política e envie. A página da reserva mostra o código, o
    Pix e a contagem regressiva do prazo.
 3. **Confirmar o sinal:** no painel (`/entrar/hotel-lider`, `lider@phzm.local`), abra a reserva
-   em `Reservas` e use "Confirmar sinal". A página do hóspede passa a "Confirmada".
+   em `Reservas` e use "Confirmar recebimento do sinal" (numa reserva aguardando o sinal, o
+   dinheiro só entra por esse botão). A página do hóspede passa a "Confirmada".
 4. **Deixar expirar:** faça outra reserva pelo site e não pague. Com o worker rodando, ao fim dos
    30 minutos ela vira `EXPIRED` e os quartos voltam ao mapa (para testar sem esperar, reduza o
    prazo do site em Configurações).
