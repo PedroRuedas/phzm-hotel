@@ -17,6 +17,18 @@ export const PAYMENT_METHODS: Record<PaymentMethod, string> = {
 /** Formas que o balcão lança à mão (o Pix do Mercado Pago chega pelo provedor). */
 export const DESK_METHODS = DESK_PAYMENT_METHODS;
 
+/**
+ * Opções da forma do estorno: as do balcão, e a forma padrão (a do maior pagamento) na
+ * frente se não for do balcão (ex.: o hóspede pagou pelo Pix do Mercado Pago).
+ */
+export function refundMethodOptions(
+  defaultMethod: PaymentMethod | null,
+): Array<{ value: PaymentMethod; label: string }> {
+  const desk: readonly PaymentMethod[] = DESK_METHODS;
+  const methods = defaultMethod && !desk.includes(defaultMethod) ? [defaultMethod, ...desk] : desk;
+  return methods.map((m) => ({ value: m, label: PAYMENT_METHODS[m] }));
+}
+
 export const PAYMENT_KINDS: Record<PaymentKind, string> = {
   DEPOSIT: 'Sinal',
   BALANCE: 'Saldo',

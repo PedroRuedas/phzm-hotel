@@ -1,4 +1,4 @@
-import { CalendarPlus, Check, ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { CalendarPlus, Check, ChevronLeft, ChevronRight, HandCoins, Search } from 'lucide-react';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import Link from 'next/link';
@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { formatBRL } from '@/lib/money';
 import { searchReservations } from '@/modules/reservations/folio';
+import { listPendingRefunds } from '@/modules/reservations/refunds';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
@@ -59,6 +60,10 @@ export default async function ReservationsPage({
     awaitingDeposit: sinal,
     page: query.pagina ?? 1,
   });
+  // Só quem aprova vê a fila de reembolsos pedidos pela Recepção.
+  const refunds = can(ctx.role, 'refunds.approve')
+    ? await listPendingRefunds(await headers(), tenantSlug)
+    : [];
   const filters = [
     { label: 'Todas', href: listHref(tenantSlug, q, 1), active: !sinal },
     { label: 'Aguardando sinal', href: listHref(tenantSlug, q, 1, true), active: sinal },
@@ -82,6 +87,47 @@ export default async function ReservationsPage({
           </Button>
         ) : null}
       </header>
+
+      {refunds.length > 0 ? (
+        <section
+          aria-labelledby="reembolsos"
+          className="flex flex-col gap-3 rounded-2xl border border-warning bg-warning-soft px-4 py-4 sm:px-5"
+        >
+          <h2
+            id="reembolsos"
+            className="flex items-center gap-2 text-lg font-semibold tracking-tight"
+          >
+            <HandCoins aria-hidden="true" className="size-5" />
+            Reembolsos a aprovar
+            <span className="rounded-full bg-background px-2.5 py-0.5 text-sm font-semibold tabular-nums">
+              {refunds.length}
+            </span>
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            A recepção cancelou estas reservas e pediu o reembolso pela política. Abra cada uma para
+            aprovar ou recusar.
+          </p>
+          <ul className="flex flex-col divide-y divide-warning/40">
+            {refunds.map((r) => (
+              <li key={r.requestId}>
+                <Link
+                  href={`/${tenantSlug}/reservas/${r.code}`}
+                  className="flex min-h-11 items-center justify-between gap-4 rounded-lg px-1 py-2.5 hover:bg-background/60"
+                >
+                  <span className="flex min-w-0 flex-col">
+                    <span className="truncate font-medium">{r.guestName}</span>
+                    <span className="text-sm text-muted-foreground tabular-nums">{r.code}</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2 text-sm font-semibold tabular-nums">
+                    {formatBRL(r.amount)}
+                    <ChevronRight aria-hidden="true" className="size-4" />
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <form role="search" action={`/${tenantSlug}/reservas`} className="flex flex-col gap-2">
         {sinal ? <input type="hidden" name="sinal" value="1" /> : null}

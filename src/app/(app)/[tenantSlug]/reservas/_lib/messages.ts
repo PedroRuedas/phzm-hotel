@@ -2,6 +2,8 @@
  * Frases das telas de reserva que o servidor (tradução de erros) e o cliente (cotação ao
  * vivo) mostram iguais. Sem dependência de servidor: pode ir para o cliente.
  */
+import { formatBRL } from '@/lib/money';
+
 export const ROOM_TAKEN = 'Esse quarto já está ocupado nessas datas.';
 export const TYPE_FULL = 'Nenhum quarto deste tipo livre nessas datas.';
 export const SAME_RESERVATION = 'Esse quarto já está em outra estadia desta reserva nessas datas.';
@@ -20,4 +22,19 @@ export function capacityMessage(max: number): string {
 
 export function nightsLabel(n: number): string {
   return n === 1 ? '1 noite' : `${n} noites`;
+}
+
+/** Depois de cancelar: o que aconteceu com o dinheiro do hóspede. */
+export function cancelledMessage(result: {
+  refundAmount: number;
+  refund: 'none' | 'recorded' | 'requested';
+}): string {
+  const amount = formatBRL(result.refundAmount);
+  if (result.refund === 'recorded') {
+    return `Reserva cancelada. Estorno de ${amount} registrado: lembre de devolver o valor ao hóspede.`;
+  }
+  if (result.refund === 'requested') {
+    return `Reserva cancelada e quartos liberados. O reembolso de ${amount} foi pedido e aguarda a aprovação do gerente ou do dono.`;
+  }
+  return 'Reserva cancelada.';
 }

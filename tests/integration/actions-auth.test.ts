@@ -96,6 +96,14 @@ const MODULES = {
     permission: 'reservations.write',
     denied: NO_RESERVATIONS,
   },
+  'reservas/[code]': {
+    load: () => import('@/app/(app)/[tenantSlug]/reservas/[code]/actions'),
+    shape: 'result',
+    // A Recepção pede reembolso, mas não aprova nem recusa.
+    role: 'front_desk',
+    permission: 'refunds.approve',
+    denied: 'Só o gerente ou o dono podem aprovar ou recusar reembolsos.',
+  },
 } as const;
 
 const TENANT_APP = path.resolve(__dirname, '../../src/app/(app)/[tenantSlug]');
@@ -156,6 +164,7 @@ function plausibleForm(): FormData {
     'stayId',
     'reservationId',
     'blockId',
+    'requestId',
   ]) {
     form.set(key, id);
   }
@@ -190,7 +199,9 @@ function plausibleForm(): FormData {
 describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.ts', (name) => {
   const PASSWORD = 'senha-super-segura';
   const tag = randomUUID().slice(0, 8);
-  const slug = `actions-auth-${name}-${tag}`;
+  // `reservas/[code]` vira `reservas-code`: slug e e-mail só aceitam letras, números e hífen.
+  const safeName = name.replace(/[^a-z0-9]+/g, '-').replace(/-$/, '');
+  const slug = `actions-auth-${safeName}-${tag}`;
   let owner: pg.Client;
   const { role, permission, denied } = MODULES[name];
   const shape = SHAPES[MODULES[name].shape];
@@ -214,12 +225,12 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
     await owner.connect();
     const { tenantId } = await registerHotel({
       ownerName: 'Helena Prado',
-      email: `actions-auth-${name}-${tag}@example.com`,
+      email: `actions-auth-${safeName}-${tag}@example.com`,
       password: PASSWORD,
       hotelName: `Pousada ${tag}`,
       slug,
     });
-    const email = `actions-auth-denied-${name}-${tag}@example.com`;
+    const email = `actions-auth-denied-${safeName}-${tag}@example.com`;
     const res = await getAuth().api.signUpEmail({
       body: { name: 'Sem permissão', email, password: PASSWORD },
     });

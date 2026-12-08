@@ -26,6 +26,8 @@ const OWNER = {
   password: 'senha-forte-123',
 };
 const STATE = path.join(os.tmpdir(), `phzm-e2e-reservations-${process.pid}.json`);
+/** Capturas de tela da verificação visual (fora do repositório). */
+const SHOTS = process.env.E2E_SHOTS_DIR ?? os.tmpdir();
 
 let db: pg.Client;
 let tenantId: string;
@@ -206,6 +208,55 @@ test('aguardar sinal: nasce aguardando, aparece no filtro e a confirmação a de
   await expect(page.getByRole('button', { name: 'Confirmar recebimento do sinal' })).toHaveCount(0);
 });
 
+test('cancelar com reembolso: mostra o valor pela política, "pelo hotel" devolve tudo e grava o estorno', async ({
+  page,
+}) => {
+  // Moderada (7 dias grátis, depois 50%), entrada em 3 dias, R$ 300,00 pagos: 50% hoje.
+  const de = addDays(today, 3);
+  const { reservationId } = await seedReservation(db, tenantId, {
+    guest: 'Otávio Reis',
+    code: 'EST456',
+    roomId: seed.rooms.r102,
+    ratePlanId: seed.plans.superior,
+    checkIn: de,
+    checkOut: addDays(de, 2),
+    nightly: 25000,
+  });
+  await db.query('update reservation set policy_snapshot = $2 where id = $1', [
+    reservationId,
+    { kind: 'MODERATE', freeUntilDays: 7, refundPctAfter: 50 },
+  ]);
+  await db.query(
+    `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status)
+     values (gen_random_uuid(), $1, $2, 'DEPOSIT', 'TRANSFER', 30000, 'APPROVED')`,
+    [tenantId, reservationId],
+  );
+  await page.goto(`/${SLUG}/reservas/EST456`);
+  await page.getByRole('button', { name: 'Cancelar reserva' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Cancelar reserva' });
+  const refund = dialog.locator('[data-field="refund"]');
+  await expect(refund).toHaveText(/R\$\s150,00\s*\(50%\)/);
+  await expect(dialog.getByText(/Fora do prazo grátis: a política devolve 50%/)).toBeVisible();
+  await expect(dialog.getByLabel('Forma do estorno')).toHaveValue('TRANSFER');
+
+  await dialog.getByLabel('Cancelado pelo hotel').check();
+  await expect(refund).toHaveText(/R\$\s300,00\s*\(100%\)/);
+  await expect(dialog.getByText(/quem cancela é o hotel/)).toBeVisible();
+  await dialog.getByLabel('Motivo (opcional)').fill('Vazamento no banheiro do quarto');
+  await dialog.getByRole('button', { name: /Cancelar e estornar R\$\s300,00/ }).click();
+  await expect(dialog).toBeHidden();
+
+  const header = page.locator('main header');
+  await expect(header.getByText('Cancelada', { exact: true })).toBeVisible();
+  const payments = page.getByRole('region', { name: 'Pagamentos' });
+  await expect(payments).toContainText('Transferência, estorno');
+  await expect(payments).toContainText(/-R\$\s300,00/);
+  await page.screenshot({
+    path: path.join(SHOTS, 'v7-ficha-estornada.png'),
+    fullPage: true,
+  });
+});
+
 test.describe('celular', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
@@ -229,5 +280,71 @@ test.describe('celular', () => {
     await expect(page.locator('[data-field="balance"]')).toHaveText(/R\$\s600,00/);
     await expect(page.getByRole('link', { name: /marta@example\.com/ })).toBeVisible();
     await expectMobileFriendly(page);
+  });
+
+  test('reembolso pedido pela recepção: aparece na lista e o dono aprova pela ficha', async ({
+    page,
+  }) => {
+    const de = addDays(today, 40);
+    const { reservationId } = await seedReservation(db, tenantId, {
+      guest: 'Paula Nogueira',
+      code: 'PED789',
+      roomId: seed.rooms.r101,
+      ratePlanId: seed.plans.standard,
+      checkIn: de,
+      checkOut: addDays(de, 2),
+      nightly: 25000,
+    });
+    // O que o cancelamento pela recepção deixa: cancelada, quarto livre, pedido pendente.
+    await db.query(
+      `update reservation set status = 'CANCELLED', cancelled_at = now() where id = $1`,
+      [reservationId],
+    );
+    await db.query(
+      `update room_occupancy set active = false
+        where stay_id in (select id from stay where reservation_id = $1)`,
+      [reservationId],
+    );
+    await db.query(
+      `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status)
+       values (gen_random_uuid(), $1, $2, 'DEPOSIT', 'PIX_MANUAL', 30000, 'APPROVED')`,
+      [tenantId, reservationId],
+    );
+    await db.query(
+      `insert into refund_request (id, tenant_id, reservation_id, amount, reason, requested_by_user_id)
+       values (gen_random_uuid(), $1, $2, 30000, 'Hóspede adoeceu', 'recepcao-e2e')`,
+      [tenantId, reservationId],
+    );
+
+    await page.goto(`/${SLUG}/reservas`);
+    const queue = page.getByRole('region', { name: /Reembolsos a aprovar/ });
+    await expect(queue).toContainText('1');
+    await expectMobileFriendly(page);
+    await queue.getByRole('link', { name: /Paula Nogueira/ }).click();
+    await page.waitForURL(new RegExp(`/${SLUG}/reservas/PED789$`));
+
+    await expect(page.getByText(/Reembolso de R\$\s300,00\s+aguardando aprovação/)).toBeVisible();
+    await expect(page.getByText('Motivo: Hóspede adoeceu')).toBeVisible();
+    await expectMobileFriendly(page);
+    await page.screenshot({
+      path: path.join(SHOTS, 'v7-pedido-pendente-celular.png'),
+      fullPage: true,
+    });
+
+    await page.getByRole('button', { name: 'Aprovar reembolso' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Aprovar reembolso' });
+    await expect(dialog.getByLabel('Forma do estorno')).toHaveValue('PIX_MANUAL');
+    await dialog.getByLabel('Forma do estorno').selectOption({ label: 'Dinheiro' });
+    await dialog.getByRole('button', { name: /Aprovar e estornar R\$\s300,00/ }).click();
+    await expect(dialog).toBeHidden();
+
+    await expect(page.getByText(/Reembolso de R\$\s300,00\s+aprovado em/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Aprovar reembolso' })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Pagamentos' })).toContainText(
+      'Dinheiro, estorno',
+    );
+
+    await page.goto(`/${SLUG}/reservas`);
+    await expect(page.getByRole('region', { name: /Reembolsos a aprovar/ })).toHaveCount(0);
   });
 });

@@ -5,9 +5,10 @@ import { useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 
+import type { PaymentMethod } from '@/generated/prisma/enums';
+
 import { Overlay, type Surface, surfaceForViewport } from '../../mapa/overlay';
-import { CancelForm } from '../../mapa/panel-forms';
-import { cancelFromFolioAction } from '../actions';
+import { type CancelQuote, CancelWithRefundForm } from './cancel-form';
 import { DepositForm } from './deposit-form';
 import { PaymentForm } from './payment-form';
 
@@ -24,7 +25,7 @@ export function FolioActions({
   balance,
   summary,
   canPay,
-  canCancel,
+  cancel,
   deposit,
 }: {
   tenantSlug: string;
@@ -32,7 +33,12 @@ export function FolioActions({
   balance: number;
   summary: string;
   canPay: boolean;
-  canCancel: boolean;
+  /** Presente quando o status aceita cancelamento: as prévias do reembolso e quem aprova. */
+  cancel: {
+    quotes: { guest: CancelQuote; hotel: CancelQuote };
+    canApprove: boolean;
+    defaultMethod: PaymentMethod | null;
+  } | null;
   /** Presente quando o sinal pode ser confirmado (reserva aguardando sinal ou expirada). */
   deposit: { amount: number; expired: boolean } | null;
 }) {
@@ -52,7 +58,7 @@ export function FolioActions({
     if (button?.isConnected) button.focus();
   };
 
-  if (!canPay && !canCancel && !deposit) return null;
+  if (!canPay && !cancel && !deposit) return null;
   return (
     <>
       <div className="flex flex-col gap-3 sm:flex-row">
@@ -79,7 +85,7 @@ export function FolioActions({
             Registrar pagamento
           </Button>
         ) : null}
-        {canCancel ? (
+        {cancel ? (
           <Button
             type="button"
             variant="destructive"
@@ -123,19 +129,21 @@ export function FolioActions({
           />
         </Overlay>
       ) : null}
-      {panel?.kind === 'cancel' ? (
+      {panel?.kind === 'cancel' && cancel ? (
         <Overlay
           surface={panel.surface}
           title="Cancelar reserva"
           onClose={close}
           returnFocus={returnFocus}
         >
-          <CancelForm
+          <CancelWithRefundForm
             tenantSlug={tenantSlug}
             reservationId={reservationId}
             summary={summary}
+            quotes={cancel.quotes}
+            canApprove={cancel.canApprove}
+            defaultMethod={cancel.defaultMethod}
             onDone={close}
-            action={cancelFromFolioAction}
           />
         </Overlay>
       ) : null}

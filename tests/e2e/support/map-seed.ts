@@ -70,6 +70,7 @@ export async function resetHotel(db: pg.Client, tenantId: string): Promise<void>
     'payment',
     'stay',
     'block',
+    'refund_request',
     'reservation',
     'guest',
     'price_rule',

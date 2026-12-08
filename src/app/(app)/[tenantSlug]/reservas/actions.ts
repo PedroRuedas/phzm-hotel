@@ -19,6 +19,7 @@ import {
   roomIdsOf,
   runDeskAction,
 } from './_lib/desk-action';
+import { cancelledMessage } from './_lib/messages';
 
 /** Cotação ao vivo de uma estadia da nova reserva: quartos livres e preço. Só leitura. */
 export async function quoteAction(
@@ -73,7 +74,7 @@ export async function cancelFromFolioAction(
   const result = await runDeskAction(tenantSlug, 'reservas', (h) =>
     cancelReservation(h, tenantSlug, readCancel(form)),
   );
-  return result.ok ? { ok: true, at: result.at, message: 'Reserva cancelada.' } : result;
+  return result.ok ? { ok: true, at: result.at, message: cancelledMessage(result.value) } : result;
 }
 
 export async function confirmDepositAction(

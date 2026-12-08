@@ -6,9 +6,11 @@ import { revalidatePath } from 'next/cache';
 import { ZodError } from 'zod';
 
 import type { ActionResult } from '@/lib/action-result';
+import type { CancelReservationInput } from '@/modules/reservations/change';
 import { InvalidStayError } from '@/modules/rates/quote';
 import { ExternalBlockError } from '@/modules/reservations/blocks';
 import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
+import { RefundExceedsPaidError, RefundRequestDecidedError } from '@/modules/reservations/refunds';
 import {
   InvalidTransitionError,
   MinStayError,
@@ -36,6 +38,7 @@ const FIELD_MESSAGES: Record<string, string> = {
   startDate: DATE,
   endDate: DATE,
   reason: 'O motivo pode ter até 500 caracteres.',
+  refundMethod: 'Escolha a forma do estorno.',
 };
 
 /** Erros de domínio cuja mensagem já é a frase para a recepção. */
@@ -45,6 +48,8 @@ const SELF_EXPLAINING = [
   RatePlanInactiveError,
   ReservationConflictError,
   InvalidStayError,
+  RefundRequestDecidedError,
+  RefundExceedsPaidError,
 ];
 
 function fromZod(error: ZodError): Record<string, string> {
@@ -123,6 +128,8 @@ function date(f: FormReader, name: string): string {
   return value;
 }
 
+type RefundMethod = NonNullable<CancelReservationInput['refundMethod']>;
+
 export function readMove(form: FormData) {
   const f = new FormReader(form);
   const input = {
@@ -149,7 +156,14 @@ export function readBlock(form: FormData) {
   return input;
 }
 
+/** Cancelar: motivo, "Cancelado pelo hotel" (100% de volta) e a forma do estorno. */
 export function readCancel(form: FormData) {
   const f = new FormReader(form);
-  return { reservationId: f.text('reservationId'), reason: f.text('reason') };
+  const refundMethod = f.text('refundMethod');
+  return {
+    reservationId: f.text('reservationId'),
+    reason: f.text('reason'),
+    byHotel: f.checked('byHotel'),
+    ...(refundMethod ? { refundMethod: refundMethod as RefundMethod } : {}),
+  };
 }

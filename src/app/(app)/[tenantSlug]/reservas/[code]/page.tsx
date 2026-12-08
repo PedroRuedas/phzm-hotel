@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button';
 import { formatBRL } from '@/lib/money';
 import { formatPhone } from '@/lib/phone';
 import { getReservationFolio, type ReservationFolio } from '@/modules/reservations/folio';
+import { refundMethodFor } from '@/modules/reservations/payment-methods';
+import { previewCancellation } from '@/modules/reservations/refunds';
 import { NotFoundError } from '@/server/auth/errors';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
@@ -18,6 +20,7 @@ import { dateTimeIn } from '../_lib/labels';
 import { describePolicy } from '../_lib/policy-text';
 import { FolioActions } from './folio-actions';
 import { PaymentsSection } from './payments-section';
+import { RefundRequests } from './refund-requests';
 import { StaysSection } from './stays-section';
 
 async function loadFolio(tenantSlug: string, code: string): Promise<ReservationFolio> {
@@ -46,6 +49,20 @@ export default async function ReservationFolioPage({
   if (!can(ctx.role, 'frontdesk.operate')) forbidden();
   const folio = await loadFolio(tenantSlug, code);
   const canWrite = can(ctx.role, 'reservations.write');
+  const canApprove = can(ctx.role, 'refunds.approve');
+  const defaultMethod = refundMethodFor(folio.payments);
+  // As duas prévias (pelo hóspede e pelo hotel) no dia de hoje do hotel; o serviço recalcula.
+  const cancel =
+    canWrite && folio.canCancel
+      ? await (async () => {
+          const h = await headers();
+          const [guest, hotel] = await Promise.all([
+            previewCancellation(h, tenantSlug, { reservationId: folio.id, byHotel: false }),
+            previewCancellation(h, tenantSlug, { reservationId: folio.id, byHotel: true }),
+          ]);
+          return { quotes: { guest, hotel }, canApprove, defaultMethod };
+        })()
+      : null;
   const channel = CHANNEL[folio.channel];
   const ChannelIcon = channel.icon;
   const first = folio.stays[0];
@@ -141,7 +158,7 @@ export default async function ReservationFolioPage({
             balance={balance}
             summary={summary}
             canPay={folio.canPay}
-            canCancel={folio.canCancel}
+            cancel={cancel}
             deposit={
               folio.canConfirmDeposit
                 ? { amount: folio.depositAmount, expired: folio.status === 'EXPIRED' }
@@ -149,6 +166,13 @@ export default async function ReservationFolioPage({
             }
           />
         ) : null}
+        <RefundRequests
+          tenantSlug={tenantSlug}
+          requests={folio.refundRequests}
+          timezone={folio.timezone}
+          canApprove={canApprove}
+          defaultMethod={defaultMethod}
+        />
         {folio.status === 'EXPIRED' ? (
           <p className="text-sm text-muted-foreground">
             Reserva expirada: o prazo do sinal venceu e o quarto foi liberado. Se o sinal chegou

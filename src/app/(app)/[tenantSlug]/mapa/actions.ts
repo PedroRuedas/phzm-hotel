@@ -10,6 +10,7 @@ import {
 } from '@/modules/reservations/change';
 
 import type { Guarded } from '../_lib/member-action';
+import { cancelledMessage } from '../reservas/_lib/messages';
 import { FormReader } from '../_lib/settings-action';
 import {
   readBlock,
@@ -46,9 +47,10 @@ export async function cancelReservationAction(
   _prev: ActionState,
   form: FormData,
 ): Promise<ActionResult> {
-  return runReservationForm(tenantSlug, 'Reserva cancelada.', (h) =>
+  const result = await runReservationAction(tenantSlug, (h) =>
     cancelReservation(h, tenantSlug, readCancel(form)),
   );
+  return result.ok ? { ok: true, at: result.at, message: cancelledMessage(result.value) } : result;
 }
 
 export async function createBlockAction(

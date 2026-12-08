@@ -9,6 +9,7 @@ import type {
   PaymentKind,
   PaymentMethod,
   PaymentStatus,
+  RefundRequestStatus,
   ReservationChannel,
   ReservationStatus,
 } from '@/generated/prisma/enums';
@@ -58,6 +59,15 @@ export interface FolioPayment {
   createdAt: Date;
 }
 
+export interface FolioRefundRequest {
+  id: string;
+  amount: number;
+  status: RefundRequestStatus;
+  reason: string;
+  createdAt: Date;
+  decidedAt: Date | null;
+}
+
 export interface ReservationFolio {
   id: string;
   code: string;
@@ -73,6 +83,8 @@ export interface ReservationFolio {
   policy: CancellationPolicy | null;
   stays: FolioStay[];
   payments: FolioPayment[];
+  /** Pedidos de reembolso da Recepção, o mais antigo primeiro. */
+  refundRequests: FolioRefundRequest[];
   balance: ReservationBalance;
   /** O status aceita pagamento (o serviço confere de novo). */
   canPay: boolean;
@@ -159,6 +171,17 @@ export async function getReservationFolio(
             createdAt: true,
           },
         },
+        refundRequests: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            amount: true,
+            status: true,
+            reason: true,
+            createdAt: true,
+            decidedAt: true,
+          },
+        },
       },
     });
     if (!r) throw new NotFoundError();
@@ -191,6 +214,7 @@ export async function getReservationFolio(
         total: s.total,
       })),
       payments: r.payments,
+      refundRequests: r.refundRequests,
       balance: await reservationBalance(tx, tenantId, r.id),
       canPay: PAYABLE.includes(r.status),
       canCancel: CHANGEABLE.includes(r.status),
