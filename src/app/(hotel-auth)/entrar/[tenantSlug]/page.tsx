@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 import { SignInForm } from '@/app/(auth)/entrar/sign-in-form';
 import { brandStyleSheet } from '@/brands/registry';
 import { HotelLogo } from '@/components/brand/hotel-logo';
+import { BrandLoadingScreen } from '@/components/loading/brand-loading-screen';
 import { currentHomePath } from '@/server/auth/home-path';
 import { getPublicBrand } from '@/modules/tenants/public-brand';
 import { listMyTenants, requireSession } from '@/server/auth/session';
@@ -106,7 +107,13 @@ export default async function HotelSignInPage({ params }: PageProps<'/entrar/[te
               </h1>
               <p className="text-base text-muted-foreground">Entre para abrir a recepção do dia.</p>
             </header>
-            <SignInForm tenant={tenantSlug} signUp={false} />
+            <SignInForm
+              tenant={tenantSlug}
+              signUp={false}
+              pendingScreen={
+                <BrandLoadingScreen brand={brand} overlay label="Abrindo a recepção…" />
+              }
+            />
             <p className="text-center text-sm text-muted-foreground lg:hidden">por Phzm Hotel</p>
           </div>
         </main>

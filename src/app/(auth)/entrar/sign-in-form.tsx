@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useActionState, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import { FormAlert } from '@/components/form/form-alert';
 import { SubmitButton } from '@/components/form/submit-button';
@@ -13,15 +14,20 @@ import { type SignInState, signInAction } from './actions';
 /**
  * `tenant`: slug do login do hotel (`/entrar/<slug>`); a action só o usa se o usuário for membro.
  * `signUp`: o convite ao teste grátis do Phzm, que não cabe na tela de login de um hotel.
+ * `pendingScreen`: tela de carregamento (com a marca) por cima do login enquanto entra. O
+ * `pending` dura até o painel chegar (o redirect da action traz a página); ela mesma entra
+ * com atraso, então uma senha errada, que volta rápido, não chega a mostrá-la.
  */
 export function SignInForm({
   next,
   tenant,
   signUp = true,
+  pendingScreen,
 }: {
   next?: string;
   tenant?: string;
   signUp?: boolean;
+  pendingScreen?: React.ReactNode;
 }) {
   const [state, formAction, pending] = useActionState(signInAction, { email: '' } as SignInState);
   const [email, setEmail] = useState('');
@@ -29,6 +35,7 @@ export function SignInForm({
 
   return (
     <form action={formAction} noValidate className="flex flex-col gap-6">
+      {pending && pendingScreen ? createPortal(pendingScreen, document.body) : null}
       {state.error ? <FormAlert>{state.error}</FormAlert> : null}
       {next ? <input type="hidden" name="next" value={next} /> : null}
       {tenant ? <input type="hidden" name="tenant" value={tenant} /> : null}

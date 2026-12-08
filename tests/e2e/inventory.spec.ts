@@ -144,6 +144,9 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   const friday = nextFriday();
   const wednesday = addDays(friday, -2);
   await page.goto(`/${SLUG}/tarifas?mes=${friday.slice(0, 7)}`);
+  // A página chega por streaming (skeleton antes, conteúdo num nó escondido até a troca):
+  // espera o conteúdo ficar visível antes de contar os controles.
+  await expect(page.getByRole('form', { name: 'Nova regra de preço' })).toBeVisible();
   await expectMobileFriendly(page);
   await expect(page.locator(`[data-date="${friday}"]`)).toContainText('320');
 

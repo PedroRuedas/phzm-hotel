@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { unstable_rethrow } from 'next/navigation';
 import { type FormEvent, useEffect, useId, useRef, useState, useTransition } from 'react';
+import { createPortal } from 'react-dom';
 
 import { describePolicy } from '@/app/(app)/[tenantSlug]/reservas/_lib/policy-text';
 import { policyLabel } from '@/app/(app)/[tenantSlug]/tarifas/labels';
@@ -36,6 +37,7 @@ import { type DepositPolicy, depositFor } from '@/modules/settings/deposit';
 import type { BookingField } from './_lib/errors';
 import { nightsLabel, peopleLabel, stayDate, whatsappLink } from './_lib/format';
 import { createReservationAction, searchAction, type SearchActionResult } from './actions';
+import { PixPageSkeleton, SearchResultsSkeleton } from './public-skeletons';
 
 /** A chamada à action nem chegou ao servidor (ou a resposta não voltou). */
 const OFFLINE = 'Sem conexão. Tente de novo.';
@@ -210,7 +212,9 @@ export function BookingFlow({
 
       <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
         <div className="flex min-w-0 flex-col gap-6">
-          {result ? (
+          {searching ? (
+            <SearchResultsSkeleton />
+          ) : result ? (
             <Results
               result={result}
               headingRef={resultsRef}
@@ -822,6 +826,8 @@ function GuestForm({
         ) : null}
       </div>
 
+      {/* No body: a lateral `sticky` é um contexto de empilhamento e prenderia o z-50. */}
+      {pending ? createPortal(<PixPageSkeleton />, document.body) : null}
       <SubmitButton pending={pending} pendingLabel="Reservando..." size="lg" className="w-full">
         Reservar e pagar o sinal
       </SubmitButton>

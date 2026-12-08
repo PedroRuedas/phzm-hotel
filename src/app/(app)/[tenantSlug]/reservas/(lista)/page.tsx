@@ -14,9 +14,9 @@ import { listPendingRefunds } from '@/modules/reservations/refunds';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
-import { StatusBadge } from '../mapa/bar-details';
-import { balanceLabel, nothingOwed, shortDate } from '../mapa/labels';
-import { refundBasisLabel } from './_lib/labels';
+import { StatusBadge } from '../../mapa/bar-details';
+import { balanceLabel, nothingOwed, shortDate } from '../../mapa/labels';
+import { refundBasisLabel } from '../_lib/labels';
 
 /** `?q=&pagina=&sinal=1`: valor inválido cai no padrão, nunca lança. */
 const listQuery = z.object({

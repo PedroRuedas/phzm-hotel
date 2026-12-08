@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import type { Role } from '@/server/auth/permissions';
 
 import { type NavItem, bottomBarFor, navItemsFor } from './nav-items';
+import { NavPending } from './nav-progress';
 
 function hrefFor(slug: string, item: NavItem): string {
   return item.segment ? `/${slug}/${item.segment}` : `/${slug}`;
@@ -61,10 +62,11 @@ export function SidebarNav({ slug, role }: { slug: string; role: Role }) {
                   'focus-visible:outline-sidebar-ring',
                   isActive
                     ? 'bg-sidebar-accent font-semibold text-sidebar-accent-foreground before:absolute before:inset-y-2 before:left-0 before:w-1 before:rounded-full before:bg-sidebar-primary'
-                    : 'text-sidebar-foreground hover:bg-sidebar-accent/60',
+                    : 'text-sidebar-foreground hover:bg-sidebar-accent/60 has-data-[pending=true]:bg-sidebar-accent/60',
                 )}
               >
                 {content}
+                <NavPending variant="sidebar" />
               </Link>
             ) : (
               <span
@@ -103,7 +105,9 @@ export function BottomNav({ slug, role }: { slug: string; role: Role }) {
               aria-current={isActive ? 'page' : undefined}
               className={cn(base, isActive ? 'font-semibold text-primary' : 'text-foreground')}
             >
-              <BarIcon icon={Icon} active={isActive} />
+              <BarIcon icon={Icon} active={isActive}>
+                <NavPending variant="bar" />
+              </BarIcon>
               {item.label}
             </Link>
           </li>
@@ -152,7 +156,8 @@ export function BottomNav({ slug, role }: { slug: string; role: Role }) {
                               className="size-5 shrink-0"
                               strokeWidth={1.75}
                             />
-                            {item.label}
+                            <span className="flex-1">{item.label}</span>
+                            <NavPending variant="sheet" />
                           </Link>
                         ) : (
                           <span
@@ -183,15 +188,25 @@ export function BottomNav({ slug, role }: { slug: string; role: Role }) {
   );
 }
 
-function BarIcon({ icon: Icon, active }: { icon: LucideIcon; active: boolean }) {
+function BarIcon({
+  icon: Icon,
+  active,
+  children,
+}: {
+  icon: LucideIcon;
+  active: boolean;
+  /** O indicador de espera do link (fica por baixo do ícone). */
+  children?: React.ReactNode;
+}) {
   return (
     <span
       className={cn(
-        'grid h-7 w-12 place-items-center rounded-full transition-colors',
+        'relative grid h-7 w-12 place-items-center rounded-full transition-colors',
         active && 'bg-primary/12',
       )}
     >
-      <Icon aria-hidden="true" className="size-5" strokeWidth={active ? 2.25 : 1.75} />
+      {children}
+      <Icon aria-hidden="true" className="relative size-5" strokeWidth={active ? 2.25 : 1.75} />
     </span>
   );
 }

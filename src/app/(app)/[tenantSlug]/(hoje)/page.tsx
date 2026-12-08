@@ -7,7 +7,7 @@ import { trialDaysRemaining } from '@/modules/tenants/trial';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
-import { TrialBadge } from './_shell/trial-badge';
+import { TrialBadge } from '../_shell/trial-badge';
 
 export async function generateMetadata({ params }: PageProps<'/[tenantSlug]'>): Promise<Metadata> {
   const { tenantSlug } = await params;

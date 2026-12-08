@@ -188,6 +188,8 @@ test.describe('desktop', () => {
     page,
   }) => {
     await page.goto(`/${SLUG}/mapa`);
+    // Com o loading.tsx a página vem por streaming: medir só depois de a grade aparecer.
+    await expect(bar(page, IN_101)).toBeVisible();
     const spot = await laneCenter(page, '102', bar(page, IN_101));
     const dayWidth = (await page.locator('[data-lane="102"]').boundingBox())!.width / 14;
     await page.mouse.move(spot.x, spot.y);
@@ -245,6 +247,8 @@ test.describe('desktop', () => {
     });
     await page.goto(`/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
+    // Com o loading.tsx a página vem por streaming: medir só depois de a grade aparecer.
+    await expect(lucia).toBeVisible();
     await dragTo(page, lucia, await laneCenter(page, '102', lucia));
 
     const dialog = page.getByRole('dialog', { name: 'Mover reserva' });
@@ -260,6 +264,8 @@ test.describe('desktop', () => {
   }) => {
     await page.goto(`/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
+    // Com o loading.tsx a página vem por streaming: medir só depois de a grade aparecer.
+    await expect(lucia).toBeVisible();
     await dragTo(page, lucia, await laneCenter(page, '102', lucia));
     const dialog = page.getByRole('dialog', { name: 'Mover reserva' });
     await expect(dialog.getByText(/\+R\$\s100,00/)).toBeVisible();
@@ -317,6 +323,7 @@ test.describe('desktop', () => {
   test('pelo teclado: "Mover" abre o diálogo com quarto e datas editáveis', async ({ page }) => {
     await page.goto(`/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
+    await expect(lucia).toBeVisible();
     await lucia.focus();
     await page.keyboard.press('Enter');
     const details = page.getByRole('dialog', { name: LUCIA });

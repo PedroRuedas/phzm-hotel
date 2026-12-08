@@ -59,6 +59,79 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/*
+ * Carregamento (Task 10): brilho do skeleton, barra de progresso indeterminada, respiração
+ * da marca e entrada atrasada (não pisca em navegação rápida). Só tokens do tema, para valer
+ * com a marca do hotel e no escuro. `motion-reduce:animate-none` desliga cada uma no uso.
+ */
+@theme {
+  --animate-shimmer: shimmer 1.8s ease-in-out infinite;
+  --animate-progress: progress-slide 1.25s cubic-bezier(0.45, 0, 0.25, 1) infinite;
+  --animate-breathe: breathe 2.8s ease-in-out infinite;
+  --animate-appear: appear 0.3s ease-out 0.15s both;
+  --animate-appear-late: appear 0.35s ease-out 0.45s both;
+
+  @keyframes shimmer {
+    from {
+      background-position: 100% 0;
+    }
+    to {
+      background-position: 0% 0;
+    }
+  }
+  @keyframes progress-slide {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(250%);
+    }
+  }
+  @keyframes breathe {
+    0%,
+    100% {
+      transform: scale(1);
+      opacity: 1;
+    }
+    50% {
+      transform: scale(1.04);
+      opacity: 0.82;
+    }
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+}
+
+/*
+ * Faixa de luz do skeleton: no claro, a cor do cartão sobre o `muted`; no escuro, um véu do
+ * texto. Parada (sem animação) fica fora da caixa, e sobra o `muted` liso.
+ */
+@utility skeleton-sheen {
+  background-image: linear-gradient(
+    100deg,
+    transparent 40%,
+    color-mix(in oklch, var(--card) 75%, transparent) 50%,
+    transparent 60%
+  );
+  background-size: 250% 100%;
+  background-repeat: no-repeat;
+  background-position: 0% 0;
+  &:is(.dark *) {
+    background-image: linear-gradient(
+      100deg,
+      transparent 40%,
+      color-mix(in oklch, var(--foreground) 7%, transparent) 50%,
+      transparent 60%
+    );
+  }
+}
+
 :root {
   /* Linho (fundo) e verde-mata (texto). */
   --background: oklch(0.965 0.014 82);
