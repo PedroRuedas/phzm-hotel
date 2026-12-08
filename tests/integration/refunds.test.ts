@@ -9,10 +9,13 @@ import { cancelReservation } from '@/modules/reservations/change';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { recordDeskPayment, reservationBalance } from '@/modules/reservations/payments';
 import {
+  RefundChangedError,
+  RefundExceedsPaidError,
   RefundRequestDecidedError,
   approveRefund,
   listPendingRefunds,
   previewCancellation,
+  recordRefund,
   rejectRefund,
 } from '@/modules/reservations/refunds';
 import { InvalidTransitionError } from '@/modules/reservations/shared';
@@ -176,9 +179,12 @@ async function state(reservationId: string) {
     requested_by_user_id: string;
     decided_by_user_id: string | null;
     decided_at: Date | null;
+    by_hotel: boolean;
+    pct: number | null;
+    decision_reason: string | null;
   }>(
     `select id, amount, status::text as status, reason, requested_by_user_id,
-            decided_by_user_id, decided_at
+            decided_by_user_id, decided_at, by_hotel, pct, decision_reason
        from refund_request where reservation_id = $1 order by created_at`,
     [reservationId],
   );
@@ -256,7 +262,12 @@ describe('previewCancellation', () => {
       ),
     ).toMatchObject({ refund: { amount: 1500, pct: 50 } });
 
-    await cancelReservation(h.manager, h.slug, { reservationId }, { now: localEve });
+    await cancelReservation(
+      h.manager,
+      h.slug,
+      { reservationId, expectedRefund: 3000 },
+      { now: localEve },
+    );
     expect((await state(reservationId)).refunds).toMatchObject([{ amount: 3000 }]);
   });
 
@@ -277,7 +288,7 @@ describe('cancelReservation com reembolso', () => {
     const result = await cancelReservation(
       h.manager,
       h.slug,
-      { reservationId, reason: 'Mudou de planos' },
+      { reservationId, reason: 'Mudou de planos', expectedRefund: 3000 },
       { now: () => daysBefore(10) },
     );
     expect(result).toEqual({ refundAmount: 3000, refund: 'recorded' });
@@ -307,7 +318,7 @@ describe('cancelReservation com reembolso', () => {
     const result = await cancelReservation(
       h.manager,
       h.slug,
-      { reservationId },
+      { reservationId, expectedRefund: 1500 },
       { now: () => daysBefore(3) },
     );
     expect(result).toEqual({ refundAmount: 1500, refund: 'recorded' });
@@ -324,7 +335,12 @@ describe('cancelReservation com reembolso', () => {
       kind: 'BALANCE',
       amount: 2000,
     });
-    await cancelReservation(h.headers, h.slug, { reservationId }, { now: () => daysBefore(10) });
+    await cancelReservation(
+      h.headers,
+      h.slug,
+      { reservationId, expectedRefund: 3000 },
+      { now: () => daysBefore(10) },
+    );
     expect((await state(reservationId)).refunds).toMatchObject([
       { amount: 3000, method: 'TRANSFER' },
     ]);
@@ -336,7 +352,7 @@ describe('cancelReservation com reembolso', () => {
     await cancelReservation(
       h.manager,
       h.slug,
-      { reservationId, refundMethod: 'CASH' },
+      { reservationId, refundMethod: 'CASH', expectedRefund: 3000 },
       { now: () => daysBefore(10) },
     );
     expect((await state(reservationId)).refunds).toMatchObject([{ method: 'CASH' }]);
@@ -348,7 +364,7 @@ describe('cancelReservation com reembolso', () => {
     const result = await cancelReservation(
       h.manager,
       h.slug,
-      { reservationId, byHotel: true },
+      { reservationId, byHotel: true, expectedRefund: 3000 },
       { now: () => daysBefore(1) },
     );
     expect(result).toEqual({ refundAmount: 3000, refund: 'recorded' });
@@ -387,8 +403,8 @@ describe('cancelReservation com reembolso', () => {
     const { reservationId } = await booked(h);
     const now = () => daysBefore(10);
     const results = await Promise.allSettled([
-      cancelReservation(h.manager, h.slug, { reservationId }, { now }),
-      cancelReservation(h.headers, h.slug, { reservationId }, { now }),
+      cancelReservation(h.manager, h.slug, { reservationId, expectedRefund: 3000 }, { now }),
+      cancelReservation(h.headers, h.slug, { reservationId, expectedRefund: 3000 }, { now }),
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const failed = results.find((r) => r.status === 'rejected');
@@ -404,7 +420,7 @@ describe('solicitação de reembolso pela Recepção', () => {
     const result = await cancelReservation(
       h.desk,
       h.slug,
-      { reservationId, reason: 'Doença na família', refundMethod: 'CASH' },
+      { reservationId, reason: 'Doença na família', refundMethod: 'CASH', expectedRefund: 1500 },
       { now: () => daysBefore(3) },
     );
     expect(result).toEqual({ refundAmount: 1500, refund: 'requested' });
@@ -420,6 +436,9 @@ describe('solicitação de reembolso pela Recepção', () => {
         reason: 'Doença na família',
         requested_by_user_id: h.deskId,
         decided_by_user_id: null,
+        by_hotel: false,
+        pct: 50,
+        decision_reason: null,
       },
     ]);
     // O dinheiro ainda não saiu.
@@ -432,7 +451,10 @@ describe('solicitação de reembolso pela Recepção', () => {
     });
 
     const pending = await listPendingRefunds(h.manager, h.slug);
-    expect(pending).toMatchObject([{ requestId, amount: 1500, guestName: 'João da Silva' }]);
+    expect(pending.total).toBe(1);
+    expect(pending.items).toMatchObject([
+      { requestId, amount: 1500, guestName: 'João da Silva', byHotel: false, pct: 50 },
+    ]);
 
     const decidedAt = new Date('2034-02-08T12:00:00Z');
     await approveRefund(
@@ -454,13 +476,18 @@ describe('solicitação de reembolso pela Recepção', () => {
       actor_user_id: h.managerId,
       metadata: { requestId, amount: 1500, method: 'PIX_MANUAL' },
     });
-    expect(await listPendingRefunds(h.manager, h.slug)).toEqual([]);
+    expect(await listPendingRefunds(h.manager, h.slug)).toEqual({ items: [], total: 0 });
   });
 
   it('aprovar sem método usa o do maior pagamento aprovado', async () => {
     const h = await hotel('req-met');
     const { reservationId } = await booked(h);
-    await cancelReservation(h.desk, h.slug, { reservationId }, { now: () => daysBefore(10) });
+    await cancelReservation(
+      h.desk,
+      h.slug,
+      { reservationId, expectedRefund: 3000 },
+      { now: () => daysBefore(10) },
+    );
     const [request] = (await state(reservationId)).requests;
     await approveRefund(h.headers, h.slug, { requestId: request!.id });
     expect((await state(reservationId)).refunds).toMatchObject([
@@ -471,7 +498,12 @@ describe('solicitação de reembolso pela Recepção', () => {
   it('aprovar duas vezes (mesmo ao mesmo tempo) grava um estorno só', async () => {
     const h = await hotel('req-dup');
     const { reservationId } = await booked(h);
-    await cancelReservation(h.desk, h.slug, { reservationId }, { now: () => daysBefore(10) });
+    await cancelReservation(
+      h.desk,
+      h.slug,
+      { reservationId, expectedRefund: 3000 },
+      { now: () => daysBefore(10) },
+    );
     const requestId = (await state(reservationId)).requests[0]!.id;
     const results = await Promise.allSettled([
       approveRefund(h.manager, h.slug, { requestId, method: 'CASH' }),
@@ -490,13 +522,24 @@ describe('solicitação de reembolso pela Recepção', () => {
   it('rejeitar: sem pagamento, solicitação REJECTED e audit com o motivo', async () => {
     const h = await hotel('rej');
     const { reservationId } = await booked(h);
-    await cancelReservation(h.desk, h.slug, { reservationId }, { now: () => daysBefore(3) });
+    await cancelReservation(
+      h.desk,
+      h.slug,
+      { reservationId, expectedRefund: 1500 },
+      { now: () => daysBefore(3) },
+    );
     const requestId = (await state(reservationId)).requests[0]!.id;
     await rejectRefund(h.manager, h.slug, { requestId, reason: 'Hóspede remarcou a estadia' });
 
     const after = await state(reservationId);
     expect(after.refunds).toEqual([]);
-    expect(after.requests).toMatchObject([{ status: 'REJECTED', decided_by_user_id: h.managerId }]);
+    expect(after.requests).toMatchObject([
+      {
+        status: 'REJECTED',
+        decided_by_user_id: h.managerId,
+        decision_reason: 'Hóspede remarcou a estadia',
+      },
+    ]);
     expect(await balance(h, reservationId)).toMatchObject({ paid: 3000 });
     const [audit] = await audits(h.tenantId, 'refund.rejected');
     expect(audit!.metadata).toMatchObject({
@@ -514,7 +557,12 @@ describe('solicitação de reembolso pela Recepção', () => {
   it('a Recepção não aprova, não rejeita nem lista (ForbiddenError)', async () => {
     const h = await hotel('req-403');
     const { reservationId } = await booked(h);
-    await cancelReservation(h.desk, h.slug, { reservationId }, { now: () => daysBefore(3) });
+    await cancelReservation(
+      h.desk,
+      h.slug,
+      { reservationId, expectedRefund: 1500 },
+      { now: () => daysBefore(3) },
+    );
     const requestId = (await state(reservationId)).requests[0]!.id;
     await expect(approveRefund(h.desk, h.slug, { requestId })).rejects.toBeInstanceOf(
       ForbiddenError,
@@ -530,9 +578,161 @@ describe('solicitação de reembolso pela Recepção', () => {
     const a = await hotel('iso-a');
     const b = await hotel('iso-b');
     const { reservationId } = await booked(a);
-    await cancelReservation(a.desk, a.slug, { reservationId }, { now: () => daysBefore(3) });
+    await cancelReservation(
+      a.desk,
+      a.slug,
+      { reservationId, expectedRefund: 1500 },
+      { now: () => daysBefore(3) },
+    );
     const requestId = (await state(reservationId)).requests[0]!.id;
     await expect(approveRefund(b.manager, b.slug, { requestId })).rejects.toThrow();
     expect((await state(reservationId)).refunds).toEqual([]);
+  });
+});
+
+describe('reembolso confirmado na tela (expectedRefund)', () => {
+  /** Nada gravado: reserva intacta, quarto ocupado, sem estorno, pedido ou audit. */
+  async function expectUntouched(h: Hotel, reservationId: string) {
+    const after = await state(reservationId);
+    expect(after).toMatchObject({
+      status: 'CONFIRMED',
+      cancelledAt: null,
+      occupancies: [true],
+      refunds: [],
+      requests: [],
+    });
+    expect(await audits(h.tenantId, 'reservation.cancelled')).toEqual([]);
+    expect(await audits(h.tenantId, 'refund.requested')).toEqual([]);
+  }
+
+  it('valor diferente do calculado: RefundChangedError e nada gravado (Gerente e Recepção)', async () => {
+    const h = await hotel('changed');
+    const { reservationId } = await booked(h);
+    const now = () => daysBefore(3); // 1500
+    for (const who of [h.manager, h.desk]) {
+      const error = await cancelReservation(
+        who,
+        h.slug,
+        { reservationId, expectedRefund: 3000 },
+        { now },
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RefundChangedError);
+      expect((error as RefundChangedError).amount).toBe(1500);
+      expect((error as Error).message).toMatch(
+        /^O reembolso desta reserva é de R\$\s15,00\. Confira o valor na ficha e confirme de novo\.$/,
+      );
+    }
+    await expectUntouched(h, reservationId);
+  });
+
+  it('reserva paga sem expectedRefund (como o mapa manda) é recusada', async () => {
+    const h = await hotel('sem-valor');
+    const { reservationId } = await booked(h);
+    await expect(
+      cancelReservation(h.manager, h.slug, { reservationId }, { now: () => daysBefore(10) }),
+    ).rejects.toBeInstanceOf(RefundChangedError);
+    await expect(
+      cancelReservation(h.desk, h.slug, { reservationId }, { now: () => daysBefore(10) }),
+    ).rejects.toBeInstanceOf(RefundChangedError);
+    await expectUntouched(h, reservationId);
+  });
+
+  it('byHotel muda o valor: o confirmado pelo hóspede não vale para o hotel', async () => {
+    const h = await hotel('toggle');
+    const { reservationId } = await booked(h);
+    await expect(
+      cancelReservation(
+        h.manager,
+        h.slug,
+        { reservationId, byHotel: true, expectedRefund: 1500 },
+        { now: () => daysBefore(3) },
+      ),
+    ).rejects.toBeInstanceOf(RefundChangedError);
+    await expectUntouched(h, reservationId);
+  });
+});
+
+describe('como o reembolso foi decidido fica gravado', () => {
+  it('pedido pelo hotel guarda by_hotel e 100%; a lista mostra', async () => {
+    const h = await hotel('req-hotel');
+    const { reservationId } = await booked(h);
+    await cancelReservation(
+      h.desk,
+      h.slug,
+      { reservationId, byHotel: true, expectedRefund: 3000 },
+      { now: () => daysBefore(3) },
+    );
+    expect((await state(reservationId)).requests).toMatchObject([
+      { amount: 3000, by_hotel: true, pct: 100, reason: 'Cancelado pelo hotel' },
+    ]);
+    expect((await listPendingRefunds(h.manager, h.slug)).items).toMatchObject([
+      { amount: 3000, byHotel: true, pct: 100 },
+    ]);
+  });
+
+  it('política ilegível: trata como Não reembolsável e marca policyUnreadable no audit', async () => {
+    const h = await hotel('ilegivel');
+    const { reservationId } = await booked(h, { policy: { kind: 'QUALQUER' } });
+    const result = await cancelReservation(
+      h.manager,
+      h.slug,
+      { reservationId },
+      { now: () => daysBefore(30) },
+    );
+    expect(result).toEqual({ refundAmount: 0, refund: 'none' });
+    const [cancelled] = await audits(h.tenantId, 'reservation.cancelled');
+    expect(cancelled!.metadata).toMatchObject({ refundAmount: 0, policyUnreadable: true });
+  });
+
+  it('política legível: sem policyUnreadable no audit', async () => {
+    const h = await hotel('legivel');
+    const { reservationId } = await booked(h, { paid: 0 });
+    await cancelReservation(h.manager, h.slug, { reservationId });
+    const [cancelled] = await audits(h.tenantId, 'reservation.cancelled');
+    expect(cancelled!.metadata).not.toHaveProperty('policyUnreadable');
+  });
+});
+
+describe('corridas e travas', () => {
+  it('aprovar e recusar ao mesmo tempo: um vence, o outro recebe RefundRequestDecidedError', async () => {
+    const h = await hotel('apr-rej');
+    const { reservationId } = await booked(h);
+    await cancelReservation(
+      h.desk,
+      h.slug,
+      { reservationId, expectedRefund: 3000 },
+      { now: () => daysBefore(10) },
+    );
+    const requestId = (await state(reservationId)).requests[0]!.id;
+    const results = await Promise.allSettled([
+      approveRefund(h.manager, h.slug, { requestId, method: 'CASH' }),
+      rejectRefund(h.headers, h.slug, { requestId, reason: 'Remarcou' }),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const failed = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(failed.reason).toBeInstanceOf(RefundRequestDecidedError);
+    const after = await state(reservationId);
+    const approved = results[0].status === 'fulfilled';
+    expect(after.requests[0]!.status).toBe(approved ? 'APPROVED' : 'REJECTED');
+    expect(after.refunds).toHaveLength(approved ? 1 : 0);
+    const decisions =
+      (await audits(h.tenantId, 'refund.approved')).length +
+      (await audits(h.tenantId, 'refund.rejected')).length;
+    expect(decisions).toBe(1);
+  });
+
+  it('recordRefund recusa estornar acima do pago líquido (RefundExceedsPaidError)', async () => {
+    const h = await hotel('guarda');
+    const { reservationId } = await booked(h); // 3000 pagos
+    const attempt = (amount: number) =>
+      withTenant(h.tenantId, (tx) =>
+        recordRefund(tx, { tenantId: h.tenantId, reservationId, userId: h.managerId, amount }),
+      );
+    await expect(attempt(3001)).rejects.toBeInstanceOf(RefundExceedsPaidError);
+    await expect(attempt(0)).rejects.toBeInstanceOf(RefundExceedsPaidError);
+    await attempt(2000);
+    // Líquido agora é 1000: mais 1500 passaria do pago.
+    await expect(attempt(1500)).rejects.toBeInstanceOf(RefundExceedsPaidError);
+    expect((await state(reservationId)).refunds).toMatchObject([{ amount: 2000 }]);
   });
 });

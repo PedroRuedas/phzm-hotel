@@ -16,6 +16,7 @@ import { withTenant, type TenantTx } from '@/server/db/tenant';
 
 import { release, reshape } from './occupancy';
 import {
+  RefundChangedError,
   quoteRefund,
   recordRefund,
   refundMethod as refundMethodSchema,
@@ -53,6 +54,11 @@ const cancelInput = z.object({
   byHotel: z.boolean().default(false),
   /** Forma do estorno; omitida, a do maior pagamento aprovado. */
   refundMethod: refundMethodSchema.optional(),
+  /**
+   * O reembolso (centavos) que a pessoa viu na tela e confirmou. Obrigatório quando há
+   * reembolso: diferente do calculado (ou ausente) → `RefundChangedError`, nada gravado.
+   */
+  expectedRefund: z.number().int().min(0).optional(),
 });
 
 export type MoveStayInput = z.input<typeof moveInput>;
@@ -304,7 +310,11 @@ export async function moveStay(
  * Reembolso maior que zero: quem tem `refunds.approve` grava o estorno na hora (forma
  * `refundMethod`, ou a do maior pagamento aprovado); quem só tem `refunds.request` deixa
  * uma solicitação `PENDING` (audit `refund.requested`) e o dinheiro só sai na aprovação.
- * Audita `reservation.cancelled` com `refundAmount` e `byHotel`.
+ * Audita `reservation.cancelled` com `refundAmount` e `byHotel` (e `policyUnreadable` quando
+ * a política gravada não pôde ser lida e valeu "Não reembolsável").
+ *
+ * Reembolso maior que zero só sai confirmado: `expectedRefund` ausente ou diferente do valor
+ * calculado agora → `RefundChangedError`, antes de qualquer escrita (vale para os dois papéis).
  */
 export async function cancelReservation(
   headers: Headers,
@@ -317,7 +327,8 @@ export async function cancelReservation(
     tenantSlug,
     'reservations.write',
   );
-  const { reservationId, reason, byHotel, refundMethod } = cancelInput.parse(rawInput);
+  const { reservationId, reason, byHotel, refundMethod, expectedRefund } =
+    cancelInput.parse(rawInput);
   const now = (options.now ?? (() => new Date()))();
   return mapped(() =>
     withTenant(tenantId, async (tx) => {
@@ -326,7 +337,17 @@ export async function cancelReservation(
       if (!CHANGEABLE.includes(reservation.status)) {
         throw new InvalidTransitionError(reservation.status, 'CANCELLED');
       }
-      const { refund } = await quoteRefund(tx, tenantId, reservationId, byHotel, now);
+      const { refund, policyUnreadable } = await quoteRefund(
+        tx,
+        tenantId,
+        reservationId,
+        byHotel,
+        now,
+      );
+      // Antes da primeira escrita: o valor que vai sair é exatamente o que foi confirmado.
+      if (refund.amount > 0 && expectedRefund !== refund.amount) {
+        throw new RefundChangedError(refund.amount);
+      }
       const stays = await tx.stay.findMany({
         where: { tenantId, reservationId },
         select: { id: true },
@@ -360,6 +381,8 @@ export async function cancelReservation(
                 reservationId,
                 amount: refund.amount,
                 reason: reason ?? (byHotel ? 'Cancelado pelo hotel' : 'Cancelamento da reserva'),
+                byHotel,
+                pct: refund.pct,
                 requestedByUserId: userId,
               },
               select: { id: true },
@@ -386,6 +409,7 @@ export async function cancelReservation(
           refund: outcome,
           paymentId,
           refundRequestId,
+          ...(policyUnreadable ? { policyUnreadable: true } : {}),
         },
       });
       if (refundRequestId) {
@@ -400,6 +424,7 @@ export async function cancelReservation(
             code: reservation.code,
             amount: refund.amount,
             byHotel,
+            pct: refund.pct,
           },
         });
       }

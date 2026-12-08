@@ -100,6 +100,21 @@ export function dayLabel(d: LocalDate): string {
   return `${weekdayShort(d)}, ${shortDate(d)}`;
 }
 
+/** Reservas que acabaram sem estadia: não há nada a receber do hóspede. */
+const NOTHING_OWED: readonly ReservationStatus[] = ['CANCELLED', 'EXPIRED'];
+
+export function nothingOwed(status: ReservationStatus): boolean {
+  return NOTHING_OWED.includes(status);
+}
+
+/**
+ * Quanto ainda falta receber (centavos, nunca negativo). Cancelada ou expirada: 0, mesmo
+ * com `total − pago` positivo (o total era de uma estadia que não vai acontecer).
+ */
+export function owedFor(status: ReservationStatus, balance: number): number {
+  return nothingOwed(status) ? 0 : Math.max(balance, 0);
+}
+
 export function balanceLabel(balance: number): string {
   return balance > 0 ? `saldo ${formatBRL(balance)}` : 'pago';
 }

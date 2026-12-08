@@ -15,7 +15,8 @@ import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { StatusBadge } from '../mapa/bar-details';
-import { balanceLabel, shortDate } from '../mapa/labels';
+import { balanceLabel, nothingOwed, shortDate } from '../mapa/labels';
+import { refundBasisLabel } from './_lib/labels';
 
 /** `?q=&pagina=&sinal=1`: valor inválido cai no padrão, nunca lança. */
 const listQuery = z.object({
@@ -63,7 +64,7 @@ export default async function ReservationsPage({
   // Só quem aprova vê a fila de reembolsos pedidos pela Recepção.
   const refunds = can(ctx.role, 'refunds.approve')
     ? await listPendingRefunds(await headers(), tenantSlug)
-    : [];
+    : { items: [], total: 0 };
   const filters = [
     { label: 'Todas', href: listHref(tenantSlug, q, 1), active: !sinal },
     { label: 'Aguardando sinal', href: listHref(tenantSlug, q, 1, true), active: sinal },
@@ -88,7 +89,7 @@ export default async function ReservationsPage({
         ) : null}
       </header>
 
-      {refunds.length > 0 ? (
+      {refunds.total > 0 ? (
         <section
           aria-labelledby="reembolsos"
           className="flex flex-col gap-3 rounded-2xl border border-warning bg-warning-soft px-4 py-4 sm:px-5"
@@ -100,15 +101,18 @@ export default async function ReservationsPage({
             <HandCoins aria-hidden="true" className="size-5" />
             Reembolsos a aprovar
             <span className="rounded-full bg-background px-2.5 py-0.5 text-sm font-semibold tabular-nums">
-              {refunds.length}
+              {refunds.total}
             </span>
           </h2>
           <p className="text-sm text-muted-foreground">
-            A recepção cancelou estas reservas e pediu o reembolso pela política. Abra cada uma para
-            aprovar ou recusar.
+            A recepção cancelou estas reservas e pediu o reembolso. Abra cada uma para aprovar ou
+            recusar.
+            {refunds.total > refunds.items.length
+              ? ` Aqui estão os ${refunds.items.length} mais antigos.`
+              : ''}
           </p>
           <ul className="flex flex-col divide-y divide-warning/40">
-            {refunds.map((r) => (
+            {refunds.items.map((r) => (
               <li key={r.requestId}>
                 <Link
                   href={`/${tenantSlug}/reservas/${r.code}`}
@@ -116,7 +120,9 @@ export default async function ReservationsPage({
                 >
                   <span className="flex min-w-0 flex-col">
                     <span className="truncate font-medium">{r.guestName}</span>
-                    <span className="text-sm text-muted-foreground tabular-nums">{r.code}</span>
+                    <span className="text-sm text-muted-foreground tabular-nums">
+                      {r.code}, {refundBasisLabel(r)}
+                    </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-2 text-sm font-semibold tabular-nums">
                     {formatBRL(r.amount)}
@@ -205,7 +211,10 @@ export default async function ReservationsPage({
                 <span className="flex flex-wrap items-center gap-3 text-sm tabular-nums">
                   <StatusBadge status={r.status} />
                   <span>{formatBRL(r.total)}</span>
-                  <span className="text-muted-foreground">{balanceLabel(r.balance)}</span>
+                  {/* Cancelada ou expirada não deve nada: sem "saldo" na linha. */}
+                  {nothingOwed(r.status) ? null : (
+                    <span className="text-muted-foreground">{balanceLabel(r.balance)}</span>
+                  )}
                 </span>
               </Link>
             </li>

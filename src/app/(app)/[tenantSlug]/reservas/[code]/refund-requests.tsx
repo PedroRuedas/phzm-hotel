@@ -14,7 +14,7 @@ import { formatBRL } from '@/lib/money';
 import type { FolioRefundRequest } from '@/modules/reservations/folio';
 
 import { Overlay, type Surface, surfaceForViewport } from '../../mapa/overlay';
-import { dateTimeIn, refundMethodOptions } from '../_lib/labels';
+import { dateTimeIn, refundBasisLabel, refundMethodOptions } from '../_lib/labels';
 import { approveRefundAction, rejectRefundAction } from './actions';
 
 type Panel = { kind: 'approve' | 'reject'; surface: Surface } | null;
@@ -152,6 +152,7 @@ export function RefundRequests({
                 aguardando aprovação, pedido em{' '}
                 <span className="tabular-nums">{dateTimeIn(pending.createdAt, timezone)}</span>.
               </span>
+              <span className="font-medium">{refundBasisLabel(pending)}</span>
               <span className="text-muted-foreground">Motivo: {pending.reason}</span>
               {canApprove ? null : (
                 <span>O gerente ou o dono aprovam. O dinheiro só sai depois disso.</span>
@@ -199,7 +200,10 @@ export function RefundRequests({
                       em <span className="tabular-nums">{dateTimeIn(r.decidedAt, timezone)}</span>
                     </>
                   ) : null}
-                  .
+                  . {refundBasisLabel(r)}.
+                  {r.status === 'REJECTED' && r.decisionReason ? (
+                    <span className="block">Motivo da recusa: {r.decisionReason}</span>
+                  ) : null}
                 </span>
               </li>
             );

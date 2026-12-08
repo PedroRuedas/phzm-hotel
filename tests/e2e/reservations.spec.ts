@@ -427,20 +427,25 @@ test.describe('celular', () => {
       [tenantId, reservationId],
     );
     await db.query(
-      `insert into refund_request (id, tenant_id, reservation_id, amount, reason, requested_by_user_id)
-       values (gen_random_uuid(), $1, $2, 30000, 'Hóspede adoeceu', 'recepcao-e2e')`,
+      `insert into refund_request
+         (id, tenant_id, reservation_id, amount, reason, by_hotel, pct, requested_by_user_id)
+       values (gen_random_uuid(), $1, $2, 30000, 'Hóspede adoeceu', false, 100, 'recepcao-e2e')`,
       [tenantId, reservationId],
     );
 
     await page.goto(`/${SLUG}/reservas`);
     const queue = page.getByRole('region', { name: /Reembolsos a aprovar/ });
     await expect(queue).toContainText('1');
+    await expect(queue).toContainText('Pela política (100%)');
     await expectMobileFriendly(page);
     await queue.getByRole('link', { name: /Paula Nogueira/ }).click();
     await page.waitForURL(new RegExp(`/${SLUG}/reservas/PED789$`));
 
     await expect(page.getByText(/Reembolso de R\$\s300,00\s+aguardando aprovação/)).toBeVisible();
     await expect(page.getByText('Motivo: Hóspede adoeceu')).toBeVisible();
+    await expect(page.getByRole('status').getByText('Pela política (100%)')).toBeVisible();
+    // Cancelada: nada a receber, mesmo com total maior que o pago.
+    await expect(page.locator('[data-field="balance"]')).toHaveText('Sem saldo a receber');
     await expectMobileFriendly(page);
     await page.screenshot({
       path: path.join(SHOTS, 'v7-pedido-pendente-celular.png'),

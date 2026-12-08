@@ -170,6 +170,7 @@ export function MapBoard({
           <CancelForm
             tenantSlug={tenantSlug}
             reservationId={panel.bar.reservation.id}
+            code={panel.bar.reservation.code}
             summary={`${panel.bar.reservation.guestName}, reserva ${panel.bar.reservation.code}, ${shortDate(panel.bar.startDate)} a ${shortDate(panel.bar.endDate)}`}
             onDone={close}
           />

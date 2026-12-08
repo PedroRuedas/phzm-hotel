@@ -16,6 +16,7 @@ import { z } from 'zod';
 
 import type { PaymentMethod, RefundRequestStatus } from '@/generated/prisma/enums';
 import { fromDbDate, todayIn } from '@/lib/dates';
+import { formatBRL } from '@/lib/money';
 import { recordAudit } from '@/modules/audit/audit';
 import { refundFor } from '@/modules/booking/refund-policy';
 import { CANCELLATION_TEMPLATES, CancellationPolicy } from '@/modules/rates/policy';
@@ -53,6 +54,21 @@ export class RefundExceedsPaidError extends Error {
   }
 }
 
+/**
+ * O reembolso calculado agora não é o que a pessoa viu e confirmou (a tela não mostrava o
+ * valor, como no mapa, ou ele mudou: virou o dia, entrou um pagamento, trocou "pelo hotel").
+ * Nada é gravado; a ficha mostra o valor certo para confirmar de novo.
+ */
+export class RefundChangedError extends Error {
+  readonly code = 'REFUND_CHANGED' as const;
+  constructor(readonly amount: number) {
+    super(
+      `O reembolso desta reserva é de ${formatBRL(amount)}. Confira o valor na ficha e confirme de novo.`,
+    );
+    this.name = 'RefundChangedError';
+  }
+}
+
 export interface RefundOptions {
   /** Relógio injetável: o dia do cancelamento (no fuso do hotel) e o instante da decisão. */
   now?: () => Date;
@@ -62,6 +78,11 @@ export interface RefundQuote {
   /** Pago líquido (centavos): aprovados menos estornos; nunca negativo. */
   paid: number;
   refund: { amount: number; pct: number; free: boolean };
+}
+
+/** Prévia para quem vai gravar: diz também se a política gravada não pôde ser lida. */
+export interface RefundDecision extends RefundQuote {
+  policyUnreadable: boolean;
 }
 
 export const refundMethod = z.enum(ALL_PAYMENT_METHODS);
@@ -77,7 +98,7 @@ export async function quoteRefund(
   reservationId: string,
   byHotel: boolean,
   now: Date,
-): Promise<RefundQuote> {
+): Promise<RefundDecision> {
   const reservation = await tx.reservation.findFirst({
     where: { id: reservationId, tenantId },
     select: {
@@ -105,7 +126,7 @@ export async function quoteRefund(
     cancelledOn: today,
     byHotel,
   });
-  return { paid, refund };
+  return { paid, refund, policyUnreadable: !parsed.success };
 }
 
 /** Forma padrão do estorno desta reserva (a do maior pagamento aprovado). */
@@ -169,7 +190,10 @@ export async function previewCancellation(
   const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
   const { reservationId, byHotel } = previewInput.parse(rawInput);
   const now = (options.now ?? (() => new Date()))();
-  return withTenant(tenantId, (tx) => quoteRefund(tx, tenantId, reservationId, byHotel, now));
+  return withTenant(tenantId, async (tx) => {
+    const { paid, refund } = await quoteRefund(tx, tenantId, reservationId, byHotel, now);
+    return { paid, refund };
+  });
 }
 
 /**
@@ -267,7 +291,12 @@ export async function rejectRefund(
       const request = await lockPendingRequest(tx, tenantId, input.requestId);
       await tx.refundRequest.updateMany({
         where: { id: input.requestId, tenantId },
-        data: { status: 'REJECTED', decidedByUserId: userId, decidedAt: now },
+        data: {
+          status: 'REJECTED',
+          decidedByUserId: userId,
+          decidedAt: now,
+          decisionReason: input.reason,
+        },
       });
       await recordAudit(tx, {
         actorUserId: userId,
@@ -293,23 +322,36 @@ export interface PendingRefund {
   guestName: string;
   amount: number;
   reason: string;
+  /** "Cancelado pelo hotel" (100%). */
+  byHotel: boolean;
+  /** Percentual usado; `null` em pedidos anteriores a esta coluna. */
+  pct: number | null;
   createdAt: Date;
 }
 
+export interface PendingRefunds {
+  /** No máximo `PENDING_LIST_MAX`, o mais antigo primeiro. */
+  items: PendingRefund[];
+  /** Total de pendentes do hotel (pode passar do que a lista traz). */
+  total: number;
+}
+
 /** Teto da lista de pendentes (a tela mostra o total à parte). */
-const PENDING_LIST_MAX = 50;
+export const PENDING_LIST_MAX = 50;
 
 /**
- * Solicitações `PENDING` do hotel, a mais antiga primeiro (exige `refunds.approve`).
+ * Solicitações `PENDING` do hotel, a mais antiga primeiro, e o total (exige
+ * `refunds.approve`).
  */
 export async function listPendingRefunds(
   headers: Headers,
   tenantSlug: string,
-): Promise<PendingRefund[]> {
+): Promise<PendingRefunds> {
   const { tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
   return withTenant(tenantId, async (tx) => {
+    const where = { tenantId, status: 'PENDING' as const };
     const rows = await tx.refundRequest.findMany({
-      where: { tenantId, status: 'PENDING' },
+      where,
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       take: PENDING_LIST_MAX,
       select: {
@@ -317,18 +359,27 @@ export async function listPendingRefunds(
         reservationId: true,
         amount: true,
         reason: true,
+        byHotel: true,
+        pct: true,
         createdAt: true,
         reservation: { select: { code: true, guest: { select: { name: true } } } },
       },
     });
-    return rows.map((r) => ({
-      requestId: r.id,
-      reservationId: r.reservationId,
-      code: r.reservation.code,
-      guestName: r.reservation.guest.name,
-      amount: r.amount,
-      reason: r.reason,
-      createdAt: r.createdAt,
-    }));
+    const total =
+      rows.length < PENDING_LIST_MAX ? rows.length : await tx.refundRequest.count({ where });
+    return {
+      total,
+      items: rows.map((r) => ({
+        requestId: r.id,
+        reservationId: r.reservationId,
+        code: r.reservation.code,
+        guestName: r.reservation.guest.name,
+        amount: r.amount,
+        reason: r.reason,
+        byHotel: r.byHotel,
+        pct: r.pct,
+        createdAt: r.createdAt,
+      })),
+    };
   });
 }

@@ -350,6 +350,39 @@ test.describe('desktop', () => {
     await confirm.getByRole('button', { name: 'Confirmar cancelamento' }).click();
     await expect(bar(page, LUCIA)).toHaveCount(0);
   });
+
+  test('reserva paga: o mapa não estorna às cegas, mostra o valor e leva para a ficha', async ({
+    page,
+  }) => {
+    await db.query(
+      `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status)
+       select gen_random_uuid(), tenant_id, id, 'DEPOSIT', 'CASH', 10000, 'APPROVED'
+         from reservation where tenant_id = $1 and code = 'LUC123'`,
+      [tenantId],
+    );
+    await page.goto(`/${SLUG}/mapa`);
+    await bar(page, IN_101).click();
+    await page
+      .getByRole('dialog', { name: LUCIA })
+      .getByRole('button', { name: 'Cancelar reserva' })
+      .click();
+    const confirm = page.getByRole('dialog', { name: 'Cancelar reserva' });
+    await confirm.getByRole('button', { name: 'Confirmar cancelamento' }).click();
+    await expect(confirm.getByRole('alert')).toContainText(
+      /O reembolso desta reserva é de R\$\s100,00\. Confira o valor na ficha/,
+    );
+    // Nada mudou: a reserva continua confirmada e sem estorno.
+    const { rows } = await db.query<{ status: string; refunds: number }>(
+      `select r.status::text as status,
+              (select count(*)::int from payment p
+                where p.reservation_id = r.id and p.kind = 'REFUND') as refunds
+         from reservation r where r.tenant_id = $1 and r.code = 'LUC123'`,
+      [tenantId],
+    );
+    expect(rows[0]).toEqual({ status: 'CONFIRMED', refunds: 0 });
+    await confirm.getByRole('link', { name: 'Abrir ficha para cancelar' }).click();
+    await page.waitForURL(new RegExp(`/${SLUG}/reservas/LUC123$`));
+  });
 });
 
 test.describe('celular', () => {

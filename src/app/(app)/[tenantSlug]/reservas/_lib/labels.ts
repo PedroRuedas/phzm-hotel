@@ -71,3 +71,9 @@ export function dateTimeIn(instant: Date, timezone: string): string {
     .format(instant)
     .replace(',', '');
 }
+
+/** Como o reembolso pedido foi calculado: "Cancelado pelo hotel (100%)", "Pela política (50%)". */
+export function refundBasisLabel(r: { byHotel: boolean; pct: number | null }): string {
+  if (r.byHotel) return 'Cancelado pelo hotel (100%)';
+  return r.pct === null ? 'Pela política' : `Pela política (${r.pct}%)`;
+}

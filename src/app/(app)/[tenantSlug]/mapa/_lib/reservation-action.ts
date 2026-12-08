@@ -10,7 +10,11 @@ import type { CancelReservationInput } from '@/modules/reservations/change';
 import { InvalidStayError } from '@/modules/rates/quote';
 import { ExternalBlockError } from '@/modules/reservations/blocks';
 import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
-import { RefundExceedsPaidError, RefundRequestDecidedError } from '@/modules/reservations/refunds';
+import {
+  RefundChangedError,
+  RefundExceedsPaidError,
+  RefundRequestDecidedError,
+} from '@/modules/reservations/refunds';
 import {
   InvalidTransitionError,
   MinStayError,
@@ -50,6 +54,7 @@ const SELF_EXPLAINING = [
   InvalidStayError,
   RefundRequestDecidedError,
   RefundExceedsPaidError,
+  RefundChangedError,
 ];
 
 function fromZod(error: ZodError): Record<string, string> {
@@ -76,6 +81,11 @@ export function translateReservationError(error: unknown, at: number): ActionFai
   // A mesma frase do balcão e da cotação ao vivo, de uma fonte só.
   if (error instanceof MinStayError) {
     return { ok: false, at, error: minStayMessage(error.minStay) };
+  }
+  // O valor certo está na mensagem; o campo `expectedRefund` (oculto) faz a tela oferecer a
+  // ficha (no mapa) ou recarregar a prévia (na ficha). Sem campo visível, sobe para o alerta.
+  if (error instanceof RefundChangedError) {
+    return { ok: false, at, error: error.message, fieldErrors: { expectedRefund: error.message } };
   }
   if (SELF_EXPLAINING.some((kind) => error instanceof kind)) {
     return { ok: false, at, error: (error as Error).message };
@@ -130,6 +140,14 @@ function date(f: FormReader, name: string): string {
 
 type RefundMethod = NonNullable<CancelReservationInput['refundMethod']>;
 
+/**
+ * Reembolso confirmado na tela (centavos inteiros, campo oculto). Ausente ou malformado
+ * conta como "não confirmado": o serviço recusa com o valor certo se houver reembolso.
+ */
+function expectedRefundOf(raw: string): { expectedRefund?: number } {
+  return /^\d{1,10}$/.test(raw) ? { expectedRefund: Number(raw) } : {};
+}
+
 export function readMove(form: FormData) {
   const f = new FormReader(form);
   const input = {
@@ -165,5 +183,6 @@ export function readCancel(form: FormData) {
     reason: f.text('reason'),
     byHotel: f.checked('byHotel'),
     ...(refundMethod ? { refundMethod: refundMethod as RefundMethod } : {}),
+    ...expectedRefundOf(f.text('expectedRefund')),
   };
 }

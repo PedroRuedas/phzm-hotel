@@ -1,7 +1,8 @@
 'use client';
 
 import { HandCoins, Info } from 'lucide-react';
-import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
 
 import { CheckboxField } from '@/components/form/checkbox-field';
 import { FormAlert } from '@/components/form/form-alert';
@@ -65,6 +66,13 @@ export function CancelWithRefundForm({
   );
   const quote = byHotel ? quotes.hotel : quotes.guest;
   const refund = quote.refund.amount;
+  // O valor mudou desde que a ficha abriu (virou o dia, entrou um pagamento): recarrega as
+  // prévias do servidor; o alerta diz o valor novo e a pessoa confirma de novo.
+  const router = useRouter();
+  const refundChanged = fieldErrors.expectedRefund;
+  useEffect(() => {
+    if (refundChanged) router.refresh();
+  }, [refundChanged, router]);
 
   return (
     <form {...formProps} aria-label="Cancelar reserva" className="flex flex-col gap-5">
@@ -73,6 +81,8 @@ export function CancelWithRefundForm({
       </p>
       {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="reservationId" value={reservationId} />
+      {/* O valor que a pessoa está vendo; o servidor só grava se for o mesmo que ele calcula. */}
+      <input type="hidden" name="expectedRefund" value={refund} />
 
       <CheckboxField
         label="Cancelado pelo hotel"

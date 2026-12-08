@@ -18,6 +18,7 @@ import { ReservationCodeExhaustedError } from '@/modules/reservations/desk';
 import { MAX_STAYS } from '@/modules/reservations/limits';
 import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
 import type { DeskPaymentInput } from '@/modules/reservations/payments';
+import { RefundChangedError } from '@/modules/reservations/refunds';
 import { MinStayError } from '@/modules/reservations/shared';
 import { NotFoundError } from '@/server/auth/errors';
 
@@ -103,6 +104,8 @@ export function translateDeskError(
   if (error instanceof LateDepositRoomTakenError || error instanceof LateDepositPastCheckInError) {
     return { ok: false, at, error: error.message };
   }
+  // Mesma resposta do mapa (com o campo oculto que a ficha usa para recarregar a prévia).
+  if (error instanceof RefundChangedError) return translateReservationError(error, at);
   if (error instanceof ReservationCodeExhaustedError) {
     return { ok: false, at, error: error.message };
   }

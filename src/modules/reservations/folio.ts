@@ -71,8 +71,14 @@ export interface FolioRefundRequest {
   amount: number;
   status: RefundRequestStatus;
   reason: string;
+  /** "Cancelado pelo hotel" (100%). */
+  byHotel: boolean;
+  /** Percentual usado; `null` em pedidos anteriores a esta coluna. */
+  pct: number | null;
   createdAt: Date;
   decidedAt: Date | null;
+  /** Motivo de quem decidiu (a recusa sempre tem). */
+  decisionReason: string | null;
 }
 
 export interface ReservationFolio {
@@ -205,8 +211,11 @@ export async function getReservationFolio(
             amount: true,
             status: true,
             reason: true,
+            byHotel: true,
+            pct: true,
             createdAt: true,
             decidedAt: true,
+            decisionReason: true,
           },
         },
       },

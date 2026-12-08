@@ -1,5 +1,8 @@
 'use client';
 
+import { FileText } from 'lucide-react';
+import Link from 'next/link';
+
 import { FormAlert } from '@/components/form/form-alert';
 import { SelectField } from '@/components/form/select-field';
 import { SubmitButton } from '@/components/form/submit-button';
@@ -7,7 +10,6 @@ import { TextField } from '@/components/form/text-field';
 import { TextareaField } from '@/components/form/textarea-field';
 import { useActionForm } from '@/components/form/use-action-form';
 import { Button } from '@/components/ui/button';
-import type { ActionResult, ActionState } from '@/lib/action-result';
 import { addDays, type LocalDate } from '@/lib/dates';
 import type { MapRoom } from '@/modules/reservations/map-view';
 
@@ -107,33 +109,30 @@ export function RemoveBlockForm({
   );
 }
 
-type CancelAction = (
-  tenantSlug: string,
-  prev: ActionState,
-  form: FormData,
-) => Promise<ActionResult>;
-
 /**
- * Cancelar pede confirmação: esta folha é o segundo passo, com motivo opcional. `action`
- * muda quem revalida (o mapa, ou a ficha da reserva).
+ * Cancelar pede confirmação: esta folha é o segundo passo, com motivo opcional. O mapa não
+ * mostra o reembolso: se a reserva tem pagamento, o serviço recusa com o valor e a folha
+ * oferece a ficha, onde o reembolso é calculado e confirmado.
  */
 export function CancelForm({
   tenantSlug,
   reservationId,
+  code,
   summary,
   onDone,
-  action = cancelReservationAction,
 }: {
   tenantSlug: string;
   reservationId: string;
+  /** Código da reserva, para "Abrir ficha para cancelar". */
+  code: string;
   summary: string;
   onDone: () => void;
-  action?: CancelAction;
 }) {
   const { pending, fieldErrors, formAlert, formProps } = useActionForm(
-    action.bind(null, tenantSlug),
+    cancelReservationAction.bind(null, tenantSlug),
     { fields: ['reason'], onSuccess: onDone },
   );
+  const needsFolio = Boolean(fieldErrors.expectedRefund);
   return (
     <form {...formProps} aria-label="Cancelar reserva" className="flex flex-col gap-5">
       <p className="text-sm leading-relaxed text-muted-foreground">
@@ -141,19 +140,30 @@ export function CancelForm({
       </p>
       {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="reservationId" value={reservationId} />
-      <TextareaField
-        label="Motivo (opcional)"
-        name="reason"
-        maxLength={500}
-        error={fieldErrors.reason}
-      />
+      {needsFolio ? null : (
+        <TextareaField
+          label="Motivo (opcional)"
+          name="reason"
+          maxLength={500}
+          error={fieldErrors.reason}
+        />
+      )}
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
         <Button type="button" variant="outline" onClick={onDone}>
           Manter reserva
         </Button>
-        <SubmitButton pending={pending} pendingLabel="Cancelando..." variant="destructive">
-          Confirmar cancelamento
-        </SubmitButton>
+        {needsFolio ? (
+          <Button asChild>
+            <Link href={`/${tenantSlug}/reservas/${code}`}>
+              <FileText aria-hidden="true" />
+              Abrir ficha para cancelar
+            </Link>
+          </Button>
+        ) : (
+          <SubmitButton pending={pending} pendingLabel="Cancelando..." variant="destructive">
+            Confirmar cancelamento
+          </SubmitButton>
+        )}
       </div>
     </form>
   );

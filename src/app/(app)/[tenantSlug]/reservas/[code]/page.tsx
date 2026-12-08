@@ -15,7 +15,7 @@ import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { StatusBadge } from '../../mapa/bar-details';
-import { CHANNEL, shortDate } from '../../mapa/labels';
+import { CHANNEL, nothingOwed, owedFor, shortDate } from '../../mapa/labels';
 import { dateTimeIn } from '../_lib/labels';
 import { describePolicy } from '../_lib/policy-text';
 import { FolioActions } from './folio-actions';
@@ -114,7 +114,13 @@ export default async function ReservationFolioPage({
           <div className="flex flex-col gap-1">
             <dt className="text-sm text-muted-foreground">Saldo</dt>
             <dd data-field="balance" className="text-lg font-semibold tabular-nums sm:text-xl">
-              {formatBRL(Math.max(balance, 0))}
+              {nothingOwed(folio.status) ? (
+                <span className="text-base font-medium text-muted-foreground">
+                  Sem saldo a receber
+                </span>
+              ) : (
+                formatBRL(owedFor(folio.status, balance))
+              )}
             </dd>
           </div>
         </dl>

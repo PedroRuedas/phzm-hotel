@@ -634,10 +634,16 @@ model RefundRequest {
   reservationId     String              @map("reservation_id") @db.Uuid
   amount            Int
   reason            String
+  /// "Cancelado pelo hotel": 100% do pago, qualquer que seja a política.
+  byHotel           Boolean             @default(false) @map("by_hotel")
+  /// Percentual da política usado no cálculo (0..100, CHECK no banco); nulo em pedidos antigos.
+  pct               Int?
   status            RefundRequestStatus @default(PENDING)
   requestedByUserId String              @map("requested_by_user_id")
   decidedByUserId   String?             @map("decided_by_user_id")
   decidedAt         DateTime?           @map("decided_at") @db.Timestamptz(3)
+  /// Motivo de quem decidiu (a recusa exige um).
+  decisionReason    String?             @map("decision_reason")
   createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
 
   tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
