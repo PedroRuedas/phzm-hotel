@@ -22,6 +22,7 @@ import {
 } from '@/modules/rates/rates';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { RoomUnavailableError } from '@/modules/reservations/occupancy';
+import { MinStayError } from '@/modules/reservations/shared';
 import { depositFor } from '@/modules/settings/deposit';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { NotFoundError } from '@/server/auth/errors';
@@ -677,19 +678,91 @@ describe('createPublicReservation', () => {
     expect(await counts(h.tenantId)).toEqual(before);
   });
 
-  it('31º pedido ao mesmo hotel na hora: RateLimitedError, nada gravado', async () => {
+  it('31ª reserva do site que daria certo na hora: RateLimitedError, nada gravado', async () => {
     const h = await hotel('limite-hotel');
     await room(h, h.standard.id, 'S1');
-    await owner.query(
-      `insert into rate_limit_hit (key, hit_at) select $1, now() from generate_series(1, 30)`,
-      [`booking:create:hotel:${h.tenantId}`],
+    // 30 reservas do site, cada uma de um IP e numa noite diferente do único quarto.
+    const night = (i: number) => {
+      const d = new Date(Date.UTC(2034, 2, 1 + i));
+      const e = new Date(Date.UTC(2034, 2, 2 + i));
+      return { checkIn: d.toISOString().slice(0, 10), checkOut: e.toISOString().slice(0, 10) };
+    };
+    for (let i = 0; i < 30; i++) {
+      await createPublicReservation(
+        h.slug,
+        input([item(h.standard.id, h.standard.planId, night(i))]),
+        ip(),
+        { now: () => NOW },
+      );
+    }
+    const before = await counts(h.tenantId);
+    const error = await createPublicReservation(
+      h.slug,
+      input([item(h.standard.id, h.standard.planId, night(40))]),
+      ip(),
+      { now: () => NOW },
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RateLimitedError);
+    expect((error as RateLimitedError).retryAfterSeconds).toBeGreaterThan(0);
+    expect((error as RateLimitedError).retryAfterSeconds).toBeLessThanOrEqual(3600);
+    expect(await counts(h.tenantId)).toEqual(before);
+    // Uma hora depois da primeira, a janela abre de novo.
+    const later = new Date(NOW.getTime() + 3_600_001);
+    const ok = await createPublicReservation(
+      h.slug,
+      input([item(h.standard.id, h.standard.planId, night(40))]),
+      ip(),
+      { now: () => later },
     );
-    await expect(
-      createPublicReservation(h.slug, input([item(h.standard.id, h.standard.planId)]), ip(), {
-        now: () => NOW,
-      }),
-    ).rejects.toBeInstanceOf(RateLimitedError);
-    expect((await counts(h.tenantId)).reservation).toBe(0);
+    expect(ok.code).toMatch(/^[A-Z0-9]{6}$/);
+  });
+
+  it('30 pedidos recusados (estadia mínima, lotado) não impedem uma reserva válida', async () => {
+    const h = await hotel('falhas');
+    await room(h, h.standard.id, 'S1');
+    await createPriceRule(h.headers, h.slug, {
+      roomTypeId: h.standard.id,
+      kind: 'DATE_OVERRIDE',
+      name: 'Carnaval',
+      startDate: '2034-05-01',
+      endDate: '2034-05-10',
+      amount: 60000,
+      minStay: 3,
+    });
+    // O único quarto já está tomado em CHECK_IN–CHECK_OUT.
+    await createPublicReservation(h.slug, input([item(h.standard.id, h.standard.planId)]), ip(), {
+      now: () => NOW,
+    });
+    for (let i = 0; i < 15; i++) {
+      await expect(
+        createPublicReservation(
+          h.slug,
+          input([
+            item(h.standard.id, h.standard.planId, {
+              checkIn: '2034-05-02',
+              checkOut: '2034-05-03',
+            }),
+          ]),
+          ip(),
+          { now: () => NOW },
+        ),
+      ).rejects.toBeInstanceOf(MinStayError);
+      await expect(
+        createPublicReservation(h.slug, input([item(h.standard.id, h.standard.planId)]), ip(), {
+          now: () => NOW,
+        }),
+      ).rejects.toBeInstanceOf(RoomUnavailableError);
+    }
+    const ok = await createPublicReservation(
+      h.slug,
+      input([
+        item(h.standard.id, h.standard.planId, { checkIn: '2034-06-01', checkOut: '2034-06-02' }),
+      ]),
+      ip(),
+      { now: () => NOW },
+    );
+    expect(ok.code).toMatch(/^[A-Z0-9]{6}$/);
+    expect((await counts(h.tenantId)).reservation).toBe(2);
   });
 
   it('erro de validação não consome o limite do IP', async () => {

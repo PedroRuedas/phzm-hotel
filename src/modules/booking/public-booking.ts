@@ -20,10 +20,18 @@ import {
 import { MAX_PUBLIC_STAYS } from '@/modules/reservations/limits';
 import { RoomUnavailableError, findAvailableRooms } from '@/modules/reservations/occupancy';
 import { lockRooms } from '@/modules/reservations/room-lock';
-import { checkOutAfterCheckIn, localDate, notTooLong } from '@/modules/reservations/shared';
+import { quoteStay } from '@/modules/rates/quote';
+import { getPricingContext } from '@/modules/rates/rates';
+import {
+  MinStayError,
+  checkOutAfterCheckIn,
+  localDate,
+  notTooLong,
+} from '@/modules/reservations/shared';
 import { depositFor } from '@/modules/settings/deposit';
 import { getSettings } from '@/modules/settings/settings';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
+import { RateLimitedError } from '@/server/security/rate-limit';
 
 import { CONSENT_VERSION } from './consent';
 import { assertNotPast, enforceLimit, requirePublicHotel } from './public-search';
@@ -101,8 +109,8 @@ async function assertPublicPlans(tx: TenantTx, tenantId: string, input: ParsedIn
 }
 
 /**
- * Leitura barata antes de gastar o limite do hotel: o que um cliente com UUIDs inventados
- * erraria (plano, tipo, unidade, data). Lança os mesmos erros da transação, que continua
+ * Leitura barata antes da transação: o que um cliente com UUIDs inventados erraria (plano,
+ * tipo, unidade, data) e a estadia mínima. Lança os mesmos erros da transação, que continua
  * sendo a fonte da verdade. Não escreve nada nem trava quartos.
  */
 async function prevalidate(tenantId: string, input: ParsedInput, at: Date) {
@@ -135,7 +143,44 @@ async function prevalidate(tenantId: string, input: ParsedInput, at: Date) {
         throw new RoomUnavailableError(item.roomId, item.checkIn, item.checkOut);
       }
     }
+    // Estadia mínima e ocupação pelas regras atuais, o mesmo `quoteStay` do núcleo.
+    for (const item of input.items) {
+      const ctx = await getPricingContext(tx, {
+        tenantId,
+        roomTypeId: item.roomTypeId,
+        ratePlanId: item.ratePlanId,
+        checkIn: item.checkIn,
+        checkOut: item.checkOut,
+      });
+      const quote = quoteStay({
+        ...ctx,
+        checkIn: item.checkIn,
+        checkOut: item.checkOut,
+        adults: item.adults,
+        children: item.children,
+      });
+      if (quote.minStayViolated) throw new MinStayError(quote.minStay);
+    }
   });
+}
+
+/**
+ * Limite de 30 reservas do site por hotel por hora, cobrado só do que deu certo: conta as
+ * reservas `DIRECT` gravadas na última hora, dentro da transação de criação (depois de
+ * `lockRooms`). Pedido recusado (estadia mínima, lotado, plano inválido) não grava reserva e
+ * por isso não gasta o limite: ninguém tranca o site do hotel com pedidos que falham.
+ * `consent_at` é o instante da criação no relógio injetado (toda reserva do site tem).
+ */
+async function assertHotelCap(tx: TenantTx, tenantId: string, at: Date) {
+  const since = new Date(at.getTime() - HOUR * 1000);
+  const rows = await tx.$queryRaw<{ n: number; oldest: Date | null }[]>`
+    select count(*)::int as n, min(consent_at) as oldest from reservation
+     where tenant_id = ${tenantId}::uuid and channel = 'DIRECT'
+       and consent_at > ${since}::timestamptz and consent_at <= ${at}::timestamptz`;
+  const { n, oldest } = rows[0] ?? { n: 0, oldest: null };
+  if (n < CREATE_LIMIT_PER_HOTEL) return;
+  const opensAt = (oldest ?? at).getTime() + HOUR * 1000;
+  throw new RateLimitedError(Math.max(1, Math.ceil((opensAt - at.getTime()) / 1000)));
 }
 
 /**
@@ -200,9 +245,9 @@ async function assignRooms(tx: TenantTx, tenantId: string, input: ParsedInput) {
 /**
  * Cria a reserva do site: `PENDING`, prazo de `siteHoldMinutes`, sinal pela política do
  * hotel, token público e consentimento (na reserva e no hóspede), audit `reservation.created`
- * sem ator e com `channel: 'DIRECT'`. Limites: 5 por IP e 30 por hotel por hora, cobrados só de pedido que passa no schema (IP) e
- * na pré-validação de planos, unidades e datas (hotel)
- * (`RateLimitedError`, nada gravado). Hotel fora do site → `NotFoundError`; plano fora do
+ * sem ator e com `channel: 'DIRECT'`. Limites (`RateLimitedError`, nada gravado): 5 pedidos
+ * por IP por hora, cobrados de quem passa no schema; e 30 reservas do site por hotel por hora,
+ * contadas só entre as gravadas (`assertHotelCap`, dentro da transação). Hotel fora do site → `NotFoundError`; plano fora do
  * site → `PublicPlanError`; unidade tomada → `RoomUnavailableError`; e as recusas do núcleo
  * (`MinStayError`, `InvalidStayError`).
  */
@@ -217,10 +262,9 @@ export async function createPublicReservation(
   await enforceLimit(`booking:create:ip:${ip}`, CREATE_LIMIT_PER_IP, HOUR);
   const { tenantId } = await requirePublicHotel(slug);
   const now = deps.now ?? (() => new Date());
-  // Pedido que não passa na leitura barata não gasta o limite do hotel: sem isso, 30 pedidos
-  // com UUIDs inventados trancariam o site do hotel por uma hora sem gravar nada.
+  // Leitura barata: recusa cedo o que a transação recusaria (plano, tipo, unidade, data,
+  // estadia mínima). O limite do hotel não depende disso: só conta reservas gravadas.
   await prevalidate(tenantId, input, now());
-  await enforceLimit(`booking:create:hotel:${tenantId}`, CREATE_LIMIT_PER_HOTEL, HOUR);
 
   const nextToken = deps.generateToken ?? generatePublicToken;
   const nextCode = deps.generateCode ?? (() => generateReservationCode());
@@ -235,6 +279,7 @@ export async function createPublicReservation(
     );
     await assertPublicPlans(tx, tenantId, input);
     const stays = await assignRooms(tx, tenantId, input);
+    await assertHotelCap(tx, tenantId, at);
     const settings = await getSettings(tx, tenantId);
     const token = nextToken();
     const created = await createReservationCore(

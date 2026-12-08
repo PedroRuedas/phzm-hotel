@@ -503,6 +503,8 @@ model Reservation {
   @@unique([tenantId, code])
   @@unique([tenantId, id])
   @@index([tenantId, guestId])
+  /// Limite de reservas do site por hotel por hora (`assertHotelCap`).
+  @@index([tenantId, channel, consentAt])
   @@map("reservation")
 }
 
