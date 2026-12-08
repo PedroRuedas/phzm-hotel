@@ -1,5 +1,7 @@
 import 'dotenv/config';
 
+import { closeOwner } from '@/server/db/owner';
+
 import { createBoss, registerJobs } from './boss';
 
 async function main(): Promise<void> {
@@ -15,7 +17,7 @@ async function main(): Promise<void> {
   await boss.start();
   await registerJobs(boss, { now: () => new Date() });
   console.log(
-    '[worker] iniciado: filas system.heartbeat (a cada minuto) e system.purge-rate-limit (de hora em hora) agendadas',
+    '[worker] iniciado: filas system.heartbeat (a cada minuto), system.purge-rate-limit (de hora em hora) e reservations.expire (a cada minuto) agendadas',
   );
 
   let stopping = false;
@@ -25,6 +27,7 @@ async function main(): Promise<void> {
     console.log(`[worker] ${signal} recebido, encerrando`);
     boss
       .stop({ graceful: true, timeout: 30_000 })
+      .then(() => closeOwner())
       .then(() => {
         console.log('[worker] encerrado');
         process.exit(0);

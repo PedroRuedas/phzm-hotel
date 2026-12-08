@@ -28,12 +28,13 @@ import {
   setRoomActiveAction,
   updateRoomAction,
   updateRoomTypeAction,
-} from '@/app/(app)/painel/[tenantSlug]/quartos/actions';
+} from '@/app/(app)/[tenantSlug]/quartos/actions';
 import {
   addHolidayAction,
   createPriceRuleAction,
   deletePriceRuleAction,
-} from '@/app/(app)/painel/[tenantSlug]/tarifas/actions';
+} from '@/app/(app)/[tenantSlug]/tarifas/actions';
+import { updateSettingsAction } from '@/app/(app)/[tenantSlug]/configuracoes/actions';
 import { notFound } from 'next/navigation';
 
 import { RoomHasFutureStaysError, RoomTypeInUseError } from '@/modules/inventory/inventory';
@@ -112,8 +113,8 @@ describe('actions de quartos e tarifas', () => {
       [tenantId],
     );
     expect(rows).toEqual([{ base_price: 25000, base_occupancy: 2, max_occupancy: 3 }]);
-    expect(revalidatePath).toHaveBeenCalledWith(`/painel/${slug}/quartos`);
-    expect(revalidatePath).toHaveBeenCalledWith(`/painel/${slug}/tarifas`);
+    expect(revalidatePath).toHaveBeenCalledWith(`/${slug}/quartos`);
+    expect(revalidatePath).toHaveBeenCalledWith(`/${slug}/tarifas`);
   });
 
   it('erros do Zod do serviço e nome duplicado viram mensagens em pt-BR por campo', async () => {
@@ -307,5 +308,50 @@ describe('actions de quartos e tarifas', () => {
     } finally {
       delete forced.deleteRoomType;
     }
+  });
+});
+
+describe('action de configurações', () => {
+  const settingsForm = (fields: Record<string, string>) =>
+    form({
+      depositType: 'PCT',
+      depositValue: '30',
+      siteHoldMinutes: '30',
+      deskHoldHours: '24',
+      noShowCutoffTime: '18:00',
+      pixKey: '',
+      pixKeyType: '',
+      pixHolderName: '',
+      whatsappContact: '',
+      addressLine: '',
+      publicDescription: '',
+      ...fields,
+    });
+
+  it('chave Pix sem tipo (e tipo sem chave) vira erro em pt-BR no campo', async () => {
+    expect(
+      await updateSettingsAction(slug, null, settingsForm({ pixKey: 'pix@pousada.com' })),
+    ).toMatchObject({ ok: false, fieldErrors: { pixKeyType: 'Escolha o tipo da chave Pix.' } });
+    expect(
+      await updateSettingsAction(slug, null, settingsForm({ pixKeyType: 'EMAIL' })),
+    ).toMatchObject({ ok: false, fieldErrors: { pixKey: 'Informe a chave Pix.' } });
+  });
+
+  it('pagamento total não apaga o valor do sinal; voltar ao percentual o recupera', async () => {
+    expect(
+      await updateSettingsAction(slug, null, settingsForm({ depositValue: '45' })),
+    ).toMatchObject({ ok: true });
+    expect(
+      await updateSettingsAction(
+        slug,
+        null,
+        settingsForm({ depositType: 'FULL', depositValue: '' }),
+      ),
+    ).toMatchObject({ ok: true });
+    const { rows } = await owner.query(
+      'select deposit_type::text as type, deposit_value as value from tenant_settings where tenant_id = $1',
+      [tenantId],
+    );
+    expect(rows[0]).toEqual({ type: 'FULL', value: 45 });
   });
 });

@@ -26,7 +26,7 @@ test('cadastro cria o hotel, entra e mostra o shell responsivo', async ({ page }
   await expect(page.getByText('phzm.com.br/pousada-agua-viva')).toBeVisible();
   await page.getByRole('button', { name: 'Criar minha conta' }).click();
 
-  await expect(page).toHaveURL(/\/painel\/pousada-agua-viva$/);
+  await expect(page).toHaveURL(/\/pousada-agua-viva$/);
   await expect(page).toHaveTitle(/Pousada Água Viva/);
   await expect(page.getByRole('heading', { level: 1 })).toContainText('Hoje');
   await expect(page.getByText('Pousada Água Viva').first()).toBeVisible();
@@ -56,16 +56,16 @@ test('cadastro repetido mostra erro de e-mail em português', async ({ page }) =
 });
 
 test('entrar leva ao hotel; sem sessão o hotel redireciona para /entrar', async ({ page }) => {
-  await page.goto('/painel/pousada-agua-viva');
-  await expect(page).toHaveURL('/entrar?next=%2Fpainel%2Fpousada-agua-viva');
+  await page.goto('/pousada-agua-viva');
+  await expect(page).toHaveURL('/entrar?next=%2Fpousada-agua-viva');
 
   await page.getByLabel('E-mail').fill(OWNER.email);
   await page.getByLabel('Senha').fill(OWNER.password);
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page).toHaveURL(/\/painel\/pousada-agua-viva$/);
+  await expect(page).toHaveURL(/\/pousada-agua-viva$/);
 
   await page.getByRole('link', { name: 'Equipe', exact: true }).first().click();
-  await expect(page).toHaveURL(/\/painel\/pousada-agua-viva\/equipe$/);
+  await expect(page).toHaveURL(/\/pousada-agua-viva\/equipe$/);
   await expect(page.getByRole('cell', { name: OWNER.email })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Enviar convite' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Convites pendentes' })).toBeVisible();

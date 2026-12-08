@@ -9,6 +9,7 @@ import type {
   PaymentKind,
   PaymentMethod,
   PaymentStatus,
+  RefundRequestStatus,
   ReservationChannel,
   ReservationStatus,
 } from '@/generated/prisma/enums';
@@ -18,6 +19,13 @@ import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
+import {
+  checkInBlocker,
+  checkOutBlocker,
+  isEarlyCheckOut,
+  lifecycleFacts,
+  noShowBlocker,
+} from './lifecycle';
 import {
   PAYABLE,
   reservationBalance,
@@ -58,6 +66,21 @@ export interface FolioPayment {
   createdAt: Date;
 }
 
+export interface FolioRefundRequest {
+  id: string;
+  amount: number;
+  status: RefundRequestStatus;
+  reason: string;
+  /** "Cancelado pelo hotel" (100%). */
+  byHotel: boolean;
+  /** Percentual usado; `null` em pedidos anteriores a esta coluna. */
+  pct: number | null;
+  createdAt: Date;
+  decidedAt: Date | null;
+  /** Motivo de quem decidiu (a recusa sempre tem). */
+  decisionReason: string | null;
+}
+
 export interface ReservationFolio {
   id: string;
   code: string;
@@ -73,11 +96,38 @@ export interface ReservationFolio {
   policy: CancellationPolicy | null;
   stays: FolioStay[];
   payments: FolioPayment[];
+  /** Pedidos de reembolso da Recepção, o mais antigo primeiro. */
+  refundRequests: FolioRefundRequest[];
   balance: ReservationBalance;
   /** O status aceita pagamento (o serviço confere de novo). */
   canPay: boolean;
   /** O status aceita cancelamento. */
   canCancel: boolean;
+  /** Sinal combinado (centavos). */
+  depositAmount: number;
+  /** Até quando a reserva `PENDING` segura o quarto; `null` fora disso. */
+  holdExpiresAt: Date | null;
+  /** `PENDING` ou `EXPIRED`: a recepção pode confirmar o sinal (o serviço confere de novo). */
+  canConfirmDeposit: boolean;
+  /** Check-in, check-out e no-show válidos agora, pelas regras do serviço (que confere de novo). */
+  lifecycle: FolioLifecycle;
+}
+
+export interface FolioLifecycle {
+  canCheckIn: boolean;
+  canCheckOut: boolean;
+  canMarkNoShow: boolean;
+  /** O check-out de hoje encurta a estadia (a saída marcada ainda não chegou). */
+  earlyCheckOut: boolean;
+  /** "Hoje" no fuso do hotel. */
+  today: LocalDate;
+  /** Reserva confirmada que ainda não aceita check-in: o motivo (ex.: "a partir de 15/03"). */
+  checkInHint: string | null;
+}
+
+export interface FolioOptions {
+  /** Relógio injetável: decide quais ações do dia (check-in, no-show) aparecem. */
+  now?: () => Date;
 }
 
 /** Noite do snapshot: `QuoteNight` (total) ou o formato curto antigo (price). */
@@ -102,6 +152,25 @@ function nightsOf(breakdown: unknown): FolioNight[] {
 }
 
 /**
+ * Se a reserva `code` existe neste hotel (sem diferença de maiúsculas). Consulta leve para o
+ * `layout.tsx` da ficha decidir o 404 acima do `loading.tsx`: depois que o skeleton começou
+ * a resposta, um `notFound()` na página sairia como HTTP 200.
+ */
+export async function reservationExists(
+  headers: Headers,
+  tenantSlug: string,
+  rawCode: string,
+): Promise<boolean> {
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  const code = rawCode.trim().toUpperCase();
+  if (!CODE.test(code)) return false;
+  const found = await withTenant(tenantId, (tx) =>
+    tx.reservation.findFirst({ where: { tenantId, code }, select: { id: true } }),
+  );
+  return found !== null;
+}
+
+/**
  * Ficha completa da reserva `code` (sem diferença de maiúsculas). Código malformado,
  * inexistente ou de outro hotel → `NotFoundError` (a página vira 404).
  */
@@ -109,6 +178,7 @@ export async function getReservationFolio(
   headers: Headers,
   tenantSlug: string,
   rawCode: string,
+  options: FolioOptions = {},
 ): Promise<ReservationFolio> {
   const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
   const code = rawCode.trim().toUpperCase();
@@ -125,6 +195,8 @@ export async function getReservationFolio(
         cancelledAt: true,
         notes: true,
         policySnapshot: true,
+        depositAmount: true,
+        holdExpiresAt: true,
         guest: { select: { name: true, phone: true, email: true } },
         stays: {
           orderBy: [{ checkIn: 'asc' }, { id: 'asc' }],
@@ -151,6 +223,20 @@ export async function getReservationFolio(
             createdAt: true,
           },
         },
+        refundRequests: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            amount: true,
+            status: true,
+            reason: true,
+            byHotel: true,
+            pct: true,
+            createdAt: true,
+            decidedAt: true,
+            decisionReason: true,
+          },
+        },
       },
     });
     if (!r) throw new NotFoundError();
@@ -159,6 +245,17 @@ export async function getReservationFolio(
       select: { timezone: true },
     });
     const policy = CancellationPolicy.safeParse(r.policySnapshot);
+    const facts = await lifecycleFacts(tx, {
+      tenantId,
+      status: r.status,
+      stays: r.stays.map((s) => ({
+        checkIn: fromDbDate(s.checkIn),
+        checkOut: fromDbDate(s.checkOut),
+      })),
+      now: (options.now ?? (() => new Date()))(),
+    });
+    const canCheckOut = checkOutBlocker(facts) === null;
+    const checkInRefusal = checkInBlocker(facts);
     return {
       id: r.id,
       code: r.code,
@@ -183,15 +280,29 @@ export async function getReservationFolio(
         total: s.total,
       })),
       payments: r.payments,
+      refundRequests: r.refundRequests,
       balance: await reservationBalance(tx, tenantId, r.id),
       canPay: PAYABLE.includes(r.status),
       canCancel: CHANGEABLE.includes(r.status),
+      depositAmount: r.depositAmount,
+      holdExpiresAt: r.holdExpiresAt,
+      canConfirmDeposit: r.status === 'PENDING' || r.status === 'EXPIRED',
+      lifecycle: {
+        canCheckIn: checkInRefusal === null,
+        canCheckOut,
+        canMarkNoShow: noShowBlocker(facts) === null,
+        earlyCheckOut: canCheckOut && isEarlyCheckOut(facts),
+        today: facts.today,
+        checkInHint: r.status === 'CONFIRMED' ? (checkInRefusal?.message ?? null) : null,
+      },
     };
   });
 }
 
 const searchInput = z.object({
   q: z.string().trim().max(120).optional(),
+  /** Só as reservas `PENDING` (aguardando o sinal). */
+  awaitingDeposit: z.boolean().default(false),
   page: z.number().int().min(1).max(10_000).default(1),
   pageSize: z.number().int().min(1).max(100).default(20),
 });
@@ -217,7 +328,7 @@ export interface ReservationList {
 /**
  * Reservas do hotel, as criadas por último primeiro, paginadas no banco. `q` busca no
  * código (sem diferença de maiúsculas) ou no nome do hóspede (trecho, sem diferença de
- * maiúsculas).
+ * maiúsculas); `awaitingDeposit` deixa só as que aguardam o sinal.
  */
 export async function searchReservations(
   headers: Headers,
@@ -225,11 +336,12 @@ export async function searchReservations(
   rawInput: z.input<typeof searchInput>,
 ): Promise<ReservationList> {
   const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
-  const { q, page, pageSize } = searchInput.parse(rawInput);
+  const { q, awaitingDeposit, page, pageSize } = searchInput.parse(rawInput);
   return withTenant(tenantId, async (tx) => {
     const rows = await tx.reservation.findMany({
       where: {
         tenantId,
+        ...(awaitingDeposit ? { status: 'PENDING' as const } : {}),
         ...(q
           ? {
               OR: [

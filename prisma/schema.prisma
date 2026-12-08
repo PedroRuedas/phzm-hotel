@@ -157,19 +157,21 @@ model Tenant {
   brandKey     String?      @map("brand_key")
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  organization Organization    @relation(fields: [id], references: [id], onDelete: Cascade)
-  auditLogs    AuditLog[]
-  roomTypes    RoomType[]
-  rooms        Room[]
-  ratePlans    RatePlan[]
-  priceRules   PriceRule[]
-  holidays     Holiday[]
-  guests       Guest[]
-  reservations Reservation[]
-  stays        Stay[]
-  blocks       Block[]
-  occupancies  RoomOccupancy[]
-  payments     Payment[]
+  organization   Organization    @relation(fields: [id], references: [id], onDelete: Cascade)
+  auditLogs      AuditLog[]
+  roomTypes      RoomType[]
+  rooms          Room[]
+  ratePlans      RatePlan[]
+  priceRules     PriceRule[]
+  holidays       Holiday[]
+  guests         Guest[]
+  reservations   Reservation[]
+  stays          Stay[]
+  blocks         Block[]
+  occupancies    RoomOccupancy[]
+  payments       Payment[]
+  refundRequests RefundRequest[]
+  settings       TenantSettings?
 
   @@map("tenant")
 }
@@ -333,6 +335,50 @@ model Holiday {
   @@map("holiday")
 }
 
+enum DepositType {
+  PCT
+  FIXED
+  FULL
+
+  @@map("deposit_type")
+}
+
+enum PixKeyType {
+  CPF
+  CNPJ
+  EMAIL
+  PHONE
+  RANDOM
+
+  @@map("pix_key_type")
+}
+
+/// Configurações do hotel (1:1 com tenant; a linha nasce na primeira gravação, e sem linha
+/// valem os padrões de src/modules/settings). CHECKs e RLS ficam na migration (SQL manual).
+model TenantSettings {
+  tenantId             String      @id @map("tenant_id") @db.Uuid
+  /// PCT: percentual (0..100); FIXED: centavos; FULL: ignorado.
+  depositType          DepositType @default(PCT) @map("deposit_type")
+  depositValue         Int         @default(30) @map("deposit_value")
+  siteHoldMinutes      Int         @default(30) @map("site_hold_minutes")
+  deskHoldHours        Int         @default(24) @map("desk_hold_hours")
+  /// HH:MM no fuso do hotel.
+  noShowCutoffTime     String      @default("18:00") @map("no_show_cutoff_time")
+  pixKey               String?     @map("pix_key")
+  pixKeyType           PixKeyType? @map("pix_key_type")
+  pixHolderName        String?     @map("pix_holder_name")
+  /// E.164.
+  whatsappContact      String?     @map("whatsapp_contact")
+  addressLine          String?     @map("address_line")
+  publicDescription    String?     @map("public_description")
+  publicBookingEnabled Boolean     @default(false) @map("public_booking_enabled")
+  updatedAt            DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@map("tenant_settings")
+}
+
 // ---------------------------------------------------------------------------
 // Reservas. Toda FK entre tabelas de tenant é composta (tenant_id, x_id), porque a
 // checagem de FK ignora RLS: a garantia de "mesmo hotel" é estrutural. Os CHECKs, a
@@ -407,13 +453,16 @@ enum PaymentStatus {
 
 /// Hóspede. `phone` em E.164. Campos FNRH chegam na Fase 5.
 model Guest {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  name      String
-  phone     String?
-  email     String?
-  notes     String?
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  name           String
+  phone          String?
+  email          String?
+  notes          String?
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Versão do texto de consentimento aceito e quando (reserva direta).
+  consentVersion String?   @map("consent_version")
+  consentAt      DateTime? @map("consent_at") @db.Timestamptz(3)
 
   tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   reservations Reservation[]
@@ -432,6 +481,12 @@ model Reservation {
   channel         ReservationChannel
   status          ReservationStatus
   total           Int
+  /// Sinal em centavos (0 <= depositAmount <= total, CHECK no banco).
+  depositAmount   Int                @default(0) @map("deposit_amount")
+  /// Token público (32 bytes base64url) da página da reserva; único.
+  publicToken     String?            @unique @map("public_token")
+  consentVersion  String?            @map("consent_version")
+  consentAt       DateTime?          @map("consent_at") @db.Timestamptz(3)
   policySnapshot  Json               @map("policy_snapshot")
   holdExpiresAt   DateTime?          @map("hold_expires_at") @db.Timestamptz(3)
   notes           String?
@@ -439,14 +494,17 @@ model Reservation {
   createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   cancelledAt     DateTime?          @map("cancelled_at") @db.Timestamptz(3)
 
-  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  guest    Guest     @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
-  stays    Stay[]
-  payments Payment[]
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  guest          Guest           @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
+  stays          Stay[]
+  payments       Payment[]
+  refundRequests RefundRequest[]
 
   @@unique([tenantId, code])
   @@unique([tenantId, id])
   @@index([tenantId, guestId])
+  /// Limite de reservas do site por hotel por hora (`assertHotelCap`).
+  @@index([tenantId, channel, consentAt])
   @@map("reservation")
 }
 
@@ -560,6 +618,41 @@ model Payment {
   @@unique([tenantId, providerPaymentId])
   @@index([tenantId, reservationId])
   @@map("payment")
+}
+
+enum RefundRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+
+  @@map("refund_request_status")
+}
+
+/// Pedido de reembolso aguardando decisão. Só um PENDING por reserva (índice único parcial
+/// em SQL manual). `amount` em centavos, > 0.
+model RefundRequest {
+  id                String              @id @default(uuid()) @db.Uuid
+  tenantId          String              @map("tenant_id") @db.Uuid
+  reservationId     String              @map("reservation_id") @db.Uuid
+  amount            Int
+  reason            String
+  /// "Cancelado pelo hotel": 100% do pago, qualquer que seja a política.
+  byHotel           Boolean             @default(false) @map("by_hotel")
+  /// Percentual da política usado no cálculo (0..100, CHECK no banco); nulo em pedidos antigos.
+  pct               Int?
+  status            RefundRequestStatus @default(PENDING)
+  requestedByUserId String              @map("requested_by_user_id")
+  decidedByUserId   String?             @map("decided_by_user_id")
+  decidedAt         DateTime?           @map("decided_at") @db.Timestamptz(3)
+  /// Motivo de quem decidiu (a recusa exige um).
+  decisionReason    String?             @map("decision_reason")
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, reservationId])
+  @@map("refund_request")
 }
 
 /// Último batimento do worker de jobs (linha única, id = 1). Global: sem tenant e sem RLS.

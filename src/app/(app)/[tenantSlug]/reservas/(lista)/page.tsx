@@ -1,0 +1,252 @@
+import { CalendarPlus, Check, ChevronLeft, ChevronRight, HandCoins, Search } from 'lucide-react';
+import type { Metadata } from 'next';
+import { headers } from 'next/headers';
+import Link from 'next/link';
+import { forbidden } from 'next/navigation';
+import { z } from 'zod';
+
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { formatBRL } from '@/lib/money';
+import { searchReservations } from '@/modules/reservations/folio';
+import { listPendingRefunds } from '@/modules/reservations/refunds';
+import { can } from '@/server/auth/permissions';
+import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
+
+import { StatusBadge } from '../../mapa/bar-details';
+import { balanceLabel, nothingOwed, shortDate } from '../../mapa/labels';
+import { refundBasisLabel } from '../_lib/labels';
+
+/** `?q=&pagina=&sinal=1`: valor inválido cai no padrão, nunca lança. */
+const listQuery = z.object({
+  q: z.string().trim().max(120).optional().catch(undefined),
+  pagina: z.coerce.number().int().min(1).max(10_000).optional().catch(undefined),
+  sinal: z.literal('1').optional().catch(undefined),
+});
+
+function listHref(slug: string, q: string | undefined, page: number, sinal = false): string {
+  const qs = new URLSearchParams();
+  if (q) qs.set('q', q);
+  if (sinal) qs.set('sinal', '1');
+  if (page > 1) qs.set('pagina', String(page));
+  const s = qs.toString();
+  return `/${slug}/reservas${s ? `?${s}` : ''}`;
+}
+
+export async function generateMetadata({
+  params,
+}: PageProps<'/[tenantSlug]/reservas'>): Promise<Metadata> {
+  const { tenantSlug } = await params;
+  const ctx = await getTenantContext(tenantSlug);
+  return { title: `Reservas · ${hotelDisplayName(ctx)}` };
+}
+
+/**
+ * Reservas do hotel: as criadas por último primeiro, com busca por código ou nome do
+ * hóspede e páginas de 20 (no banco). Cada item abre a ficha.
+ */
+export default async function ReservationsPage({
+  params,
+  searchParams,
+}: PageProps<'/[tenantSlug]/reservas'>) {
+  const { tenantSlug } = await params;
+  const ctx = await getTenantContext(tenantSlug);
+  if (!can(ctx.role, 'frontdesk.operate')) forbidden();
+  const query = listQuery.parse(await searchParams);
+  const q = query.q || undefined;
+  const sinal = query.sinal === '1';
+  const list = await searchReservations(await headers(), tenantSlug, {
+    q,
+    awaitingDeposit: sinal,
+    page: query.pagina ?? 1,
+  });
+  // Só quem aprova vê a fila de reembolsos pedidos pela Recepção.
+  const refunds = can(ctx.role, 'refunds.approve')
+    ? await listPendingRefunds(await headers(), tenantSlug)
+    : { items: [], total: 0 };
+  const filters = [
+    { label: 'Todas', href: listHref(tenantSlug, q, 1), active: !sinal },
+    { label: 'Aguardando sinal', href: listHref(tenantSlug, q, 1, true), active: sinal },
+  ];
+
+  return (
+    <div className="flex flex-col gap-8">
+      <header className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-col gap-1.5">
+          <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">Reservas</h1>
+          <p className="text-base text-muted-foreground">
+            As mais recentes primeiro. Busque pelo código ou pelo nome do hóspede.
+          </p>
+        </div>
+        {can(ctx.role, 'reservations.write') ? (
+          <Button asChild className="w-full sm:w-auto">
+            <Link href={`/${tenantSlug}/reservas/nova`}>
+              <CalendarPlus aria-hidden="true" />
+              Nova reserva
+            </Link>
+          </Button>
+        ) : null}
+      </header>
+
+      {refunds.total > 0 ? (
+        <section
+          aria-labelledby="reembolsos"
+          className="flex flex-col gap-3 rounded-2xl border border-warning bg-warning-soft px-4 py-4 sm:px-5"
+        >
+          <h2
+            id="reembolsos"
+            className="flex items-center gap-2 text-lg font-semibold tracking-tight"
+          >
+            <HandCoins aria-hidden="true" className="size-5" />
+            Reembolsos a aprovar
+            <span className="rounded-full bg-background px-2.5 py-0.5 text-sm font-semibold tabular-nums">
+              {refunds.total}
+            </span>
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            A recepção cancelou estas reservas e pediu o reembolso. Abra cada uma para aprovar ou
+            recusar.
+            {refunds.total > refunds.items.length
+              ? ` Aqui estão os ${refunds.items.length} mais antigos.`
+              : ''}
+          </p>
+          <ul className="flex flex-col divide-y divide-warning/40">
+            {refunds.items.map((r) => (
+              <li key={r.requestId}>
+                <Link
+                  href={`/${tenantSlug}/reservas/${r.code}`}
+                  className="flex min-h-11 items-center justify-between gap-4 rounded-lg px-1 py-2.5 hover:bg-background/60"
+                >
+                  <span className="flex min-w-0 flex-col">
+                    <span className="truncate font-medium">{r.guestName}</span>
+                    <span className="text-sm text-muted-foreground tabular-nums">
+                      {r.code}, {refundBasisLabel(r)}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2 text-sm font-semibold tabular-nums">
+                    {formatBRL(r.amount)}
+                    <ChevronRight aria-hidden="true" className="size-4" />
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      <form role="search" action={`/${tenantSlug}/reservas`} className="flex flex-col gap-2">
+        {sinal ? <input type="hidden" name="sinal" value="1" /> : null}
+        <Label htmlFor="busca" className="text-foreground">
+          Buscar reserva
+        </Label>
+        <div className="flex gap-2">
+          <Input
+            id="busca"
+            name="q"
+            type="search"
+            defaultValue={q ?? ''}
+            maxLength={120}
+            autoComplete="off"
+            placeholder="Ex.: K7M2QX ou Maria"
+            className="min-w-0 flex-1"
+          />
+          <Button type="submit" variant="outline" size="icon" className="gap-2 sm:w-auto sm:px-5">
+            <Search aria-hidden="true" />
+            <span className="sr-only sm:not-sr-only">Buscar</span>
+          </Button>
+        </div>
+      </form>
+
+      <nav aria-label="Filtrar reservas" className="flex flex-wrap gap-2">
+        {filters.map((f) => (
+          <Button
+            key={f.label}
+            asChild
+            variant={f.active ? 'secondary' : 'outline'}
+            className="min-h-11"
+          >
+            <Link href={f.href} aria-current={f.active ? 'page' : undefined}>
+              {f.active ? <Check aria-hidden="true" /> : null}
+              {f.label}
+            </Link>
+          </Button>
+        ))}
+      </nav>
+
+      {list.items.length === 0 ? (
+        <section className="flex flex-col gap-2 rounded-2xl border border-dashed border-input/60 px-5 py-8 sm:px-8">
+          <h2 className="text-2xl font-semibold tracking-tight">
+            {q
+              ? 'Nenhuma reserva encontrada'
+              : sinal
+                ? 'Nenhuma reserva aguardando sinal'
+                : 'Nenhuma reserva ainda'}
+          </h2>
+          <p className="max-w-xl text-base leading-relaxed text-muted-foreground">
+            {q
+              ? 'Confira o código (6 letras e números) ou tente parte do nome do hóspede.'
+              : sinal
+                ? 'Todas as reservas com sinal pendente já foram confirmadas ou expiraram.'
+                : 'As reservas do balcão aparecem aqui assim que forem criadas, com o saldo de cada uma.'}
+          </p>
+        </section>
+      ) : (
+        <ul aria-label="Reservas" className="flex flex-col divide-y divide-border">
+          {list.items.map((r) => (
+            <li key={r.code}>
+              <Link
+                href={`/${tenantSlug}/reservas/${r.code}`}
+                className="flex min-h-11 flex-col gap-1.5 rounded-lg px-2 py-3.5 hover:bg-muted sm:flex-row sm:items-center sm:justify-between sm:gap-6"
+              >
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="truncate font-medium">{r.guestName}</span>
+                  <span className="text-sm text-muted-foreground tabular-nums">
+                    {r.code}
+                    {r.checkIn && r.checkOut
+                      ? `, ${shortDate(r.checkIn)} a ${shortDate(r.checkOut)}`
+                      : ''}
+                  </span>
+                </span>
+                <span className="flex flex-wrap items-center gap-3 text-sm tabular-nums">
+                  <StatusBadge status={r.status} />
+                  <span>{formatBRL(r.total)}</span>
+                  {/* Cancelada ou expirada não deve nada: sem "saldo" na linha. */}
+                  {nothingOwed(r.status) ? null : (
+                    <span className="text-muted-foreground">{balanceLabel(r.balance)}</span>
+                  )}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {list.page > 1 || list.hasNext ? (
+        <nav aria-label="Páginas" className="flex items-center justify-between gap-3">
+          {list.page > 1 ? (
+            <Button asChild variant="outline">
+              <Link href={listHref(tenantSlug, q, list.page - 1, sinal)}>
+                <ChevronLeft aria-hidden="true" />
+                Anteriores
+              </Link>
+            </Button>
+          ) : (
+            <span />
+          )}
+          <span className="text-sm text-muted-foreground tabular-nums">Página {list.page}</span>
+          {list.hasNext ? (
+            <Button asChild variant="outline">
+              <Link href={listHref(tenantSlug, q, list.page + 1, sinal)}>
+                Próximas
+                <ChevronRight aria-hidden="true" />
+              </Link>
+            </Button>
+          ) : (
+            <span />
+          )}
+        </nav>
+      ) : null}
+    </div>
+  );
+}

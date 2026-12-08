@@ -1,6 +1,9 @@
 /**
  * Reserva de balcão (canal DESK): um hóspede, de 1 a 10 estadias, tudo ou nada numa única
- * `withTenant`. Nasce `CONFIRMED` (sinal com prazo é da Fase 3). Preço e política ficam
+ * `withTenant`. O núcleo tudo ou nada (`createReservationCore`) e a repetição por código
+ * colidido (`withReservationCode`) também servem a reserva do site (`booking/public-booking.ts`). Nasce `CONFIRMED`, ou `PENDING` com `awaitDeposit` (o quarto fica segurado
+ * por `deskHoldHours` até a recepção confirmar o sinal, em `deposit.ts`). O sinal da
+ * política do hotel fica gravado em `depositAmount` nos dois casos. Preço e política ficam
  * gravados como snapshot: mudar a tarifa depois não altera reservas existentes.
  *
  * Mover/estender e cancelar ficam em `change.ts`; erros e validadores comuns, em `shared.ts`.
@@ -9,8 +12,11 @@ import { z } from 'zod';
 
 import { toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
+import type { LocalDate } from '@/lib/dates';
 import { quoteStay, type Quote } from '@/modules/rates/quote';
 import { CancellationPolicy, getPricingContext } from '@/modules/rates/rates';
+import { depositFor } from '@/modules/settings/deposit';
+import { getSettings } from '@/modules/settings/settings';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
@@ -74,23 +80,67 @@ const deskInput = z.object({
   }),
   stays: z.array(stayInput).min(1).max(MAX_STAYS),
   notes: optionalText(2000),
+  /** Nasce `PENDING`, segurando o quarto até a recepção confirmar o sinal. */
+  awaitDeposit: z.boolean().default(false),
 });
 
 export type DeskReservationInput = z.input<typeof deskInput>;
 type ParsedInput = z.output<typeof deskInput>;
 
+/** Uma estadia já validada: quarto escolhido, plano e datas. */
+export interface CoreStay {
+  roomId: string;
+  ratePlanId: string;
+  checkIn: LocalDate;
+  checkOut: LocalDate;
+  adults: number;
+  children: number;
+}
+
+/** Entrada já validada do núcleo: o hóspede e as estadias, nunca preço vindo de fora. */
+export interface CoreInput {
+  guest: {
+    name: string;
+    phone?: string | undefined;
+    email?: string | undefined;
+    notes?: string | undefined;
+  };
+  stays: CoreStay[];
+  notes?: string | undefined;
+}
+
+export interface CoreOptions {
+  channel: 'DESK' | 'DIRECT';
+  status: 'PENDING' | 'CONFIRMED';
+  holdExpiresAt: Date | null;
+  /** Sinal a partir do total recalculado (`depositFor` com a política do hotel). */
+  depositAmount: (total: number) => number;
+  code: string;
+  publicToken?: string;
+  /** Consentimento aceito (versão e instante): gravado na reserva e no hóspede. */
+  consent?: { version: string; at: Date };
+  /** Quem criou; `null` para a reserva feita pelo hóspede no site. */
+  actorUserId: string | null;
+  /** Campos extras do audit `reservation.created`. */
+  auditMetadata?: Record<string, unknown>;
+}
+
 export interface DeskReservationOptions {
   /** Injetável para teste (colisão de código determinística). */
   generateCode?: () => string;
+  /** Relógio injetável (prazo do sinal). */
+  now?: () => Date;
 }
 
+const HOUR_MS = 3_600_000;
+
 interface Priced {
-  stay: ParsedInput['stays'][number];
+  stay: CoreStay;
   quote: Quote;
 }
 
 /** Trava, confere e precifica tudo antes da primeira escrita. */
-async function priceStays(tx: TenantTx, tenantId: string, input: ParsedInput): Promise<Priced[]> {
+async function priceStays(tx: TenantTx, tenantId: string, input: CoreInput): Promise<Priced[]> {
   const roomIds = input.stays.map((s) => s.roomId);
   // Todos os quartos do grupo de uma vez, ordenados: dois grupos com os mesmos quartos em
   // ordem diferente não se travam mutuamente (40P01).
@@ -134,13 +184,19 @@ async function priceStays(tx: TenantTx, tenantId: string, input: ParsedInput): P
   return priced;
 }
 
-/** Escrita transacional compartilhada pelo balcão e pelo seed do piloto. */
-export async function bookDeskReservation(
+/**
+ * Núcleo tudo ou nada de uma reserva nova, dentro da transação do chamador: trava os
+ * quartos, precifica pelo `quoteStay`, grava hóspede, reserva, estadias e ocupações e audita
+ * `reservation.created`. Qualquer recusa (`RoomUnavailableError`, `RoomInactiveError`,
+ * `MinStayError`, `InvalidStayError`, `NotFoundError`) desfaz a transação inteira.
+ */
+export async function createReservationCore(
   tx: TenantTx,
-  args: { tenantId: string; userId: string; code: string; input: DeskReservationInput },
+  tenantId: string,
+  input: CoreInput,
+  options: CoreOptions,
 ): Promise<{ reservationId: string; code: string }> {
-  const { tenantId, userId, code } = args;
-  const input = deskInput.parse(args.input);
+  const { code } = options;
   const priced = await priceStays(tx, tenantId, input);
 
   const first = input.stays[0]!;
@@ -158,22 +214,30 @@ export async function bookDeskReservation(
       phone: input.guest.phone ?? null,
       email: input.guest.email ?? null,
       notes: input.guest.notes ?? null,
+      consentVersion: options.consent?.version ?? null,
+      consentAt: options.consent?.at ?? null,
     },
     select: { id: true },
   });
 
   const total = priced.reduce((sum, p) => sum + p.quote.total, 0);
+  const depositAmount = options.depositAmount(total);
   const reservation = await tx.reservation.create({
     data: {
       tenantId,
       code,
       guestId: guest.id,
-      channel: 'DESK',
-      status: 'CONFIRMED',
+      channel: options.channel,
+      status: options.status,
+      holdExpiresAt: options.holdExpiresAt,
       total,
+      depositAmount,
+      publicToken: options.publicToken ?? null,
+      consentVersion: options.consent?.version ?? null,
+      consentAt: options.consent?.at ?? null,
       policySnapshot,
       notes: input.notes ?? null,
-      createdByUserId: userId,
+      createdByUserId: options.actorUserId,
     },
     select: { id: true },
   });
@@ -206,14 +270,16 @@ export async function bookDeskReservation(
   }
 
   await recordAudit(tx, {
-    actorUserId: userId,
+    actorUserId: options.actorUserId,
     action: 'reservation.created',
     entity: 'reservation',
     entityId: reservation.id,
     metadata: {
       code,
-      channel: 'DESK',
+      channel: options.channel,
       total,
+      depositAmount,
+      ...options.auditMetadata,
       stays: input.stays.map((s) => ({
         roomId: s.roomId,
         checkIn: s.checkIn,
@@ -223,6 +289,58 @@ export async function bookDeskReservation(
   });
 
   return { reservationId: reservation.id, code };
+}
+
+/**
+ * Roda `run` numa `withTenant` com um código sorteado fora da transação; se colidir com
+ * outro do hotel (P2002 em (tenant_id, code)), refaz a transação inteira com um código novo.
+ * Deadlock e timeout viram `ReservationConflictError`.
+ */
+export async function withReservationCode<T>(
+  tenantId: string,
+  nextCode: () => string,
+  run: (tx: TenantTx, code: string) => Promise<T>,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    const code = nextCode();
+    try {
+      return await withTenant(tenantId, (tx) => run(tx, code));
+    } catch (error) {
+      if (isUniqueViolationOn(error, RESERVATION_CODE_UNIQUE)) {
+        if (attempt >= CODE_ATTEMPTS) throw new ReservationCodeExhaustedError();
+        continue;
+      }
+      throw mapConflict(error);
+    }
+  }
+}
+
+/** Escrita transacional usada pelo balcão e pelo seed do piloto. */
+export function bookDeskReservation(
+  tx: TenantTx,
+  args: { tenantId: string; userId: string; code: string; input: DeskReservationInput; now: Date },
+): Promise<{ reservationId: string; code: string }> {
+  return book(tx, { ...args, input: deskInput.parse(args.input) });
+}
+
+async function book(
+  tx: TenantTx,
+  args: { tenantId: string; userId: string; code: string; input: ParsedInput; now: Date },
+): Promise<{ reservationId: string; code: string }> {
+  const { tenantId, userId, code, input, now } = args;
+  const settings = await getSettings(tx, tenantId);
+  return createReservationCore(tx, tenantId, input, {
+    channel: 'DESK',
+    status: input.awaitDeposit ? 'PENDING' : 'CONFIRMED',
+    holdExpiresAt: input.awaitDeposit
+      ? new Date(now.getTime() + settings.deskHoldHours * HOUR_MS)
+      : null,
+    depositAmount: (total) =>
+      depositFor(total, { type: settings.depositType, value: settings.depositValue }),
+    code,
+    actorUserId: userId,
+    auditMetadata: { awaitDeposit: input.awaitDeposit },
+  });
 }
 
 /**
@@ -241,19 +359,9 @@ export async function createDeskReservation(
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
   const input = deskInput.parse(rawInput);
   const nextCode = options.generateCode ?? (() => generateReservationCode());
+  const now = options.now ?? (() => new Date());
 
-  for (let attempt = 1; ; attempt++) {
-    const code = nextCode();
-    try {
-      return await withTenant(tenantId, (tx) =>
-        bookDeskReservation(tx, { tenantId, userId, code, input }),
-      );
-    } catch (error) {
-      if (isUniqueViolationOn(error, RESERVATION_CODE_UNIQUE)) {
-        if (attempt >= CODE_ATTEMPTS) throw new ReservationCodeExhaustedError();
-        continue;
-      }
-      throw mapConflict(error);
-    }
-  }
+  return withReservationCode(tenantId, nextCode, (tx, code) =>
+    book(tx, { tenantId, userId, code, input, now: now() }),
+  );
 }

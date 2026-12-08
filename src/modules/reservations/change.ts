@@ -1,7 +1,7 @@
 /**
  * Mover/estender uma estadia reprecifica pelas regras ATUAIS (é uma nova venda daquelas
  * noites); a política de cancelamento continua a acordada na reserva. Cancelar libera os
- * quartos e audita (reembolso pela política é da Fase 3).
+ * quartos, calcula o reembolso por essa política e audita (ver `refunds.ts`).
  */
 import { z } from 'zod';
 
@@ -9,12 +9,22 @@ import { fromDbDate, toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
 import { quoteStay } from '@/modules/rates/quote';
 import { getPricingContext } from '@/modules/rates/rates';
-import { NotFoundError } from '@/server/auth/errors';
+import { depositFor } from '@/modules/settings/deposit';
+import { getSettings } from '@/modules/settings/settings';
+import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
+import { can } from '@/server/auth/permissions';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
 import { release, reshape } from './occupancy';
 import { lockRooms } from './room-lock';
+import {
+  RefundChangedError,
+  quoteRefund,
+  recordRefund,
+  refundMethod as refundMethodSchema,
+  type RefundOptions,
+} from './refunds';
 import {
   CHANGEABLE,
   InvalidTransitionError,
@@ -40,11 +50,30 @@ const moveInput = z
   .refine(...checkOutAfterCheckIn)
   .refine(...notTooLong);
 
-const cancelInput = z.object({ reservationId: z.uuid(), reason: optionalText(500) });
+const cancelInput = z.object({
+  reservationId: z.uuid(),
+  reason: optionalText(500),
+  /** "Cancelado pelo hotel": devolve 100% do pago, qualquer que seja a política. */
+  byHotel: z.boolean().default(false),
+  /** Forma do estorno; omitida, a do maior pagamento aprovado. */
+  refundMethod: refundMethodSchema.optional(),
+  /**
+   * O reembolso (centavos) que a pessoa viu na tela e confirmou. Obrigatório quando há
+   * reembolso: diferente do calculado (ou ausente) → `RefundChangedError`, nada gravado.
+   */
+  expectedRefund: z.number().int().min(0).optional(),
+});
 
 export type MoveStayInput = z.input<typeof moveInput>;
 type ParsedMove = z.output<typeof moveInput>;
 export type CancelReservationInput = z.input<typeof cancelInput>;
+
+export interface CancelResult {
+  /** Reembolso pela política (centavos); 0 sem nada pago ou sem direito. */
+  refundAmount: number;
+  /** `recorded`: estorno gravado; `requested`: solicitação aguardando aprovação. */
+  refund: 'none' | 'recorded' | 'requested';
+}
 
 export interface MovePreview {
   oldTotal: number;
@@ -243,9 +272,24 @@ export async function moveStay(
         _sum: { total: true },
       });
       const reservationTotal = sum._sum.total ?? 0;
+      // O CHECK `deposit_amount <= total` recusaria um total menor que o sinal. Na PENDING o
+      // sinal ainda não foi pago: recalcula pela política do hotel. Depois de confirmada, o
+      // sinal combinado fica, limitado ao novo total.
+      const current = await tx.reservation.findFirstOrThrow({
+        where: { id: stay.reservationId, tenantId },
+        select: { depositAmount: true },
+      });
+      let depositAmount = Math.min(current.depositAmount, reservationTotal);
+      if (reservation.status === 'PENDING') {
+        const settings = await getSettings(tx, tenantId);
+        depositAmount = depositFor(reservationTotal, {
+          type: settings.depositType,
+          value: settings.depositValue,
+        });
+      }
       await tx.reservation.updateMany({
         where: { id: stay.reservationId, tenantId },
-        data: { total: reservationTotal },
+        data: { total: reservationTotal, depositAmount },
       });
 
       await recordAudit(tx, {
@@ -279,22 +323,59 @@ export async function moveStay(
 
 /**
  * Cancela a reserva (exige `reservations.write`; só de `PENDING` ou `CONFIRMED`, senão
- * `InvalidTransitionError`, inclusive se já cancelada). Libera TODAS as ocupações, grava
- * `cancelledAt` e audita `reservation.cancelled` com o motivo. Reembolso: Fase 3.
+ * `InvalidTransitionError`, inclusive se já cancelada). Trava a reserva ANTES de ler status
+ * e pagamentos (cancelar, pagar e confirmar o sinal se enfileiram), libera TODAS as
+ * ocupações por `release`, grava `cancelledAt` e calcula o reembolso pela política gravada
+ * no dia de hoje no fuso do hotel (`byHotel`: 100%).
+ *
+ * Reembolso maior que zero: quem tem `refunds.approve` grava o estorno na hora (forma
+ * `refundMethod`, ou a do maior pagamento aprovado); quem só tem `refunds.request` deixa
+ * uma solicitação `PENDING` (audit `refund.requested`) e o dinheiro só sai na aprovação.
+ * Audita `reservation.cancelled` com `refundAmount` e `byHotel` (e `policyUnreadable` quando
+ * a política gravada não pôde ser lida e valeu "Não reembolsável").
+ *
+ * Reembolso maior que zero só sai confirmado: `expectedRefund` ausente ou diferente do valor
+ * calculado agora → `RefundChangedError`, antes de qualquer escrita (vale para os dois papéis).
+ * Reserva com pago líquido acima de zero também exige `expectedRefund`, mesmo com reembolso 0:
+ * o mapa (que não manda o valor) encaminha para a ficha.
  */
 export async function cancelReservation(
   headers: Headers,
   tenantSlug: string,
   rawInput: CancelReservationInput,
-): Promise<void> {
-  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
-  const { reservationId, reason } = cancelInput.parse(rawInput);
-  await mapped(() =>
+  options: RefundOptions = {},
+): Promise<CancelResult> {
+  const { userId, tenantId, role } = await requireMembership(
+    headers,
+    tenantSlug,
+    'reservations.write',
+  );
+  const { reservationId, reason, byHotel, refundMethod, expectedRefund } =
+    cancelInput.parse(rawInput);
+  const now = (options.now ?? (() => new Date()))();
+  return mapped(() =>
     withTenant(tenantId, async (tx) => {
       // FOR UPDATE: dois cancelamentos simultâneos se enfileiram; o segundo lê CANCELLED.
       const reservation = await lockReservation(tx, tenantId, reservationId);
       if (!CHANGEABLE.includes(reservation.status)) {
         throw new InvalidTransitionError(reservation.status, 'CANCELLED');
+      }
+      const { paid, refund, policyUnreadable } = await quoteRefund(
+        tx,
+        tenantId,
+        reservationId,
+        byHotel,
+        now,
+      );
+      // Antes da primeira escrita: o valor que vai sair é exatamente o que foi confirmado.
+      // Sem confirmação (mapa) só passa quando nada foi pago: com dinheiro na reserva, mesmo
+      // com reembolso 0 (o hotel fica com tudo), a decisão é na ficha, que mostra o valor e
+      // oferece "Cancelado pelo hotel". Com confirmação, tem de bater, inclusive quando o
+      // reembolso caiu para 0 depois que a ficha mostrou um valor.
+      const confirmedMismatch = expectedRefund !== undefined && expectedRefund !== refund.amount;
+      const unconfirmed = expectedRefund === undefined && (refund.amount > 0 || paid > 0);
+      if (confirmedMismatch || unconfirmed) {
+        throw new RefundChangedError(refund.amount);
       }
       const stays = await tx.stay.findMany({
         where: { tenantId, reservationId },
@@ -303,15 +384,80 @@ export async function cancelReservation(
       for (const s of stays) await release(tx, { tenantId, stayId: s.id });
       await tx.reservation.updateMany({
         where: { id: reservationId, tenantId },
-        data: { status: 'CANCELLED', cancelledAt: new Date() },
+        data: { status: 'CANCELLED', cancelledAt: now },
       });
+
+      let outcome: CancelResult['refund'] = 'none';
+      let paymentId: string | null = null;
+      let refundRequestId: string | null = null;
+      if (refund.amount > 0) {
+        if (can(role, 'refunds.approve')) {
+          paymentId = (
+            await recordRefund(tx, {
+              tenantId,
+              reservationId,
+              userId,
+              amount: refund.amount,
+              ...(refundMethod ? { method: refundMethod } : {}),
+            })
+          ).paymentId;
+          outcome = 'recorded';
+        } else if (can(role, 'refunds.request')) {
+          refundRequestId = (
+            await tx.refundRequest.create({
+              data: {
+                tenantId,
+                reservationId,
+                amount: refund.amount,
+                reason: reason ?? (byHotel ? 'Cancelado pelo hotel' : 'Cancelamento da reserva'),
+                byHotel,
+                pct: refund.pct,
+                requestedByUserId: userId,
+              },
+              select: { id: true },
+            })
+          ).id;
+          outcome = 'requested';
+        } else {
+          throw new ForbiddenError();
+        }
+      }
+
       await recordAudit(tx, {
         actorUserId: userId,
         action: 'reservation.cancelled',
         entity: 'reservation',
         entityId: reservationId,
-        metadata: { code: reservation.code, from: reservation.status, reason: reason ?? null },
+        metadata: {
+          code: reservation.code,
+          from: reservation.status,
+          reason: reason ?? null,
+          byHotel,
+          refundAmount: refund.amount,
+          refundPct: refund.pct,
+          refund: outcome,
+          paymentId,
+          refundRequestId,
+          ...(policyUnreadable ? { policyUnreadable: true } : {}),
+        },
       });
+      if (refundRequestId) {
+        await recordAudit(tx, {
+          actorUserId: userId,
+          action: 'refund.requested',
+          entity: 'refund_request',
+          entityId: refundRequestId,
+          metadata: {
+            requestId: refundRequestId,
+            reservationId,
+            code: reservation.code,
+            amount: refund.amount,
+            byHotel,
+            pct: refund.pct,
+          },
+        });
+      }
+      return { refundAmount: refund.amount, refund: outcome };
     }),
   );
 }

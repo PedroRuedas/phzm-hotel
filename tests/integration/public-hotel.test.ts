@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
+import { searchAvailability } from '@/modules/booking/public-search';
 import { PILOT, seedPilot } from '@/modules/demo/seed-pilot';
 import { getPublicHotelView } from '@/modules/public-hotel/public-hotel';
 import { db } from '@/server/db/client';
@@ -68,6 +69,19 @@ it('projeta somente inventário público via phzm_web e respeita a janela e o is
     [18000, 23000, 31000],
     [20000, 26000, 33000],
   ]);
+  for (const [adults, totals] of [
+    [1, [18000, 20000]],
+    [2, [23000, 26000]],
+    [3, [31000, 33000]],
+  ] as const) {
+    const quote = await searchAvailability(
+      PILOT.slug,
+      { checkIn: today, checkOut: tomorrow, adults },
+      'test:public-hotel',
+      { now: () => options.now },
+    );
+    expect(quote.roomTypes.map(({ plans }) => plans[0]?.total)).toEqual(totals);
+  }
   const twoNights = await getPublicHotelView(PILOT.slug, {
     ...search,
     checkOut: '2026-12-10',

@@ -7,7 +7,7 @@
 **Arquitetura:**
 - As marcas são módulos TS em `src/brands/`, com os assets em `public/brands/<chave>/`.
 - O tenant aponta para a marca por uma coluna, atribuída por um script com audit.
-- O layout `/painel/[tenantSlug]` injeta um `<style>` que sobrescreve as variáveis CSS de `globals.css` em `:root`.
+- O layout `/[tenantSlug]` injeta um `<style>` que sobrescreve as variáveis CSS de `globals.css` em `:root`.
 
 **Stack:** Next.js 16 App Router, Prisma 7 + Postgres 17, Tailwind 4 (variáveis OKLCH), Vitest, Playwright.
 
@@ -125,9 +125,9 @@
 ### Task 3: Aplicar a marca no shell, mais a skill e o README
 
 **Arquivos:**
-- Modificar: `src/app/(app)/painel/[tenantSlug]/layout.tsx`, `README.md`
+- Modificar: `src/app/(app)/[tenantSlug]/layout.tsx`, `README.md`
 - Criar:
-  - `src/app/(app)/painel/[tenantSlug]/_shell/hotel-logo.tsx`
+  - `src/app/(app)/[tenantSlug]/_shell/hotel-logo.tsx`
   - `.claude/skills/hotel-branding/SKILL.md`
 - Testes: `tests/e2e/branding.spec.ts`
 
@@ -204,7 +204,7 @@
   - e2e em `/entrar/<slug-com-marca>`:
     - mostra `img[alt=<logo.alt>]`;
     - `--primary` é o da marca;
-    - o login leva a `/painel/<slug>`, com a logo na lateral.
+    - o login leva a `/<slug>`, com a logo na lateral.
   - e2e: `/entrar/nao-existe` redireciona para `/entrar`.
 - [ ] **Passo 2:** RED.
 - [ ] **Passo 3:** Implementar. Rodar `pnpm db:seed:pilot` no banco de dev, que deve imprimir a URL e as credenciais.

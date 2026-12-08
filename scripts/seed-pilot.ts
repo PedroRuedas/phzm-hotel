@@ -37,9 +37,9 @@ async function main(): Promise<void> {
     console.log(result.brandChanged ? `Marca ${PILOT.brandKey} aplicada.` : 'Marca já aplicada.');
 
     console.log('');
-    console.log(`Vitrine:   ${getEnv().APP_URL}/${result.slug}`);
+    console.log(`Vitrine:   ${getEnv().APP_URL}/reservar/${result.slug}`);
     console.log(`Entrar em: ${getEnv().APP_URL}/entrar/${result.slug}`);
-    console.log(`Painel:    ${getEnv().APP_URL}/painel/${result.slug}`);
+    console.log(`Painel:    ${getEnv().APP_URL}/${result.slug}`);
     console.log(`E-mail:    ${result.email}`);
     console.log(`Senha:     ${fromEnv ? 'o valor de SEED_PILOT_PASSWORD' : password}`);
     if (!result.created) console.log('(hotel já existia: a senha é a da primeira execução)');

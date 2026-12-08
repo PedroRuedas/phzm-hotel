@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 
+import { BrandLoadingScreen } from '@/components/loading/brand-loading-screen';
 import { currentHomePath } from '@/server/auth/home-path';
 import { safeNextPath } from '@/server/auth/page-guard';
 
@@ -37,7 +38,10 @@ export default async function SignInPage({ searchParams }: PageProps<'/entrar'>)
           Sua conta foi criada. Entre com seu e-mail e senha para abrir a recepção.
         </p>
       ) : null}
-      <SignInForm next={nextPath} />
+      <SignInForm
+        next={nextPath}
+        pendingScreen={<BrandLoadingScreen brand={null} overlay label="Abrindo a recepção…" />}
+      />
     </div>
   );
 }

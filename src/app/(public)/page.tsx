@@ -62,7 +62,7 @@ export default function LandingPage() {
               </Button>
             </div>
             <Link
-              href="/hotel-lider"
+              href="/reservar/hotel-lider"
               className="w-fit rounded-sm text-sm font-medium text-primary underline-offset-4 hover:underline"
             >
               Ver vitrine 3D (Hotel Líder)

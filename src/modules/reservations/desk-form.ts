@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { todayIn, type LocalDate } from '@/lib/dates';
 import { quoteStay, type Quote } from '@/modules/rates/quote';
 import { getPricingContext } from '@/modules/rates/rates';
+import { getSettings } from '@/modules/settings/settings';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
@@ -30,6 +31,8 @@ export interface DeskFormOptions {
   today: LocalDate;
   /** Só tipos com ao menos um quarto ativo e um plano ativo (há o que vender). */
   roomTypes: DeskRoomType[];
+  /** Horas que a reserva "aguardando sinal" segura o quarto (configuração do hotel). */
+  deskHoldHours: number;
 }
 
 /** Tipos, quartos ativos e planos ativos (exige `reservations.write`). */
@@ -65,8 +68,10 @@ export async function getDeskFormOptions(
         },
       },
     });
+    const settings = await getSettings(tx, tenantId);
     return {
       today: todayIn(tenant.timezone, deps.now ?? new Date()),
+      deskHoldHours: settings.deskHoldHours,
       roomTypes: types
         .filter((t) => t.rooms.length > 0 && t.ratePlans.length > 0)
         .map(({ ratePlans, ...t }) => ({ ...t, plans: ratePlans })),

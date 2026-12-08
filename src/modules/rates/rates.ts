@@ -4,6 +4,7 @@
  */
 import { z } from 'zod';
 
+import { getHotelFloorPlan } from '@/brands/floor-plan-registry';
 import { addDays, fromDbDate, parseLocalDate, toDbDate, type LocalDate } from '@/lib/dates';
 import { definedOnly } from '@/lib/patch';
 import { recordAudit } from '@/modules/audit/audit';
@@ -408,9 +409,11 @@ export async function getPricingContext(
   const { tenantId, roomTypeId, ratePlanId, checkIn, checkOut } = pricingArgs.parse(rawArgs);
   const holidayEnd = addDays(checkOut, 1);
 
-  const roomType = await tx.roomType.findFirst({
+  const type = await tx.roomType.findFirst({
     where: { id: roomTypeId, tenantId },
     select: {
+      name: true,
+      tenant: { select: { slug: true } },
       basePrice: true,
       baseOccupancy: true,
       maxOccupancy: true,
@@ -418,7 +421,22 @@ export async function getPricingContext(
       extraChildPrice: true,
     },
   });
-  if (!roomType) throw new NotFoundError();
+  if (!type) throw new NotFoundError();
+  const { name, tenant, ...roomType } = type;
+  const prices = getHotelFloorPlan(tenant.slug)?.categories.find(
+    (category) => category.name === name,
+  )?.prices;
+  // Aplica a terceira faixa da planta enquanto o tipo usa a tarifa-base cadastrada no seed.
+  const thirdAdultSurcharge =
+    prices &&
+    prices[0] !== null &&
+    prices[1] !== null &&
+    prices[2] !== null &&
+    roomType.baseOccupancy === 1 &&
+    roomType.basePrice === prices[0] &&
+    roomType.extraAdultPrice === prices[1] - prices[0]
+      ? prices[2] - prices[1] - roomType.extraAdultPrice
+      : 0;
 
   const ratePlan = await tx.ratePlan.findFirst({
     where: { id: ratePlanId, tenantId, roomTypeId },
@@ -454,7 +472,7 @@ export async function getPricingContext(
   }
 
   return {
-    roomType,
+    roomType: thirdAdultSurcharge ? { ...roomType, thirdAdultSurcharge } : roomType,
     ratePlan,
     rules: rules.map(toPriceRule),
     holidays: [...dates].sort(),

@@ -68,10 +68,10 @@ src/modules/reservations/blocks.ts                    (createBlock, removeBlock)
 src/modules/reservations/payments.ts                  (recordDeskPayment, reservationBalance)
 src/modules/reservations/map-view.ts                  (getMapView)
 src/worker/jobs/purge-rate-limit.ts
-src/app/(app)/painel/[tenantSlug]/quartos/{page.tsx,actions.ts,...}
-src/app/(app)/painel/[tenantSlug]/tarifas/{page.tsx,actions.ts,...}
-src/app/(app)/painel/[tenantSlug]/mapa/{page.tsx,actions.ts,map-grid.tsx,map-list.tsx,...}
-src/app/(app)/painel/[tenantSlug]/reservas/{nova/page.tsx,[code]/page.tsx,actions.ts}
+src/app/(app)/[tenantSlug]/quartos/{page.tsx,actions.ts,...}
+src/app/(app)/[tenantSlug]/tarifas/{page.tsx,actions.ts,...}
+src/app/(app)/[tenantSlug]/mapa/{page.tsx,actions.ts,map-grid.tsx,map-list.tsx,...}
+src/app/(app)/[tenantSlug]/reservas/{nova/page.tsx,[code]/page.tsx,actions.ts}
 tests/integration/rls-structure.test.ts
 tests/integration/{inventory,rates,occupancy,desk-reservations,blocks,payments,map-view}.test.ts
 tests/unit/{dates,holidays,quote,reservation-code}.test.ts
@@ -84,7 +84,7 @@ tests/setup/factories.ts                              (createRoomTypeAsOwner, cr
 
 ### Task 0: Pendências da Fase 1 que a revisão empurrou para cá
 
-**Arquivos:** `.github/workflows/ci.yml`, `package.json`, `tests/unit/slug.test.ts`, `src/modules/tenants/slug.ts`, `src/modules/invitations/invitations.ts`, `tests/integration/invitations.test.ts`, `src/app/(app)/painel/[tenantSlug]/equipe/actions.ts`, `src/worker/jobs/purge-rate-limit.ts`, `src/worker/index.ts`, `tests/integration/worker.test.ts`
+**Arquivos:** `.github/workflows/ci.yml`, `package.json`, `tests/unit/slug.test.ts`, `src/modules/tenants/slug.ts`, `src/modules/invitations/invitations.ts`, `tests/integration/invitations.test.ts`, `src/app/(app)/[tenantSlug]/equipe/actions.ts`, `src/worker/jobs/purge-rate-limit.ts`, `src/worker/index.ts`, `tests/integration/worker.test.ts`
 
 - [ ] **Passo 1:** Na CI, atualizar `actions/checkout`, `actions/setup-node` e `pnpm/action-setup` para as majors atuais que rodam em Node 24 (conferir os releases). Adicionar o script `db:drift` = `prisma migrate diff --from-migrations prisma/migrations --to-schema prisma/schema.prisma --exit-code` (conferir no Context7 os nomes das flags do Prisma 7) e um passo na CI que o executa depois das migrations. Rodar localmente; esperado: exit 0. **Se não for 0, corrigir o drift antes de qualquer outra tarefa.**
 - [ ] **Passo 2:** Teste de slug: descer recursivamente em pastas `(grupo)`, ignorar `@slot` e reservar `icon`, `apple-icon`, `opengraph-image`, `twitter-image` e `manifest`. Ver o teste novo falhar e depois passar.
@@ -435,8 +435,8 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
 **Antes da tarefa, usar a skill `frontend-design`** (ou `design-taste-frontend`), seguindo `docs/design/design-system.md`.
 
 **Arquivos:**
-- `src/app/(app)/painel/[tenantSlug]/quartos/` (page, actions, formulários de tipo e de quarto);
-- `src/app/(app)/painel/[tenantSlug]/tarifas/` (page, actions; planos por tipo, regras e feriados);
+- `src/app/(app)/[tenantSlug]/quartos/` (page, actions, formulários de tipo e de quarto);
+- `src/app/(app)/[tenantSlug]/tarifas/` (page, actions; planos por tipo, regras e feriados);
 - `_shell/nav-items.ts`, com os itens "Quartos" e "Tarifas" (`settings.manage`) e o "Mapa" como `available: true`;
 - `tests/integration/actions-auth.test.ts`;
 - `tests/e2e/inventory.spec.ts`.
@@ -456,7 +456,7 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
 
 **Usar `frontend-design`.** Seguir a spec §9.3 e §13.
 
-**Arquivos:** `src/app/(app)/painel/[tenantSlug]/mapa/page.tsx`, `actions.ts`, `map-grid.tsx` (client, desktop), `map-list.tsx` (celular), `move-dialog.tsx` e `tests/e2e/map.spec.ts`. Também estender `tests/integration/actions-auth.test.ts` para `mapa/actions.ts`.
+**Arquivos:** `src/app/(app)/[tenantSlug]/mapa/page.tsx`, `actions.ts`, `map-grid.tsx` (client, desktop), `map-list.tsx` (celular), `move-dialog.tsx` e `tests/e2e/map.spec.ts`. Também estender `tests/integration/actions-auth.test.ts` para `mapa/actions.ts`.
 
 **Interfaces:**
 - A página chama `getMapView`. A janela de 14 ou 30 dias e o `from` vêm da query string (`?de=2026-12-01&dias=30`), com navegação "← semana / hoje / semana →".
@@ -485,12 +485,12 @@ Por noite: `total = roundHalfUp((base + extras) × (100 − discountPct) / 100)`
 
 **Usar `frontend-design`.**
 
-**Arquivos:** `src/app/(app)/painel/[tenantSlug]/reservas/nova/page.tsx`, `reservas/[code]/page.tsx`, `reservas/actions.ts`, mais o item "Reservas" no `nav-items` (`available: true`), `tests/e2e/map.spec.ts` (estendido) e `actions-auth.test.ts` (estendido).
+**Arquivos:** `src/app/(app)/[tenantSlug]/reservas/nova/page.tsx`, `reservas/[code]/page.tsx`, `reservas/actions.ts`, mais o item "Reservas" no `nav-items` (`available: true`), `tests/e2e/map.spec.ts` (estendido) e `actions-auth.test.ts` (estendido).
 
 **Interfaces:**
 - **Nova:** formulário com hóspede (nome, WhatsApp, e-mail) e uma ou mais estadias (tipo → quarto livre via `listAvailableRooms`, datas, adultos, crianças e plano).
   - O total é calculado ao vivo com uma action de cotação (`quoteAction`, só leitura).
-  - Enviar chama `createDeskReservation` e redireciona para `/painel/[slug]/reservas/[code]`.
+  - Enviar chama `createDeskReservation` e redireciona para `/[slug]/reservas/[code]`.
   - Os parâmetros `?quarto=&de=&ate=` preenchem o formulário vindo do mapa.
 - **Ficha:** hóspede, estadias com as noites e preços (`priceBreakdown`), saldo, lista de pagamentos, o botão "Registrar pagamento" (`recordDeskPayment`, com aviso de crédito se `overpaid`) e "Cancelar reserva".
 - Mensagens: `MinStayError` vira "Estadia mínima de N noites nessas datas"; `RoomUnavailableError` reaproveita a mensagem do mapa.

@@ -985,6 +985,54 @@ describe('moveStay / previewMove', () => {
     expect(await stayState(stayId)).toEqual(before);
   });
 
+  it('shorter move keeps deposit_amount ≤ total: FULL clamps, PENDING recomputes, longer keeps', async () => {
+    const h = await hotel('deposit');
+    const deposit = async (id: string) =>
+      (
+        await owner.query<{ total: number; deposit_amount: number }>(
+          'select total, deposit_amount from reservation where id = $1',
+          [id],
+        )
+      ).rows[0];
+
+    // Sinal FULL (= total de 3 noites) e a estadia encurta para 1 noite: o sinal acompanha.
+    const [roomA, roomB, roomC] = [await newRoom(h), await newRoom(h), await newRoom(h)];
+    const full = await book(h, roomA, '2033-07-01', '2033-07-04');
+    await owner.query('update reservation set deposit_amount = total where id = $1', [
+      full.reservationId,
+    ]);
+    await moveStay(h.headers, h.slug, {
+      stayId: full.stayId,
+      roomId: roomA,
+      checkIn: '2033-07-01',
+      checkOut: '2033-07-02',
+    });
+    expect(await deposit(full.reservationId)).toEqual({ total: 25000, deposit_amount: 25000 });
+
+    // PENDING: o sinal é recalculado pela política do hotel (PCT 30) sobre o novo total.
+    const pend = await book(h, roomB, '2033-07-01', '2033-07-04');
+    await owner.query(`update reservation set status = 'PENDING' where id = $1`, [
+      pend.reservationId,
+    ]);
+    await moveStay(h.headers, h.slug, {
+      stayId: pend.stayId,
+      roomId: roomB,
+      checkIn: '2033-07-01',
+      checkOut: '2033-07-02',
+    });
+    expect(await deposit(pend.reservationId)).toEqual({ total: 25000, deposit_amount: 7500 });
+
+    // CONFIRMED que cresce: o sinal combinado não muda.
+    const grow = await book(h, roomC, '2033-07-01', '2033-07-02');
+    await moveStay(h.headers, h.slug, {
+      stayId: grow.stayId,
+      roomId: roomC,
+      checkIn: '2033-07-01',
+      checkOut: '2033-07-04',
+    });
+    expect(await deposit(grow.reservationId)).toEqual({ total: 75000, deposit_amount: 7500 });
+  });
+
   it('stay, room or reservation of another hotel → NotFoundError', async () => {
     const h1 = await hotel('t1');
     const h2 = await hotel('t2');

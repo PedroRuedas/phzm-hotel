@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { BOTTOM_BAR_LIMIT, bottomBarFor } from '@/app/(app)/painel/[tenantSlug]/_shell/nav-items';
+import { BOTTOM_BAR_LIMIT, bottomBarFor } from '@/app/(app)/[tenantSlug]/_shell/nav-items';
 
 const keys = (items: Array<{ key: string }>) => items.map((i) => i.key);
 
@@ -9,11 +9,8 @@ describe('bottomBarFor', () => {
     const { bar, more } = bottomBarFor('owner');
     expect(keys(bar)).toEqual(['hoje', 'mapa', 'reservas', 'equipe']);
     expect(bar.every((i) => i.available)).toBe(true);
-    expect(keys(more)).toEqual(['quartos', 'tarifas', 'governanca', 'configuracoes']);
-    expect(more.filter((i) => !i.available).map((i) => i.key)).toEqual([
-      'governanca',
-      'configuracoes',
-    ]);
+    expect(keys(more)).toEqual(['quartos', 'tarifas', 'configuracoes', 'governanca']);
+    expect(more.filter((i) => !i.available).map((i) => i.key)).toEqual(['governanca']);
   });
 
   it('recepção: Quartos e Tarifas nunca aparecem; "em breve" fica fora da barra', () => {
@@ -25,8 +22,8 @@ describe('bottomBarFor', () => {
 
   it('a barra (com o "Mais") cabe no limite de 5 alvos', () => {
     for (const role of ['owner', 'manager', 'front_desk', 'housekeeping'] as const) {
-      const { bar, more } = bottomBarFor(role);
-      expect(bar.length + (more.length > 0 ? 1 : 0)).toBeLessThanOrEqual(BOTTOM_BAR_LIMIT);
+      const { bar } = bottomBarFor(role);
+      expect(bar.length + 1).toBeLessThanOrEqual(BOTTOM_BAR_LIMIT);
     }
   });
 });

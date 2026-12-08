@@ -14,14 +14,21 @@ import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
+import { DESK_PAYMENT_METHODS } from './payment-methods';
 import { InvalidTransitionError, lockReservation, mapped } from './shared';
 
 /** Teto do `int4` da coluna `amount`: acima disso o banco recusaria com erro cru. */
-const MAX_AMOUNT = 2_147_483_647;
+export const MAX_AMOUNT = 2_147_483_647;
 
-/** Recebe pagamento: antes, durante e depois da estadia, e a multa de não comparecimento. */
+export { DESK_PAYMENT_METHODS } from './payment-methods';
+
+/**
+ * Recebe pagamento: antes, durante e depois da estadia, e a multa de não comparecimento.
+ * `PENDING` fica de fora: ali o dinheiro só entra por "Confirmar recebimento do sinal"
+ * (`confirmDeposit`), que também confirma a reserva. Um pagamento solto numa `PENDING`
+ * ficaria preso quando o prazo vencesse e a reserva expirasse.
+ */
 export const PAYABLE: readonly ReservationStatus[] = [
-  'PENDING',
   'CONFIRMED',
   'CHECKED_IN',
   'CHECKED_OUT',
@@ -30,7 +37,7 @@ export const PAYABLE: readonly ReservationStatus[] = [
 
 const deskPaymentInput = z.object({
   reservationId: z.uuid(),
-  method: z.enum(['CASH', 'CARD_DESK', 'PIX_MANUAL', 'TRANSFER']),
+  method: z.enum(DESK_PAYMENT_METHODS),
   kind: z.enum(['DEPOSIT', 'BALANCE', 'EXTRA']),
   /** Centavos. */
   amount: z.number().int().positive().max(MAX_AMOUNT),
@@ -103,7 +110,8 @@ export async function reservationBalances(
 /**
  * Lança um pagamento manual do balcão (exige `reservations.write`), já `APPROVED` e com
  * `confirmedByUserId` = quem lançou, e audita `payment.recorded` na mesma transação.
- * Reserva `CANCELLED`/`EXPIRED` → `InvalidTransitionError`; de outro hotel → `NotFoundError`.
+ * Reserva `PENDING` (o sinal entra por `confirmDeposit`), `CANCELLED` ou `EXPIRED` →
+ * `InvalidTransitionError`; de outro hotel → `NotFoundError`.
  */
 export async function recordDeskPayment(
   headers: Headers,
@@ -117,6 +125,13 @@ export async function recordDeskPayment(
       // FOR UPDATE: pagamento e cancelamento simultâneos se enfileiram; quem vem depois vê
       // o status já gravado (não entra pagamento numa reserva que acabou de ser cancelada).
       const reservation = await lockReservation(tx, tenantId, input.reservationId);
+      if (reservation.status === 'PENDING') {
+        throw new InvalidTransitionError(
+          'PENDING',
+          null,
+          'Esta reserva aguarda o sinal. Use "Confirmar recebimento do sinal" para registrar o pagamento e confirmar a reserva.',
+        );
+      }
       if (!PAYABLE.includes(reservation.status)) {
         throw new InvalidTransitionError(reservation.status, null);
       }

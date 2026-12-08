@@ -6,8 +6,8 @@ export default function robots(): MetadataRoute.Robots {
   return {
     rules: {
       userAgent: '*',
-      allow: '/',
-      disallow: ['/api/', '/painel/', '/entrar/', '/entrar$', '/convite/'],
+      allow: ['/', '/reservar/'],
+      disallow: ['/api/', '/entrar/', '/entrar$', '/convite/'],
     },
     sitemap: publicUrl('/sitemap.xml'),
   };

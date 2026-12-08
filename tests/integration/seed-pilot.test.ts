@@ -74,9 +74,46 @@ describe('seedPilot', () => {
     expect(brand?.brand.key).toBe(hotelLider.key);
     expect(await brandAudits()).toBe(1);
 
+    const settings = await owner.query(
+      `select public_booking_enabled, pix_key, pix_holder_name from tenant_settings
+       where tenant_id = (select id from organization where slug = $1)`,
+      [slug],
+    );
+    expect(settings.rows[0]).toEqual({
+      public_booking_enabled: true,
+      pix_key: 'pix-teste@phzm.local',
+      pix_holder_name: 'Hotel Líder (teste)',
+    });
+    const sample = () =>
+      owner.query<{ status: string; public_token: string | null; hold: Date | null }>(
+        `select r.status, r.public_token, r.hold_expires_at as hold
+         from reservation r join guest g on g.id = r.guest_id and g.tenant_id = r.tenant_id
+         where r.tenant_id = (select id from organization where slug = $1)
+           and g.email = 'hospede-exemplo@phzm.local'`,
+        [slug],
+      );
+    const sampleRows = (await sample()).rows;
+    expect(sampleRows).toHaveLength(1);
+    expect(sampleRows[0]!.status).toBe('PENDING');
+    expect(sampleRows[0]!.public_token).toBeTruthy();
+    expect(sampleRows[0]!.hold).toBeInstanceOf(Date);
+    // Prazo longo: o worker não expira a reserva de exemplo assim que roda.
+    const sixDays = Date.now() + 6 * 24 * 3600 * 1000;
+    expect(sampleRows[0]!.hold!.getTime()).toBeGreaterThan(sixDays);
+    const reservationCount = async () =>
+      (
+        await owner.query<{ n: number }>(
+          'select count(*)::int as n from reservation where tenant_id = (select id from organization where slug = $1)',
+          [slug],
+        )
+      ).rows[0]!.n;
+    const before = await reservationCount();
+
     const second = await seedPilot(owner, options);
     expect(second).toMatchObject({ created: false, brandChanged: false });
     expect(await brandAudits()).toBe(1);
+    expect((await sample()).rows).toEqual(sampleRows);
+    expect(await reservationCount()).toBe(before);
   });
 });
 

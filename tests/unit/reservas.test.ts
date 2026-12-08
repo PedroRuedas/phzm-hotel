@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { describePolicy } from '@/app/(app)/painel/[tenantSlug]/reservas/_lib/policy-text';
-import { parseNewReservationQuery } from '@/app/(app)/painel/[tenantSlug]/reservas/nova/_lib/prefill';
+import { describePolicy } from '@/app/(app)/[tenantSlug]/reservas/_lib/policy-text';
+import { parseNewReservationQuery } from '@/app/(app)/[tenantSlug]/reservas/nova/_lib/prefill';
 import {
   clashes,
   initialDraft,
   nextDraft,
   withCheckIn,
-} from '@/app/(app)/painel/[tenantSlug]/reservas/nova/_lib/stay-draft';
+} from '@/app/(app)/[tenantSlug]/reservas/nova/_lib/stay-draft';
 import type { LocalDate } from '@/lib/dates';
 
 describe('describePolicy', () => {

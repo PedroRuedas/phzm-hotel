@@ -575,6 +575,32 @@ describe('release', () => {
     await expect(book(H, room, '2030-10-10', '2030-10-13')).resolves.toBeDefined();
   });
 
+  it('occupy again after release reactivates the same row; conflict keeps it inactive', async () => {
+    const room = await newRoom(H);
+    const stayId = await book(H, room, '2030-11-10', '2030-11-13');
+    const reoccupy = () =>
+      withTenant(H.tenantId, (tx) =>
+        occupy(tx, {
+          tenantId: H.tenantId,
+          roomId: room,
+          startDate: d('2030-11-10'),
+          endDate: d('2030-11-13'),
+          kind: 'STAY',
+          stayId,
+        }),
+      );
+    await withTenant(H.tenantId, (tx) => release(tx, { tenantId: H.tenantId, stayId }));
+    await reoccupy();
+    expect(await occupancyOf(stayId)).toEqual([
+      { room_id: room, start: '2030-11-10', end: '2030-11-13', active: true },
+    ]);
+
+    await withTenant(H.tenantId, (tx) => release(tx, { tenantId: H.tenantId, stayId }));
+    await book(H, room, '2030-11-12', '2030-11-14');
+    await expect(reoccupy()).rejects.toBeInstanceOf(RoomUnavailableError);
+    expect((await occupancyOf(stayId))[0]?.active).toBe(false);
+  });
+
   it('release of an unknown occupancy → NotFoundError', async () => {
     await expect(
       withTenant(H.tenantId, (tx) => release(tx, { tenantId: H.tenantId, stayId: randomUUID() })),

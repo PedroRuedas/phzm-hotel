@@ -74,7 +74,7 @@ src/server/email/email.ts                               (EmailSender + console/R
 src/worker/index.ts, src/worker/boss.ts, src/worker/jobs/heartbeat.ts
 src/app/api/auth/[...all]/route.ts
 src/app/(public)/page.tsx, src/app/(auth)/cadastro/page.tsx, src/app/(auth)/entrar/page.tsx
-src/app/(app)/painel/[tenantSlug]/layout.tsx, src/app/(app)/painel/[tenantSlug]/page.tsx
+src/app/(app)/[tenantSlug]/layout.tsx, src/app/(app)/[tenantSlug]/page.tsx
 src/app/globals.css                                     (tokens de design)
 tests/setup/global-setup.ts, tests/setup/db.ts          (Postgres de teste + helpers)
 tests/integration/*.test.ts, tests/unit/*.test.ts, tests/e2e/*.spec.ts
@@ -357,7 +357,7 @@ docs/design/design-system.md
 
 **Arquivos:**
 
-- Criar: `docs/design/design-system.md`, `src/app/globals.css` (tokens), `components.json` + componentes shadcn (`button`, `input`, `label`, `card`, `form`, `sonner`), `src/app/(public)/page.tsx` (placeholder da landing), `src/app/(auth)/cadastro/page.tsx` + `actions.ts`, `src/app/(auth)/entrar/page.tsx`, `src/app/(app)/painel/[tenantSlug]/layout.tsx` (shell: barra lateral no desktop, barra inferior no mobile, seletor de hotel), `src/app/(app)/painel/[tenantSlug]/page.tsx` ("Hoje" vazio), `src/app/(app)/painel/[tenantSlug]/equipe/page.tsx` (listar e convidar), `tests/e2e/signup.spec.ts`, `playwright.config.ts`
+- Criar: `docs/design/design-system.md`, `src/app/globals.css` (tokens), `components.json` + componentes shadcn (`button`, `input`, `label`, `card`, `form`, `sonner`), `src/app/(public)/page.tsx` (placeholder da landing), `src/app/(auth)/cadastro/page.tsx` + `actions.ts`, `src/app/(auth)/entrar/page.tsx`, `src/app/(app)/[tenantSlug]/layout.tsx` (shell: barra lateral no desktop, barra inferior no mobile, seletor de hotel), `src/app/(app)/[tenantSlug]/page.tsx` ("Hoje" vazio), `src/app/(app)/[tenantSlug]/equipe/page.tsx` (listar e convidar), `tests/e2e/signup.spec.ts`, `playwright.config.ts`
 
 **Interfaces:**
 
@@ -370,7 +370,7 @@ docs/design/design-system.md
   - abre `/cadastro`;
   - preenche nome, e-mail, senha, "Pousada Água Viva";
   - envia;
-  - espera a URL `/painel/pousada-agua-viva`, o título com "Pousada Água Viva" e o texto "30 dias de teste".
+  - espera a URL `/pousada-agua-viva`, o título com "Pousada Água Viva" e o texto "30 dias de teste".
     Em seguida, num viewport de 390×844, confere que a barra inferior está visível e a lateral está oculta.
 - [ ] **Passo 2:** `pnpm exec playwright test`. Esperado: FAIL.
 - [ ] **Passo 3:** Implementar as telas. A Server Action de cadastro valida com o mesmo schema Zod do `registerHotel` e mostra os erros de campo em português ("Este endereço já está em uso", "E-mail já cadastrado").

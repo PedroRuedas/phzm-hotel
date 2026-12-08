@@ -51,7 +51,7 @@ async function signUp(page: Page, owner: typeof BRANDED): Promise<void> {
   await page.getByLabel('Senha').fill(owner.password);
   await page.getByLabel('Nome da pousada').fill(owner.hotel);
   await page.getByRole('button', { name: 'Criar minha conta' }).click();
-  await expect(page).toHaveURL(new RegExp(`/painel/${owner.slug}$`));
+  await expect(page).toHaveURL(new RegExp(`/${owner.slug}$`));
 }
 
 async function freshPage(browser: Browser, baseURL: string | undefined): Promise<Page> {
@@ -121,7 +121,7 @@ test.afterAll(async () => {
 });
 
 test('desktop: lateral com a logo do hotel, cores da marca e favicon', async ({ page }) => {
-  await page.goto(`/painel/${BRANDED.slug}`);
+  await page.goto(`/${BRANDED.slug}`);
   const sidebar = page.locator('aside');
 
   await expect(sidebar.getByRole('img', { name: hotelLider.logo.alt })).toBeVisible();
@@ -141,7 +141,7 @@ test('desktop: lateral com a logo do hotel, cores da marca e favicon', async ({ 
   await sidebar.getByRole('link', { name: 'Mapa' }).click();
   await expect(page).toHaveTitle('Painel · Mapa · Hotel Líder');
   const publicLink = page.getByRole('link', { name: 'Ver vitrine pública' });
-  await expect(publicLink).toHaveAttribute('href', `/${BRANDED.slug}`);
+  await expect(publicLink).toHaveAttribute('href', `/reservar/${BRANDED.slug}`);
   await expect(publicLink).toHaveAttribute('target', '_blank');
 });
 
@@ -162,7 +162,7 @@ test('celular: logo no cabeçalho e a folha "Mais" (portal) com as cores da marc
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   // Quartos fica na folha "Mais": o item ativo lá dentro usa a cor primária.
-  await page.goto(`/painel/${BRANDED.slug}/quartos`);
+  await page.goto(`/${BRANDED.slug}/quartos`);
 
   const mobileHeader = page.getByRole('banner').filter({ hasText: 'Painel de gestão' });
   await expect(mobileHeader.getByRole('img', { name: hotelLider.logo.alt })).toHaveCSS(
@@ -181,7 +181,7 @@ test('celular: logo no cabeçalho e a folha "Mais" (portal) com as cores da marc
   const sheet = page.getByRole('dialog', { name: 'Mais opções' });
   await expect(sheet).toBeVisible();
   const publicLink = sheet.getByRole('link', { name: 'Ver vitrine pública' });
-  await expect(publicLink).toHaveAttribute('href', `/${BRANDED.slug}`);
+  await expect(publicLink).toHaveAttribute('href', `/reservar/${BRANDED.slug}`);
   await expect(publicLink).toHaveAttribute('target', '_blank');
   await expect(publicLink).toHaveCSS('min-height', '48px');
 
@@ -195,7 +195,7 @@ test('celular: logo no cabeçalho e a folha "Mais" (portal) com as cores da marc
 
 test('modo escuro: a marca vence o .dark de globals.css', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
-  await page.goto(`/painel/${BRANDED.slug}`);
+  await page.goto(`/${BRANDED.slug}`);
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
   expect(await rootVar(page, '--primary')).toBe(hotelLider.dark.primary);
 });
@@ -214,7 +214,7 @@ test('hotel sem marca continua com o BrandMark e o tema do Phzm', async ({ brows
 });
 
 test('ao sair, /entrar volta ao tema do Phzm', async ({ page }) => {
-  await page.goto(`/painel/${BRANDED.slug}`);
+  await page.goto(`/${BRANDED.slug}`);
   expect(await rootVar(page, '--primary')).toBe(hotelLider.light.primary);
 
   await page.locator('aside').getByRole('button', { name: 'Sair' }).click();
@@ -239,7 +239,7 @@ test('/entrar/<slug> com marca: logo, cores e nome do hotel; o login leva ao hot
   await page.getByLabel('E-mail').fill(BRANDED.email);
   await page.getByLabel('Senha').fill(BRANDED.password);
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page).toHaveURL(new RegExp(`/painel/${BRANDED.slug}$`));
+  await expect(page).toHaveURL(new RegExp(`/${BRANDED.slug}$`));
   await expect(page.locator('aside').getByRole('img', { name: hotelLider.logo.alt })).toBeVisible();
   await expect(page).toHaveTitle(new RegExp(hotelLider.displayName));
   await page.context().close();
@@ -250,8 +250,7 @@ test('/entrar/<slug> sem marca mantém o hotel e slug inexistente redireciona pa
   baseURL,
 }) => {
   const page = await freshPage(browser, baseURL);
-  await page.goto(`/${PLAIN.slug}`);
-  await page.getByRole('link', { name: 'Acesso administrativo do hotel' }).click();
+  await page.goto(`/entrar/${PLAIN.slug}`);
   await expect(page).toHaveURL(new RegExp(`/entrar/${PLAIN.slug}$`));
   await expect(page.getByRole('heading', { name: 'Área do hotel' })).toBeVisible();
   await expect(page.getByRole('img', { name: hotelLider.logo.alt })).toHaveCount(0);

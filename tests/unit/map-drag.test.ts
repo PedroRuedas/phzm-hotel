@@ -6,7 +6,7 @@ import {
   columnsFromPixels,
   rangeFromCells,
   sameRange,
-} from '@/app/(app)/painel/[tenantSlug]/mapa/_lib/drag-math';
+} from '@/app/(app)/[tenantSlug]/mapa/_lib/drag-math';
 import { parseLocalDate } from '@/lib/dates';
 
 const d = parseLocalDate;

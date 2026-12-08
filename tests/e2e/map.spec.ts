@@ -51,7 +51,7 @@ test.beforeAll(async ({ browser, baseURL }) => {
   await page.getByLabel('E-mail').fill(OWNER.email);
   await page.getByLabel('Senha').fill(OWNER.password);
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page).toHaveURL(new RegExp(`/painel/${SLUG}$`));
+  await expect(page).toHaveURL(new RegExp(`/${SLUG}$`));
   await ctx.storageState({ path: STATE });
   await ctx.close();
 });
@@ -105,7 +105,7 @@ test.describe('desktop', () => {
   test('arrastar a barra para o 102 mostra a diferença e, confirmado, a barra muda', async ({
     page,
   }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Mapa');
     const lucia = bar(page, IN_101);
     await expect(lucia).toBeVisible();
@@ -124,7 +124,7 @@ test.describe('desktop', () => {
   });
 
   test('Esc durante o arrastar desiste: sem diálogo e a barra fica no 101', async ({ page }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await expect(lucia).toBeVisible();
     const box = (await lucia.boundingBox())!;
@@ -144,7 +144,7 @@ test.describe('desktop', () => {
   });
 
   test('soltar a barra fora de qualquer quarto desiste: sem diálogo', async ({ page }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await expect(lucia).toBeVisible();
     const heading = (await page.getByRole('heading', { level: 1 }).boundingBox())!;
@@ -157,18 +157,18 @@ test.describe('desktop', () => {
   });
 
   test('um clique simples numa faixa vazia não abre "Nova reserva"', async ({ page }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await expect(lucia).toBeVisible();
     const spot = await laneCenter(page, '102', lucia);
     await page.mouse.click(spot.x, spot.y);
     // Dá tempo a uma navegação que (não) aconteceria.
     await page.waitForTimeout(500);
-    expect(new URL(page.url()).pathname).toBe(`/painel/${SLUG}/mapa`);
+    expect(new URL(page.url()).pathname).toBe(`/${SLUG}/mapa`);
   });
 
   test('arrastar por dias vazios abre "Nova reserva" com quarto e datas', async ({ page }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await expect(lucia).toBeVisible();
     const spot = await laneCenter(page, '102', lucia);
@@ -187,7 +187,9 @@ test.describe('desktop', () => {
   test('faixa vazia no 102 → nova reserva → ficha → pago em dinheiro → barra "paga" no mapa', async ({
     page,
   }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
+    // Com o loading.tsx a página vem por streaming: medir só depois de a grade aparecer.
+    await expect(bar(page, IN_101)).toBeVisible();
     const spot = await laneCenter(page, '102', bar(page, IN_101));
     const dayWidth = (await page.locator('[data-lane="102"]').boundingBox())!.width / 14;
     await page.mouse.move(spot.x, spot.y);
@@ -212,7 +214,7 @@ test.describe('desktop', () => {
     await expect(form.locator('[data-field="total"]')).toHaveText(total);
     await form.getByRole('button', { name: 'Criar reserva' }).click();
 
-    await page.waitForURL(new RegExp(`/painel/${SLUG}/reservas/[A-Z0-9]{6}$`));
+    await page.waitForURL(new RegExp(`/${SLUG}/reservas/[A-Z0-9]{6}$`));
     const code = page.url().split('/').at(-1)!;
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Reserva ${code}`);
     await expect(page.locator('[data-field="balance"]')).toHaveText(total);
@@ -226,7 +228,7 @@ test.describe('desktop', () => {
     await expect(page.locator('[data-field="balance"]')).toHaveText(/R\$\s0,00/);
     await expect(page.getByRole('region', { name: 'Pagamentos' })).toContainText('Dinheiro');
 
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     const paid = bar(page, /Rafael Teixeira.*Quarto 102.*pago/);
     await expect(paid).toBeVisible();
     // Saldo em aberto desenha a borda tracejada; paga, a borda é contínua.
@@ -243,8 +245,10 @@ test.describe('desktop', () => {
       checkOut,
       nightly: 30000,
     });
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
+    // Com o loading.tsx a página vem por streaming: medir só depois de a grade aparecer.
+    await expect(lucia).toBeVisible();
     await dragTo(page, lucia, await laneCenter(page, '102', lucia));
 
     const dialog = page.getByRole('dialog', { name: 'Mover reserva' });
@@ -258,8 +262,10 @@ test.describe('desktop', () => {
   test('quarto ocupado entre a prévia e a confirmação: mensagem, barra volta e mapa recarrega', async ({
     page,
   }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
+    // Com o loading.tsx a página vem por streaming: medir só depois de a grade aparecer.
+    await expect(lucia).toBeVisible();
     await dragTo(page, lucia, await laneCenter(page, '102', lucia));
     const dialog = page.getByRole('dialog', { name: 'Mover reserva' });
     await expect(dialog.getByText(/\+R\$\s100,00/)).toBeVisible();
@@ -278,7 +284,7 @@ test.describe('desktop', () => {
   });
 
   test('criar um bloqueio no 101 o mostra hachurado; depois ele sai', async ({ page }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     await page.getByRole('button', { name: 'Bloquear quarto' }).click();
     const dialog = page.getByRole('dialog', { name: 'Bloquear quarto' });
     await dialog.getByLabel('Quarto').selectOption({ label: '101' });
@@ -307,7 +313,7 @@ test.describe('desktop', () => {
       endDate: addDays(today, 2),
       kind: 'EXTERNAL',
     });
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     await bar(page, /Calendário externo.*Quarto 102/).click();
     const details = page.getByRole('dialog', { name: /Calendário externo/ });
     await expect(details).toBeVisible();
@@ -315,8 +321,9 @@ test.describe('desktop', () => {
   });
 
   test('pelo teclado: "Mover" abre o diálogo com quarto e datas editáveis', async ({ page }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
+    await expect(lucia).toBeVisible();
     await lucia.focus();
     await page.keyboard.press('Enter');
     const details = page.getByRole('dialog', { name: LUCIA });
@@ -339,7 +346,7 @@ test.describe('desktop', () => {
   });
 
   test('cancelar pede confirmação, aceita motivo e tira a reserva do mapa', async ({ page }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     await bar(page, IN_101).click();
     await page
       .getByRole('dialog', { name: LUCIA })
@@ -349,6 +356,39 @@ test.describe('desktop', () => {
     await confirm.getByLabel('Motivo (opcional)').fill('Hóspede desistiu');
     await confirm.getByRole('button', { name: 'Confirmar cancelamento' }).click();
     await expect(bar(page, LUCIA)).toHaveCount(0);
+  });
+
+  test('reserva paga: o mapa não estorna às cegas, mostra o valor e leva para a ficha', async ({
+    page,
+  }) => {
+    await db.query(
+      `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status)
+       select gen_random_uuid(), tenant_id, id, 'DEPOSIT', 'CASH', 10000, 'APPROVED'
+         from reservation where tenant_id = $1 and code = 'LUC123'`,
+      [tenantId],
+    );
+    await page.goto(`/${SLUG}/mapa`);
+    await bar(page, IN_101).click();
+    await page
+      .getByRole('dialog', { name: LUCIA })
+      .getByRole('button', { name: 'Cancelar reserva' })
+      .click();
+    const confirm = page.getByRole('dialog', { name: 'Cancelar reserva' });
+    await confirm.getByRole('button', { name: 'Confirmar cancelamento' }).click();
+    await expect(confirm.getByRole('alert')).toContainText(
+      /O reembolso desta reserva é de R\$\s100,00\. Confira o valor na ficha/,
+    );
+    // Nada mudou: a reserva continua confirmada e sem estorno.
+    const { rows } = await db.query<{ status: string; refunds: number }>(
+      `select r.status::text as status,
+              (select count(*)::int from payment p
+                where p.reservation_id = r.id and p.kind = 'REFUND') as refunds
+         from reservation r where r.tenant_id = $1 and r.code = 'LUC123'`,
+      [tenantId],
+    );
+    expect(rows[0]).toEqual({ status: 'CONFIRMED', refunds: 0 });
+    await confirm.getByRole('link', { name: 'Abrir ficha para cancelar' }).click();
+    await page.waitForURL(new RegExp(`/${SLUG}/reservas/LUC123$`));
   });
 });
 
@@ -372,7 +412,7 @@ test.describe('celular', () => {
   test('a lista do dia mostra a chegada com "Mover", que muda de quarto pela folha', async ({
     page,
   }) => {
-    await page.goto(`/painel/${SLUG}/mapa?de=${checkIn}`);
+    await page.goto(`/${SLUG}/mapa?de=${checkIn}`);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Mapa');
     const arrivals = page.getByRole('region', { name: 'Chegadas' });
     const item = arrivals.getByRole('listitem').filter({ hasText: 'Lúcia Andrade' });
@@ -394,10 +434,10 @@ test.describe('celular', () => {
   });
 
   test('por quarto, e "Bloquear" abre uma folha', async ({ page }) => {
-    await page.goto(`/painel/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa`);
     await page.getByRole('tab', { name: 'Por quarto' }).click();
     const room = page.getByRole('region', { name: 'Quarto 101' });
-    await expect(room.getByText('Lúcia Andrade')).toBeVisible();
+    await expect(room.getByText('Lúcia Andrade', { exact: true })).toBeVisible();
     await expectMobileFriendly(page);
 
     await page.getByRole('button', { name: 'Bloquear quarto' }).click();

@@ -22,12 +22,12 @@ export interface TenantContext {
 }
 
 /**
- * Contexto do hotel para o shell e as páginas de `/painel/[tenantSlug]`. Memoizado por
+ * Contexto do hotel para o shell e as páginas de `/[tenantSlug]`. Memoizado por
  * request (layout, página e metadata chamam com o mesmo slug e batem no banco uma vez).
  */
 export const getTenantContext = cache(async (slug: string): Promise<TenantContext> => {
   const requestHeaders = await headers();
-  return guardPage(`/painel/${slug}`, async () => {
+  return guardPage(`/${slug}`, async () => {
     const { userId, tenantId, role } = await requireMembership(requestHeaders, slug);
     const [tenant, hotels, user] = await Promise.all([
       withTenant(tenantId, (tx) =>

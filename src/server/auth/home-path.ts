@@ -9,5 +9,5 @@ export async function currentHomePath(requestHeaders: Headers): Promise<string |
     return null;
   }
   const [first] = await listMyTenants(userId);
-  return first ? `/painel/${first.slug}` : null;
+  return first ? `/${first.slug}` : null;
 }

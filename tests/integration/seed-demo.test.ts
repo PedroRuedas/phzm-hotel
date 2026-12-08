@@ -91,6 +91,15 @@ describe('seedDemo', () => {
     expect(afterFirst.payment).toBeGreaterThanOrEqual(2);
     expect(afterFirst.audit_log).toBeGreaterThan(0);
 
+    const settings = await owner.query(
+      `select public_booking_enabled, pix_key from tenant_settings
+       where tenant_id = (select id from organization where slug = $1)`,
+      [slug],
+    );
+    expect(settings.rows).toEqual([
+      { public_booking_enabled: true, pix_key: 'pix@pousada-demo.local' },
+    ]);
+
     const second = await seedDemo({ slug, email, password, log: (m) => logs.push(m) });
     expect(second.created).toBe(false);
     expect(await counts()).toEqual(afterFirst);

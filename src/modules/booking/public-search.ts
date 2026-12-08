@@ -1,0 +1,297 @@
+/**
+ * Página pública de reservas, sem sessão: qual hotel atende pelo slug e a busca de
+ * disponibilidade com preço. A criação da reserva fica em `public-booking.ts`.
+ *
+ * Usa o papel da aplicação (como `getPublicBrand`): o slug vira id pela função SECURITY
+ * DEFINER `tenant_id_by_slug`, e tudo o mais roda em `withTenant` daquele hotel.
+ */
+import { z } from 'zod';
+
+import { getBrand } from '@/brands/registry';
+import type { HotelBrand } from '@/brands/types';
+import { todayIn, type LocalDate } from '@/lib/dates';
+import { InvalidStayError, quoteStay } from '@/modules/rates/quote';
+import { CancellationPolicy, getPricingContext } from '@/modules/rates/rates';
+import { findAvailableRooms } from '@/modules/reservations/occupancy';
+import { checkOutAfterCheckIn, localDate, notTooLong } from '@/modules/reservations/shared';
+import { getSettings, type SettingsView } from '@/modules/settings/settings';
+import { isSlugFormat } from '@/modules/tenants/slug';
+import { NotFoundError } from '@/server/auth/errors';
+import { db } from '@/server/db/client';
+import { withTenant, type TenantTx } from '@/server/db/tenant';
+import { RateLimitedError, consumeRateLimit } from '@/server/security/rate-limit';
+
+/** O que a página pública pode mostrar das configurações do hotel, e nada mais. */
+export type PublicSettings = Pick<
+  SettingsView,
+  | 'depositType'
+  | 'depositValue'
+  | 'siteHoldMinutes'
+  | 'pixKey'
+  | 'pixKeyType'
+  | 'pixHolderName'
+  | 'whatsappContact'
+  | 'addressLine'
+  | 'publicDescription'
+>;
+
+export interface PublicHotel {
+  tenantId: string;
+  name: string;
+  brand: HotelBrand | null;
+  settings: PublicSettings;
+}
+
+/**
+ * Situações do hotel em que o site atende: em teste, ativo e em atraso (carência). Suspenso
+ * e restrito somem do site como se não existissem (o mesmo `null` dos outros casos).
+ */
+const PUBLIC_STATUSES: readonly string[] = ['TRIAL', 'ACTIVE', 'PAST_DUE'];
+
+/** Vale também para a página da reserva (`public-reservation-view.ts`). */
+export function isPublicStatus(status: string): boolean {
+  return PUBLIC_STATUSES.includes(status);
+}
+
+const SEARCH_LIMIT = 60;
+const SEARCH_WINDOW = 60;
+
+/** Consome o limite da chave ou lança `RateLimitedError` (tentativa bloqueada não conta). */
+export async function enforceLimit(key: string, limit: number, windowSeconds: number) {
+  const { allowed, retryAfterSeconds } = await consumeRateLimit(key, limit, windowSeconds);
+  if (!allowed) throw new RateLimitedError(retryAfterSeconds);
+}
+
+/**
+ * Limite de consultas públicas por IP: 60 por minuto, na chave `booking:search:ip:<ip>`.
+ * A busca e o polling da página da reserva dividem a mesma cota.
+ */
+export async function enforceSearchLimit(ip: string): Promise<void> {
+  await enforceLimit(`booking:search:ip:${ip}`, SEARCH_LIMIT, SEARCH_WINDOW);
+}
+
+function toPublic(s: SettingsView): PublicSettings {
+  return {
+    depositType: s.depositType,
+    depositValue: s.depositValue,
+    siteHoldMinutes: s.siteHoldMinutes,
+    pixKey: s.pixKey,
+    pixKeyType: s.pixKeyType,
+    pixHolderName: s.pixHolderName,
+    whatsappContact: s.whatsappContact,
+    addressLine: s.addressLine,
+    publicDescription: s.publicDescription,
+  };
+}
+
+/**
+ * Id do hotel do slug, sem sessão (função `tenant_id_by_slug`), ou `null` para slug fora do
+ * formato ou inexistente. Fonte única da busca, da reserva e da página da reserva.
+ */
+export async function tenantIdBySlug(slug: string): Promise<string | null> {
+  if (!isSlugFormat(slug)) return null;
+  const rows = await db.$queryRaw<
+    { id: string | null }[]
+  >`select public.tenant_id_by_slug(${slug}) as id`;
+  return rows[0]?.id ?? null;
+}
+
+/**
+ * Hotel que aceita reserva pelo site. Slug fora do formato, inexistente, suspenso/restrito, com a reserva pelo
+ * site desligada, sem chave Pix ou sem o tipo da chave dão o mesmo `null` (não serve para
+ * descobrir quais hotéis existem nem como estão configurados).
+ */
+export async function resolvePublicHotel(slug: string): Promise<PublicHotel | null> {
+  const tenantId = await tenantIdBySlug(slug);
+  if (!tenantId) return null;
+
+  return withTenant(tenantId, async (tx) => {
+    const tenant = await tx.tenant.findUnique({
+      where: { id: tenantId },
+      select: { name: true, brandKey: true, status: true },
+    });
+    if (!tenant || !isPublicStatus(tenant.status)) return null;
+    const settings = await getSettings(tx, tenantId);
+    if (!settings.publicBookingEnabled || !settings.pixKey || !settings.pixKeyType) return null;
+    return {
+      tenantId,
+      name: tenant.name,
+      brand: getBrand(tenant.brandKey),
+      settings: toPublic(settings),
+    };
+  });
+}
+
+/**
+ * Hotel da página de reservas e o "hoje" no fuso dele (mínimo dos campos de data). Só para
+ * a interface: a busca e a reserva conferem as datas de novo no servidor.
+ */
+export async function getPublicBookingPage(
+  slug: string,
+  deps: { now?: () => Date } = {},
+): Promise<(PublicHotel & { today: LocalDate }) | null> {
+  const hotel = await resolvePublicHotel(slug);
+  if (!hotel) return null;
+  const tenant = await withTenant(hotel.tenantId, (tx) =>
+    tx.tenant.findUniqueOrThrow({ where: { id: hotel.tenantId }, select: { timezone: true } }),
+  );
+  const now = (deps.now ?? (() => new Date()))();
+  return { ...hotel, today: todayIn(tenant.timezone, now) };
+}
+
+/** Mesmo erro de um hotel inexistente: a página responde 404. */
+export async function requirePublicHotel(slug: string): Promise<PublicHotel> {
+  const hotel = await resolvePublicHotel(slug);
+  if (!hotel) throw new NotFoundError();
+  return hotel;
+}
+
+/** Entrada antes de hoje no fuso do hotel não vende (nem na busca, nem na reserva). */
+export async function assertNotPast(
+  tx: TenantTx,
+  tenantId: string,
+  checkIns: readonly LocalDate[],
+  now: Date,
+): Promise<void> {
+  const tenant = await tx.tenant.findUniqueOrThrow({
+    where: { id: tenantId },
+    select: { timezone: true },
+  });
+  const today = todayIn(tenant.timezone, now);
+  if (checkIns.some((d) => d < today)) {
+    throw new InvalidStayError('A data de entrada não pode ser antes de hoje.');
+  }
+}
+
+const searchInput = z
+  .object({
+    checkIn: localDate,
+    checkOut: localDate,
+    adults: z.number().int().min(1).max(20),
+    children: z.number().int().min(0).max(20).default(0),
+  })
+  .refine(...checkOutAfterCheckIn)
+  .refine(...notTooLong);
+
+export type SearchInput = z.input<typeof searchInput>;
+
+export interface SearchPlan {
+  ratePlanId: string;
+  name: string;
+  /** Total da estadia em centavos, pelo `quoteStay`. */
+  total: number;
+  /** Número de noites. */
+  nights: number;
+  minStay: number;
+  minStayViolated: boolean;
+  policy: CancellationPolicy;
+}
+
+export interface SearchRoomType {
+  roomTypeId: string;
+  name: string;
+  description: string | null;
+  photos: string[];
+  maxOccupancy: number;
+  /** Quartos ativos livres nas datas. */
+  available: number;
+  guestPicksUnit: boolean;
+  /** Só nos tipos em que o hóspede escolhe a unidade. */
+  units?: { roomId: string; name: string }[];
+  plans: SearchPlan[];
+}
+
+export interface SearchResult {
+  checkIn: LocalDate;
+  checkOut: LocalDate;
+  adults: number;
+  children: number;
+  roomTypes: SearchRoomType[];
+}
+
+/**
+ * Disponibilidade com preço, por tipo de quarto: só tipos com quarto ativo livre nas datas,
+ * que comportam o grupo e têm plano ativo e `publicVisible`. Limite: 60 buscas por IP por
+ * minuto (`RateLimitedError`). Hotel que não atende pelo site → `NotFoundError`.
+ */
+export async function searchAvailability(
+  slug: string,
+  rawInput: SearchInput,
+  ip: string,
+  deps: { now?: () => Date } = {},
+): Promise<SearchResult> {
+  // Zod antes do limite: entrada inválida não gasta a cota do IP.
+  const input = searchInput.parse(rawInput);
+  await enforceSearchLimit(ip);
+  const { tenantId } = await requirePublicHotel(slug);
+  const now = (deps.now ?? (() => new Date()))();
+  const { checkIn, checkOut, adults, children } = input;
+
+  return withTenant(tenantId, async (tx) => {
+    await assertNotPast(tx, tenantId, [checkIn], now);
+    const types = await tx.roomType.findMany({
+      where: { tenantId, maxOccupancy: { gte: adults + children } },
+      orderBy: [{ basePrice: 'asc' }, { name: 'asc' }],
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        photos: true,
+        maxOccupancy: true,
+        guestPicksUnit: true,
+      },
+    });
+    const free = await findAvailableRooms(tx, { tenantId, startDate: checkIn, endDate: checkOut });
+    const plans = await tx.ratePlan.findMany({
+      where: {
+        tenantId,
+        active: true,
+        publicVisible: true,
+        roomTypeId: { in: types.map((t) => t.id) },
+      },
+      orderBy: [{ createdAt: 'asc' }, { name: 'asc' }],
+      select: { id: true, roomTypeId: true, name: true, cancellationPolicy: true },
+    });
+
+    const roomTypes: SearchRoomType[] = [];
+    for (const type of types) {
+      const units = free.filter((r) => r.roomTypeId === type.id);
+      const typePlans = plans.filter((p) => p.roomTypeId === type.id);
+      if (units.length === 0 || typePlans.length === 0) continue;
+      const priced: SearchPlan[] = [];
+      for (const plan of typePlans) {
+        const ctx = await getPricingContext(tx, {
+          tenantId,
+          roomTypeId: type.id,
+          ratePlanId: plan.id,
+          checkIn,
+          checkOut,
+        });
+        const quote = quoteStay({ ...ctx, checkIn, checkOut, adults, children });
+        priced.push({
+          ratePlanId: plan.id,
+          name: plan.name,
+          total: quote.total,
+          nights: quote.nights.length,
+          minStay: quote.minStay,
+          minStayViolated: quote.minStayViolated,
+          policy: CancellationPolicy.parse(plan.cancellationPolicy),
+        });
+      }
+      roomTypes.push({
+        roomTypeId: type.id,
+        name: type.name,
+        description: type.description,
+        photos: type.photos,
+        maxOccupancy: type.maxOccupancy,
+        available: units.length,
+        guestPicksUnit: type.guestPicksUnit,
+        ...(type.guestPicksUnit
+          ? { units: units.map((u) => ({ roomId: u.roomId, name: u.name })) }
+          : {}),
+        plans: priced,
+      });
+    }
+    return { checkIn, checkOut, adults, children, roomTypes };
+  });
+}

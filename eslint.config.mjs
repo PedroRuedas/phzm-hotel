@@ -2,6 +2,18 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import nextVitals from 'eslint-config-next/core-web-vitals';
 import nextTs from 'eslint-config-next/typescript';
 
+const clientPath = {
+  name: '@/server/db/client',
+  message:
+    'Use withTenant (src/server/db/tenant.ts). O client cru só é permitido em src/server/** e src/modules/**.',
+};
+const ownerPath = {
+  name: '@/server/db/owner',
+  allowTypeImports: true,
+  message:
+    'A conexão owner (entre tenants) só é permitida no worker (job de expiração e encerramento) e nos testes; módulos só importam o tipo.',
+};
+
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
@@ -12,13 +24,7 @@ const eslintConfig = defineConfig([
       'no-restricted-imports': [
         'error',
         {
-          paths: [
-            {
-              name: '@/server/db/client',
-              message:
-                'Use withTenant (src/server/db/tenant.ts). O client cru só é permitido em src/server/** e src/modules/**.',
-            },
-          ],
+          paths: [clientPath, ownerPath],
         },
       ],
     },
@@ -26,6 +32,16 @@ const eslintConfig = defineConfig([
   {
     files: ['src/server/**', 'src/modules/**', 'tests/**'],
     rules: { 'no-restricted-imports': 'off' },
+  },
+  // A conexão owner enxerga todos os tenants: fora do worker e dos testes, só o tipo.
+  {
+    files: ['src/server/**', 'src/modules/**'],
+    rules: { 'no-restricted-imports': ['error', { paths: [ownerPath] }] },
+  },
+  // O job de expiração é o único que abre a conexão owner (descoberta dos hotéis).
+  {
+    files: ['src/worker/jobs/expire-reservations.ts', 'src/worker/index.ts'],
+    rules: { 'no-restricted-imports': ['error', { paths: [clientPath] }] },
   },
   // O heartbeat e a purga só tocam tabelas globais (worker_heartbeat, rate_limit_hit; sem
   // tenant). Jobs com dados de tenant devem usar withTenant, então o resto de src/worker

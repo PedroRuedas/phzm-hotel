@@ -1,0 +1,10 @@
+import { PagePermission } from '../_lib/page-permission';
+
+/** Permissão antes do `loading.tsx`, para o 403 sair como 403 (ver `PagePermission`). */
+export default function MapLayout({ children, params }: LayoutProps<'/[tenantSlug]/mapa'>) {
+  return (
+    <PagePermission params={params} action="frontdesk.operate">
+      {children}
+    </PagePermission>
+  );
+}

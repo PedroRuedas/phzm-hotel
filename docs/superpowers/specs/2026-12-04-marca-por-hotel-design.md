@@ -40,7 +40,7 @@ O usuário pediu também uma **skill do Claude** que documente exatamente o que 
 - **Registro.** `src/brands/registry.ts` com `BRANDS` e `getBrand(key | null) → HotelBrand | null`. A marca padrão é `null`, e o tema de `globals.css` fica intocado.
 - **Banco.** `tenant.brand_key text NULL`. A aplicação valida a chave contra o registro; uma chave desconhecida cai no padrão e gera um log.
   - Atribuição por script: `pnpm brand:set <tenantSlug> <chave|padrao>`, usando a conexão owner e gravando audit `tenant.brand_changed`. 🟡 Sem tela por enquanto.
-- **Aplicação.** O layout `/painel/[tenantSlug]` renderiza um `<style>` com `:root:not(.dark){…}` e `:root.dark{…}`, com especificidade maior que a de `globals.css`.
+- **Aplicação.** O layout `/[tenantSlug]` renderiza um `<style>` com `:root:not(.dark){…}` e `:root.dark{…}`, com especificidade maior que a de `globals.css`.
   - Aplica em `:root` (e não num `div`) para cobrir os portais: sheets, popovers e toasts.
   - Ao sair da área do hotel, o `<style>` desmonta e o tema volta ao padrão.
 - **Logo.** A lateral do desktop mostra a logo do hotel e o nome. Abaixo, fica "por Phzm Hotel" em texto pequeno. O cabeçalho do celular mostra a logo pequena ao lado do nome.

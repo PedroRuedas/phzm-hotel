@@ -28,7 +28,7 @@ test('convite: cria a conta, entra na equipe e vê o menu do seu papel', async (
   await ownerPage.getByLabel('Senha').fill('senha-forte-123');
   await ownerPage.getByLabel('Nome da pousada').fill('Pousada do Convite');
   await ownerPage.getByRole('button', { name: 'Criar minha conta' }).click();
-  await expect(ownerPage).toHaveURL(new RegExp(`/painel/${slug}$`));
+  await expect(ownerPage).toHaveURL(new RegExp(`/${slug}$`));
   await ctx.close();
 
   const invitationId = randomUUID();
@@ -56,7 +56,7 @@ test('convite: cria a conta, entra na equipe e vê o menu do seu papel', async (
   await page.getByLabel('Crie uma senha').fill('senha-da-joana');
   await page.getByRole('button', { name: 'Criar conta e aceitar' }).click();
 
-  await expect(page).toHaveURL(new RegExp(`/painel/${slug}$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}$`));
   const sidebar = page.getByRole('navigation', { name: 'Navegação principal' });
   await expect(sidebar.getByText('Reservas')).toBeVisible();
   // Recepção não administra o hotel: sem Configurações e sem formulário de convite.

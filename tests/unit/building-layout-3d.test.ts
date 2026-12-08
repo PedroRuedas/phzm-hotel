@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { layoutBuilding } from '@/app/(public)/[tenantSlug]/_components/building-layout-3d';
+import { layoutBuilding } from '@/app/(public-booking)/reservar/[tenantSlug]/_components/building-layout-3d';
 import { defaultHotelFloors } from '@/brands/floor-plan';
 import { hotelLiderFloorPlan } from '@/brands/hotel-lider/floor-plan';
 

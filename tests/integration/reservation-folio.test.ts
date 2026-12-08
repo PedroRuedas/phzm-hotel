@@ -8,7 +8,11 @@ import { createRatePlan, updateRatePlan } from '@/modules/rates/rates';
 import { cancelReservation } from '@/modules/reservations/change';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { checkDeskStay, getDeskFormOptions } from '@/modules/reservations/desk-form';
-import { getReservationFolio, searchReservations } from '@/modules/reservations/folio';
+import {
+  getReservationFolio,
+  reservationExists,
+  searchReservations,
+} from '@/modules/reservations/folio';
 import { recordDeskPayment } from '@/modules/reservations/payments';
 import { RatePlanInactiveError } from '@/modules/reservations/shared';
 import { registerHotel } from '@/modules/tenants/register-hotel';
@@ -332,6 +336,27 @@ describe('getReservationFolio', () => {
     const { code } = await book(h, 'Lia', '2031-09-01', '2031-09-02');
     const hk = await member(h, 'housekeeping');
     await expect(getReservationFolio(hk, h.slug, code)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe('reservationExists', () => {
+  it('só a reserva do próprio hotel, sem diferença de maiúsculas; o resto é false', async () => {
+    const h = await hotel('exists');
+    const other = await hotel('exists-other');
+    const { code } = await book(h, 'Rui', '2031-10-01', '2031-10-02');
+    const { code: alien } = await book(other, 'Alheio', '2031-10-01', '2031-10-02');
+    expect(await reservationExists(h.headers, h.slug, code)).toBe(true);
+    expect(await reservationExists(h.headers, h.slug, code.toLowerCase())).toBe(true);
+    for (const c of [alien, 'ZZZZZZ', 'abc', "'; drop table reservation; --"]) {
+      expect(await reservationExists(h.headers, h.slug, c)).toBe(false);
+    }
+  });
+
+  it('governança (sem frontdesk.operate) é recusada', async () => {
+    const h = await hotel('exists-deny');
+    const { code } = await book(h, 'Lia', '2031-11-01', '2031-11-02');
+    const hk = await member(h, 'housekeeping');
+    await expect(reservationExists(hk, h.slug, code)).rejects.toBeInstanceOf(ForbiddenError);
   });
 });
 

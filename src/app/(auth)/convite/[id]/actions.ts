@@ -112,7 +112,7 @@ export async function acceptInviteAction(
     }
     throw error;
   }
-  redirect(`/painel/${tenantSlug}`);
+  redirect(`/${tenantSlug}`);
 }
 
 export async function signOutToInviteAction(invitationId: string): Promise<void> {

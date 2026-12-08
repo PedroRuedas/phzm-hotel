@@ -95,6 +95,7 @@ export async function seedLiderInventory(tenantId: string, userId: string, now: 
         tenantId,
         userId,
         code,
+        now,
         input: { guest: { name: `Hóspede de exemplo ${code}` }, stays: group },
       });
     }

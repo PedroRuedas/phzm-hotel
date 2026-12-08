@@ -47,7 +47,7 @@ export async function signInAction(_prev: SignInState, formData: FormData): Prom
   // lista de vínculos, nunca do campo do formulário, então não há redirect aberto.
   const tenant = text(formData, 'tenant');
   const target = (isSlugFormat(tenant) && hotels.find((h) => h.slug === tenant)) || hotels[0];
-  redirect(target ? `/painel/${target.slug}` : '/');
+  redirect(target ? `/${target.slug}` : '/');
 }
 
 export async function signOutAction(): Promise<void> {
