@@ -20,6 +20,13 @@ import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
 import {
+  checkInBlocker,
+  checkOutBlocker,
+  isEarlyCheckOut,
+  lifecycleFacts,
+  noShowBlocker,
+} from './lifecycle';
+import {
   PAYABLE,
   reservationBalance,
   reservationBalances,
@@ -96,6 +103,25 @@ export interface ReservationFolio {
   holdExpiresAt: Date | null;
   /** `PENDING` ou `EXPIRED`: a recepção pode confirmar o sinal (o serviço confere de novo). */
   canConfirmDeposit: boolean;
+  /** Check-in, check-out e no-show válidos agora, pelas regras do serviço (que confere de novo). */
+  lifecycle: FolioLifecycle;
+}
+
+export interface FolioLifecycle {
+  canCheckIn: boolean;
+  canCheckOut: boolean;
+  canMarkNoShow: boolean;
+  /** O check-out de hoje encurta a estadia (a saída marcada ainda não chegou). */
+  earlyCheckOut: boolean;
+  /** "Hoje" no fuso do hotel. */
+  today: LocalDate;
+  /** Reserva confirmada que ainda não aceita check-in: o motivo (ex.: "a partir de 15/03"). */
+  checkInHint: string | null;
+}
+
+export interface FolioOptions {
+  /** Relógio injetável: decide quais ações do dia (check-in, no-show) aparecem. */
+  now?: () => Date;
 }
 
 /** Noite do snapshot: `QuoteNight` (total) ou o formato curto antigo (price). */
@@ -127,6 +153,7 @@ export async function getReservationFolio(
   headers: Headers,
   tenantSlug: string,
   rawCode: string,
+  options: FolioOptions = {},
 ): Promise<ReservationFolio> {
   const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
   const code = rawCode.trim().toUpperCase();
@@ -190,6 +217,17 @@ export async function getReservationFolio(
       select: { timezone: true },
     });
     const policy = CancellationPolicy.safeParse(r.policySnapshot);
+    const facts = await lifecycleFacts(tx, {
+      tenantId,
+      status: r.status,
+      stays: r.stays.map((s) => ({
+        checkIn: fromDbDate(s.checkIn),
+        checkOut: fromDbDate(s.checkOut),
+      })),
+      now: (options.now ?? (() => new Date()))(),
+    });
+    const canCheckOut = checkOutBlocker(facts) === null;
+    const checkInRefusal = checkInBlocker(facts);
     return {
       id: r.id,
       code: r.code,
@@ -221,6 +259,14 @@ export async function getReservationFolio(
       depositAmount: r.depositAmount,
       holdExpiresAt: r.holdExpiresAt,
       canConfirmDeposit: r.status === 'PENDING' || r.status === 'EXPIRED',
+      lifecycle: {
+        canCheckIn: checkInRefusal === null,
+        canCheckOut,
+        canMarkNoShow: noShowBlocker(facts) === null,
+        earlyCheckOut: canCheckOut && isEarlyCheckOut(facts),
+        today: facts.today,
+        checkInHint: r.status === 'CONFIRMED' ? (checkInRefusal?.message ?? null) : null,
+      },
     };
   });
 }

@@ -7,6 +7,7 @@ import { cancelReservation } from '@/modules/reservations/change';
 import { confirmDeposit } from '@/modules/reservations/deposit';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { checkDeskStay, type StayCheck } from '@/modules/reservations/desk-form';
+import { checkIn, checkOut, markNoShow } from '@/modules/reservations/lifecycle';
 import { recordDeskPayment } from '@/modules/reservations/payments';
 
 import type { Guarded } from '../_lib/member-action';
@@ -15,11 +16,12 @@ import {
   readConfirmDeposit,
   readDeskReservation,
   readPayment,
+  readReservationId,
   readStayCheck,
   roomIdsOf,
   runDeskAction,
 } from './_lib/desk-action';
-import { cancelledMessage } from './_lib/messages';
+import { CHECKED_IN, cancelledMessage, checkedOutMessage, noShowMessage } from './_lib/messages';
 
 /** Cotação ao vivo de uma estadia da nova reserva: quartos livres e preço. Só leitura. */
 export async function quoteAction(
@@ -90,4 +92,37 @@ export async function confirmDepositAction(
     ? 'Sinal confirmado. A reserva tinha expirado e voltou: o quarto está garantido de novo.'
     : 'Sinal confirmado. A reserva está confirmada.';
   return { ok: true, at: result.at, message };
+}
+
+export async function checkInAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runDeskAction(tenantSlug, 'reservas', (h) =>
+    checkIn(h, tenantSlug, readReservationId(form)),
+  );
+  return result.ok ? { ok: true, at: result.at, message: CHECKED_IN } : result;
+}
+
+export async function checkOutAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runDeskAction(tenantSlug, 'reservas', (h) =>
+    checkOut(h, tenantSlug, readReservationId(form)),
+  );
+  return result.ok ? { ok: true, at: result.at, message: checkedOutMessage(result.value) } : result;
+}
+
+export async function markNoShowAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runDeskAction(tenantSlug, 'reservas', (h) =>
+    markNoShow(h, tenantSlug, readReservationId(form)),
+  );
+  return result.ok ? { ok: true, at: result.at, message: noShowMessage(result.value) } : result;
 }

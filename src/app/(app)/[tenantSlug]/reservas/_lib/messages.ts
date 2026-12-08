@@ -38,3 +38,19 @@ export function cancelledMessage(result: {
   }
   return 'Reserva cancelada.';
 }
+
+export const CHECKED_IN = 'Check-in feito. O hóspede está hospedado.';
+
+/** Depois do check-out: na saída antecipada, as noites seguintes voltaram a ser vendáveis. */
+export function checkedOutMessage(result: { early: boolean }): string {
+  return result.early
+    ? 'Check-out feito. As noites seguintes ficaram livres no mapa; o valor da reserva não mudou.'
+    : 'Check-out feito.';
+}
+
+/** Depois do no-show: o quarto foi liberado e o que foi pago fica com o hotel. */
+export function noShowMessage(result: { retained: number }): string {
+  return result.retained > 0
+    ? `Não comparecimento marcado. Os quartos foram liberados e o sinal de ${formatBRL(result.retained)} fica retido.`
+    : 'Não comparecimento marcado. Os quartos foram liberados.';
+}

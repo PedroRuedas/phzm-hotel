@@ -246,3 +246,8 @@ export function roomIdsOf(form: FormData): string[] {
     return typeof value === 'string' ? value : '';
   });
 }
+
+/** Check-in, check-out e no-show: só a reserva (o serviço valida o id). */
+export function readReservationId(form: FormData): { reservationId: string } {
+  return { reservationId: new FormReader(form).text('reservationId') };
+}

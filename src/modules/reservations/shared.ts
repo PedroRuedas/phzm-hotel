@@ -57,20 +57,23 @@ const STATUS_LABEL: Record<ReservationStatus, string> = {
 
 /**
  * A reserva não pode ir de `from` para `to` (ou, com `to = null`, não pode ser alterada
- * no status em que está, ex.: mover estadia de reserva cancelada).
+ * no status em que está, ex.: mover estadia de reserva cancelada). `reason` troca a frase
+ * genérica pelo motivo exato (ex.: "O check-in só pode ser feito a partir de 15/03.").
  */
 export class InvalidTransitionError extends Error {
   readonly code = 'INVALID_TRANSITION' as const;
   constructor(
     readonly from: ReservationStatus,
     readonly to: ReservationStatus | null,
+    reason?: string,
   ) {
     super(
-      to === null
-        ? `Não é possível alterar uma reserva ${STATUS_LABEL[from]}.`
-        : from === to
-          ? `Esta reserva já está ${STATUS_LABEL[from]}.`
-          : `Não é possível mudar uma reserva ${STATUS_LABEL[from]} para ${STATUS_LABEL[to]}.`,
+      reason ??
+        (to === null
+          ? `Não é possível alterar uma reserva ${STATUS_LABEL[from]}.`
+          : from === to
+            ? `Esta reserva já está ${STATUS_LABEL[from]}.`
+            : `Não é possível mudar uma reserva ${STATUS_LABEL[from]} para ${STATUS_LABEL[to]}.`),
     );
     this.name = 'InvalidTransitionError';
   }

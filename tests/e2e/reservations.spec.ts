@@ -257,8 +257,124 @@ test('cancelar com reembolso: mostra o valor pela política, "pelo hotel" devolv
   });
 });
 
+test('check-in no dia, barra "Hospedada" no mapa e check-out antecipado libera as noites seguintes', async ({
+  page,
+}) => {
+  const { reservationId } = await seedReservation(db, tenantId, {
+    guest: 'Gil Moraes',
+    code: 'CHK234',
+    roomId: seed.rooms.r101,
+    ratePlanId: seed.plans.standard,
+    // Chegada ontem (o hóspede veio tarde): o check-in ainda vale, e a saída hoje encurta.
+    checkIn: addDays(today, -1),
+    checkOut: addDays(today, 2),
+    nightly: 25000,
+  });
+  await page.goto(`/${SLUG}/reservas/CHK234`);
+  const header = page.locator('main header');
+  await expect(header.getByText('Confirmada', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Fazer check-out' })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Fazer check-in' }).click();
+  const checkInDialog = page.getByRole('dialog', { name: 'Fazer check-in' });
+  await checkInDialog.getByRole('button', { name: 'Confirmar check-in' }).click();
+  await expect(checkInDialog).toBeHidden();
+  await expect(header.getByText('Hospedada', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Fazer check-in' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Cancelar reserva' })).toHaveCount(0);
+
+  await page.goto(`/${SLUG}/mapa`);
+  await expect(page.getByRole('button', { name: /Gil Moraes.*Hospedada/ })).toBeVisible();
+  await page.screenshot({ path: path.join(SHOTS, 'v8-mapa-hospedada.png') });
+
+  await page.goto(`/${SLUG}/reservas/CHK234`);
+  await page.getByRole('button', { name: 'Fazer check-out' }).click();
+  const outDialog = page.getByRole('dialog', { name: 'Fazer check-out' });
+  await expect(outDialog.getByText(/Saída antecipada/)).toBeVisible();
+  await page.screenshot({ path: path.join(SHOTS, 'v8-checkout-antecipado.png') });
+  await outDialog.getByRole('button', { name: 'Confirmar check-out' }).click();
+  await expect(outDialog).toBeHidden();
+  await expect(
+    page.getByText(/Check-out feito\. As noites seguintes ficaram livres/),
+  ).toBeVisible();
+  await expect(header.getByText('Encerrada', { exact: true })).toBeVisible();
+
+  // A estadia termina hoje e o total não muda; as noites seguintes ficaram livres.
+  const { rows } = await db.query<{ check_out: string; end_date: string; total: number }>(
+    `select s.check_out::text as check_out, o.end_date::text as end_date, r.total
+       from stay s join room_occupancy o on o.stay_id = s.id join reservation r on r.id = s.reservation_id
+      where s.reservation_id = $1`,
+    [reservationId],
+  );
+  expect(rows).toEqual([{ check_out: today, end_date: today, total: 75000 }]);
+  await expect(page.locator('[data-field="balance"]')).toHaveText(/R\$\s750,00/);
+});
+
+test('reserva futura: sem botão de check-in, com o motivo na ficha', async ({ page }) => {
+  const de = addDays(today, 5);
+  await seedReservation(db, tenantId, {
+    guest: 'Rui Prado',
+    code: 'FUT345',
+    roomId: seed.rooms.r101,
+    ratePlanId: seed.plans.standard,
+    checkIn: de,
+    checkOut: addDays(de, 2),
+    nightly: 25000,
+  });
+  await page.goto(`/${SLUG}/reservas/FUT345`);
+  await expect(
+    page.getByText(
+      `O check-in só pode ser feito a partir de ${de.slice(8, 10)}/${de.slice(5, 7)}.`,
+    ),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Fazer check-in' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Marcar não comparecimento' })).toHaveCount(0);
+});
+
 test.describe('celular', () => {
   test.use({ viewport: { width: 390, height: 844 } });
+
+  test('não comparecimento depois do corte: libera o quarto e retém o sinal', async ({ page }) => {
+    const ontem = addDays(today, -1);
+    const { reservationId } = await seedReservation(db, tenantId, {
+      guest: 'Davi Assunção',
+      code: 'NSH567',
+      roomId: seed.rooms.r102,
+      ratePlanId: seed.plans.superior,
+      checkIn: ontem,
+      checkOut: addDays(today, 1),
+      nightly: 25000,
+    });
+    await db.query(
+      `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status)
+       values (gen_random_uuid(), $1, $2, 'DEPOSIT', 'PIX_MANUAL', 15000, 'APPROVED')`,
+      [tenantId, reservationId],
+    );
+    await page.goto(`/${SLUG}/reservas/NSH567`);
+    // Chegada ontem, sem check-in: passou do corte (18:00) e ainda dá para fazer o check-in.
+    await expect(page.getByRole('button', { name: 'Fazer check-in' })).toBeVisible();
+    await expectMobileFriendly(page);
+
+    await page.getByRole('button', { name: 'Marcar não comparecimento' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Marcar não comparecimento' });
+    await expect(sheet.getByText(/R\$\s150,00/)).toBeVisible();
+    await page.screenshot({ path: path.join(SHOTS, 'v8-no-show-celular.png') });
+    await sheet.getByRole('button', { name: 'Marcar não comparecimento' }).click();
+    await expect(sheet).toBeHidden();
+    await expect(
+      page.locator('main header').getByText('Não compareceu', { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText(/sinal de R\$\s150,00 fica retido/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Fazer check-in' })).toHaveCount(0);
+    await expectMobileFriendly(page);
+
+    const { rows } = await db.query<{ active: boolean }>(
+      `select o.active from room_occupancy o join stay s on s.id = o.stay_id
+        where s.reservation_id = $1`,
+      [reservationId],
+    );
+    expect(rows).toEqual([{ active: false }]);
+  });
 
   test('cria uma reserva pelo formulário, sem rolagem lateral e com alvos de 44px', async ({
     page,

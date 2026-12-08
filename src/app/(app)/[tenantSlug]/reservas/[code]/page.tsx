@@ -164,7 +164,11 @@ export default async function ReservationFolioPage({
                 ? { amount: folio.depositAmount, expired: folio.status === 'EXPIRED' }
                 : null
             }
+            lifecycle={{ ...folio.lifecycle, paid: Math.max(paid, 0) }}
           />
+        ) : null}
+        {canWrite && folio.lifecycle.checkInHint ? (
+          <p className="text-sm text-muted-foreground">{folio.lifecycle.checkInHint}</p>
         ) : null}
         <RefundRequests
           tenantSlug={tenantSlug}
@@ -177,6 +181,10 @@ export default async function ReservationFolioPage({
           <p className="text-sm text-muted-foreground">
             Reserva expirada: o prazo do sinal venceu e o quarto foi liberado. Se o sinal chegou
             depois, confirme o recebimento: ela volta se o quarto ainda estiver livre.
+          </p>
+        ) : folio.status === 'NO_SHOW' ? (
+          <p className="text-sm text-muted-foreground">
+            Hóspede não compareceu: os quartos foram liberados e o que foi pago ficou retido.
           </p>
         ) : !folio.canPay && !folio.canCancel ? (
           <p className="text-sm text-muted-foreground">
