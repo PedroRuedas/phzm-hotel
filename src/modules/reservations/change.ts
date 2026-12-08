@@ -9,6 +9,8 @@ import { fromDbDate, toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
 import { quoteStay } from '@/modules/rates/quote';
 import { getPricingContext } from '@/modules/rates/rates';
+import { depositFor } from '@/modules/settings/deposit';
+import { getSettings } from '@/modules/settings/settings';
 import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 import { can } from '@/server/auth/permissions';
 import { requireMembership } from '@/server/auth/session';
@@ -266,9 +268,24 @@ export async function moveStay(
         _sum: { total: true },
       });
       const reservationTotal = sum._sum.total ?? 0;
+      // O CHECK `deposit_amount <= total` recusaria um total menor que o sinal. Na PENDING o
+      // sinal ainda não foi pago: recalcula pela política do hotel. Depois de confirmada, o
+      // sinal combinado fica, limitado ao novo total.
+      const current = await tx.reservation.findFirstOrThrow({
+        where: { id: stay.reservationId, tenantId },
+        select: { depositAmount: true },
+      });
+      let depositAmount = Math.min(current.depositAmount, reservationTotal);
+      if (reservation.status === 'PENDING') {
+        const settings = await getSettings(tx, tenantId);
+        depositAmount = depositFor(reservationTotal, {
+          type: settings.depositType,
+          value: settings.depositValue,
+        });
+      }
       await tx.reservation.updateMany({
         where: { id: stay.reservationId, tenantId },
-        data: { total: reservationTotal },
+        data: { total: reservationTotal, depositAmount },
       });
 
       await recordAudit(tx, {
