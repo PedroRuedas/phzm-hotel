@@ -63,7 +63,9 @@ export class RefundChangedError extends Error {
   readonly code = 'REFUND_CHANGED' as const;
   constructor(readonly amount: number) {
     super(
-      `O reembolso desta reserva é de ${formatBRL(amount)}. Confira o valor na ficha e confirme de novo.`,
+      amount === 0
+        ? 'Esta reserva não tem mais reembolso. Confira o valor na ficha e confirme de novo.'
+        : `O reembolso desta reserva é de ${formatBRL(amount)}. Confira o valor na ficha e confirme de novo.`,
     );
     this.name = 'RefundChangedError';
   }

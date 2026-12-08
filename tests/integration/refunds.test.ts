@@ -637,6 +637,20 @@ describe('reembolso confirmado na tela (expectedRefund)', () => {
     await expectUntouched(h, reservationId);
   });
 
+  it('valor confirmado mas o calculado caiu para 0: recusa e nada gravado', async () => {
+    const h = await hotel('caiu-zero');
+    const { reservationId } = await booked(h, { policy: CANCELLATION_TEMPLATES.NON_REFUNDABLE });
+    const error = await cancelReservation(
+      h.manager,
+      h.slug,
+      { reservationId, expectedRefund: 3000 },
+      { now: () => daysBefore(10) },
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RefundChangedError);
+    expect((error as RefundChangedError).amount).toBe(0);
+    await expectUntouched(h, reservationId);
+  });
+
   it('byHotel muda o valor: o confirmado pelo hóspede não vale para o hotel', async () => {
     const h = await hotel('toggle');
     const { reservationId } = await booked(h);

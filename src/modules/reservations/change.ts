@@ -345,7 +345,11 @@ export async function cancelReservation(
         now,
       );
       // Antes da primeira escrita: o valor que vai sair é exatamente o que foi confirmado.
-      if (refund.amount > 0 && expectedRefund !== refund.amount) {
+      // Sem confirmação (mapa) só passa quando não há reembolso; com confirmação, tem de bater,
+      // inclusive quando o reembolso caiu para 0 depois que a ficha mostrou um valor.
+      const confirmedMismatch = expectedRefund !== undefined && expectedRefund !== refund.amount;
+      const unconfirmed = expectedRefund === undefined && refund.amount > 0;
+      if (confirmedMismatch || unconfirmed) {
         throw new RefundChangedError(refund.amount);
       }
       const stays = await tx.stay.findMany({
