@@ -7,6 +7,7 @@ import {
 } from '@/app/(public-booking)/reservar/[tenantSlug]/_lib/clock';
 import { reservationFailure } from '@/app/(public-booking)/reservar/[tenantSlug]/_lib/errors';
 import { holdUntilLabel } from '@/app/(public-booking)/reservar/[tenantSlug]/_lib/format';
+import { reservationState } from '@/app/(public-booking)/reservar/[tenantSlug]/_lib/reservation-state';
 import { RoomUnavailableError } from '@/modules/reservations/occupancy';
 import { ReservationConflictError } from '@/modules/reservations/shared';
 import { RateLimitedError } from '@/server/security/rate-limit';
@@ -68,5 +69,38 @@ describe('reservationFailure', () => {
       error: 'Muitas tentativas. Tente novamente em alguns minutos.',
     });
     expect(reservationFailure(new Error('boom'))).toBeNull();
+  });
+});
+
+describe('estado da reserva na página do hóspede', () => {
+  it('cada status tem título e selo próprios, sem confundir não comparecimento com cancelamento', () => {
+    expect(reservationState('NO_SHOW')).toMatchObject({
+      title: 'Não comparecimento',
+      badge: 'Não comparecimento',
+      tone: 'ended',
+    });
+    expect(reservationState('NO_SHOW').lead).toMatch(/não fez o check-in/);
+    expect(reservationState('NO_SHOW').lead).toMatch(/sinal fica com o hotel/);
+    expect(reservationState('NO_SHOW').lead).toMatch(/política de cancelamento/);
+    expect(reservationState('CANCELLED')).toMatchObject({
+      title: 'Reserva cancelada',
+      badge: 'Cancelada',
+    });
+    expect(reservationState('CHECKED_IN')).toMatchObject({
+      title: 'Boa estadia',
+      badge: 'Hospedado',
+      tone: 'ok',
+    });
+    expect(reservationState('CHECKED_OUT')).toMatchObject({
+      title: 'Estadia concluída',
+      badge: 'Concluída',
+      tone: 'ended',
+    });
+    expect(reservationState('CONFIRMED')).toMatchObject({
+      title: 'Reserva confirmada',
+      badge: 'Confirmada',
+    });
+    expect(reservationState('PENDING')).toMatchObject({ badge: 'Aguardando o sinal' });
+    expect(reservationState('EXPIRED')).toMatchObject({ title: 'O prazo acabou' });
   });
 });

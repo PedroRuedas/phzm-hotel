@@ -1,4 +1,4 @@
-import { BadgeCheck, CircleX, Clock3, MessageCircle, TimerOff } from 'lucide-react';
+import { MessageCircle } from 'lucide-react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { cache } from 'react';
@@ -19,6 +19,7 @@ import {
   stayDate,
   whatsappLink,
 } from '../../_lib/format';
+import { TONE_CLASS, reservationState } from '../../_lib/reservation-state';
 import { PublicHeader } from '../../public-header';
 import { Countdown, CopyButton, StatusPoller } from './status-poller';
 
@@ -50,58 +51,9 @@ export async function generateMetadata({
   return { title: { absolute: `Reserva ${view.code} · ${name}` }, robots };
 }
 
-type Tone = 'pending' | 'ok' | 'ended';
-
-function headline(status: PublicReservationView['status']): {
-  title: string;
-  lead: string;
-  tone: Tone;
-  Icon: typeof BadgeCheck;
-} {
-  switch (status) {
-    case 'PENDING':
-      return {
-        title: 'Pague o sinal por Pix',
-        lead: 'Seus quartos estão separados. Pague o sinal para garantir a reserva; a recepção confere o Pix e confirma.',
-        tone: 'pending',
-        Icon: Clock3,
-      };
-    case 'CONFIRMED':
-    case 'CHECKED_IN':
-    case 'CHECKED_OUT':
-      return {
-        title: 'Reserva confirmada',
-        lead: 'O hotel recebeu o seu sinal. Guarde este link: ele é o comprovante da reserva.',
-        tone: 'ok',
-        Icon: BadgeCheck,
-      };
-    case 'EXPIRED':
-      return {
-        title: 'O prazo acabou',
-        lead: 'O sinal não foi confirmado a tempo e os quartos foram liberados. Se você já pagou, fale com o hotel e envie o comprovante.',
-        tone: 'ended',
-        Icon: TimerOff,
-      };
-    case 'CANCELLED':
-    case 'NO_SHOW':
-      return {
-        title: 'Reserva cancelada',
-        lead: 'Esta reserva foi cancelada. Para qualquer dúvida, fale com o hotel.',
-        tone: 'ended',
-        Icon: CircleX,
-      };
-  }
-}
-
-const STATUS_BADGE: Record<Tone, { label: string; className: string }> = {
-  pending: { label: 'Aguardando o sinal', className: 'bg-warning-soft text-foreground' },
-  ok: { label: 'Confirmada', className: 'bg-success-soft text-success' },
-  ended: { label: 'Encerrada', className: 'bg-muted text-muted-foreground' },
-};
-
 /**
  * Página da reserva do hóspede: código, resumo, sinal e a chave Pix do hotel com contagem
- * regressiva; depois, "Reserva confirmada" ou "O prazo acabou". Token alheio ou inexistente
+ * regressiva; depois, o estado da reserva (`reservationState`). Token alheio ou inexistente
  * → 404, igual (Review Focus 5).
  */
 export default async function PublicReservationPage({
@@ -111,8 +63,7 @@ export default async function PublicReservationPage({
   const view = await loadView(tenantSlug, token);
   if (!view) notFound();
 
-  const { title, lead, tone, Icon } = headline(view.status);
-  const badge = STATUS_BADGE[tone];
+  const { title, lead, badge, tone, Icon } = reservationState(view.status);
   const name = view.hotel.brand?.displayName ?? view.hotel.name;
   const pending = view.status === 'PENDING';
   const whatsapp = view.hotel.whatsappContact;
@@ -136,11 +87,11 @@ export default async function PublicReservationPage({
           <p
             className={cn(
               'inline-flex w-fit items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium',
-              badge.className,
+              TONE_CLASS[tone],
             )}
           >
             <Icon aria-hidden="true" className="size-4" />
-            {badge.label}
+            {badge}
           </p>
           <h1 className="font-heading text-4xl leading-[1.1] font-semibold tracking-tight text-balance sm:text-5xl">
             {title}
