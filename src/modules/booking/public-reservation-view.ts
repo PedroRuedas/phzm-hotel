@@ -20,7 +20,12 @@ import { isSlugFormat } from '@/modules/tenants/slug';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
-import { enforceLimit, resolvePublicHotel, type PublicHotel } from './public-search';
+import {
+  enforceLimit,
+  isPublicStatus,
+  resolvePublicHotel,
+  type PublicHotel,
+} from './public-search';
 
 /** O token tem 32 bytes em base64url: 43 caracteres de [A-Za-z0-9_-]. */
 const TOKEN_FORMAT = /^[A-Za-z0-9_-]{43}$/;
@@ -89,7 +94,8 @@ async function tenantIdBySlug(slug: string): Promise<string | null> {
 
 /**
  * Reserva do site pelo token, dentro do hotel do slug. Não exige que o hotel ainda aceite
- * reservas pelo site: quem já reservou continua vendo a sua.
+ * reservas pelo site: quem já reservou continua vendo a sua. Hotel suspenso ou restrito dá
+ * `null`, como nas outras páginas públicas.
  */
 export async function getPublicReservationView(
   slug: string,
@@ -125,8 +131,9 @@ export async function getPublicReservationView(
     if (!reservation) return null;
     const tenant = await tx.tenant.findUniqueOrThrow({
       where: { id: tenantId },
-      select: { name: true, brandKey: true },
+      select: { name: true, brandKey: true, status: true },
     });
+    if (!isPublicStatus(tenant.status)) return null;
     const settings = await getSettings(tx, tenantId);
     const pending = reservation.status === 'PENDING';
 
@@ -183,12 +190,17 @@ export async function getPublicReservationStatus(
   if (!TOKEN_FORMAT.test(token)) return null;
   const tenantId = await tenantIdBySlug(slug);
   if (!tenantId) return null;
-  const row = await withTenant(tenantId, (tx) =>
-    tx.reservation.findFirst({
+  const row = await withTenant(tenantId, async (tx) => {
+    const tenant = await tx.tenant.findUniqueOrThrow({
+      where: { id: tenantId },
+      select: { status: true },
+    });
+    if (!isPublicStatus(tenant.status)) return null;
+    return tx.reservation.findFirst({
       where: { tenantId, publicToken: token },
       select: { status: true, holdExpiresAt: true },
-    }),
-  );
+    });
+  });
   if (!row) return null;
   return { status: row.status, holdExpiresAt: row.holdExpiresAt?.toISOString() ?? null };
 }

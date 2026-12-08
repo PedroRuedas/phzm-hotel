@@ -211,4 +211,12 @@ describe('getPublicReservationView', () => {
       RateLimitedError,
     );
   });
+
+  it('hotel suspenso: a página e o polling dão null (igual a token inexistente)', async () => {
+    const h = await hotel('suspenso');
+    const { token } = await reserve(h);
+    await owner.query(`update tenant set status = 'SUSPENDED' where id = $1`, [h.tenantId]);
+    expect(await getPublicReservationView(h.slug, token)).toBeNull();
+    expect(await getPublicReservationStatus(h.slug, token, ip())).toBeNull();
+  });
 });

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ZodError } from 'zod';
 
 import type { LocalDate } from '@/lib/dates';
 import { CONSENT_VERSION } from '@/modules/booking/consent';
@@ -12,7 +13,7 @@ import {
 } from '@/modules/booking/public-booking';
 import { resolvePublicHotel, searchAvailability } from '@/modules/booking/public-search';
 import { createRoomType } from '@/modules/inventory/inventory';
-import { quoteStay } from '@/modules/rates/quote';
+import { InvalidStayError, quoteStay } from '@/modules/rates/quote';
 import {
   CANCELLATION_TEMPLATES,
   createPriceRule,
@@ -216,6 +217,45 @@ describe('resolvePublicHotel', () => {
       noType.slug,
     ]) {
       expect(await resolvePublicHotel(slug), slug).toBeNull();
+    }
+  });
+});
+
+describe('hotel suspenso ou restrito', () => {
+  it('resolve, busca e reserva dão null e NotFoundError (o mesmo de hotel inexistente)', async () => {
+    for (const status of ['SUSPENDED', 'RESTRICTED']) {
+      const h = await hotel(`status-${status.toLowerCase()}`);
+      await room(h, h.standard.id, 'S1');
+      await owner.query('update tenant set status = $1::tenant_status where id = $2', [
+        status,
+        h.tenantId,
+      ]);
+      expect(await resolvePublicHotel(h.slug), status).toBeNull();
+      await expect(
+        searchAvailability(
+          h.slug,
+          { checkIn: CHECK_IN, checkOut: CHECK_OUT, adults: 2, children: 0 },
+          ip(),
+          { now: () => NOW },
+        ),
+      ).rejects.toBeInstanceOf(NotFoundError);
+      await expect(
+        createPublicReservation(h.slug, input([item(h.standard.id, h.standard.planId)]), ip(), {
+          now: () => NOW,
+        }),
+      ).rejects.toBeInstanceOf(NotFoundError);
+      expect((await counts(h.tenantId)).reservation).toBe(0);
+    }
+  });
+
+  it('em teste (TRIAL), ativo e em atraso continuam vendendo', async () => {
+    for (const status of ['TRIAL', 'ACTIVE', 'PAST_DUE']) {
+      const h = await hotel(`status-ok-${status.toLowerCase().replace('_', '-')}`);
+      await owner.query('update tenant set status = $1::tenant_status where id = $2', [
+        status,
+        h.tenantId,
+      ]);
+      expect(await resolvePublicHotel(h.slug), status).not.toBeNull();
     }
   });
 });
@@ -551,7 +591,7 @@ describe('createPublicReservation', () => {
     for (const raw of bad) {
       await expect(
         createPublicReservation(h.slug, raw as PublicReservationInput, ip(), { now: () => NOW }),
-      ).rejects.toThrow();
+      ).rejects.toBeInstanceOf(ZodError);
     }
     expect((await counts(h.tenantId)).reservation).toBe(0);
   });
@@ -650,5 +690,128 @@ describe('createPublicReservation', () => {
       }),
     ).rejects.toBeInstanceOf(RateLimitedError);
     expect((await counts(h.tenantId)).reservation).toBe(0);
+  });
+
+  it('erro de validação não consome o limite do IP', async () => {
+    const h = await hotel('valida-ip');
+    await room(h, h.standard.id, 'S1');
+    const addr = ip();
+    const bad = { ...input([item(h.standard.id, h.standard.planId)]), consent: false };
+    for (let i = 0; i < 6; i++) {
+      await expect(
+        createPublicReservation(h.slug, bad as unknown as PublicReservationInput, addr, {
+          now: () => NOW,
+        }),
+      ).rejects.toBeInstanceOf(ZodError);
+    }
+    for (let i = 0; i < 5; i++) {
+      const day = String(10 + i * 2).padStart(2, '0');
+      const next = String(11 + i * 2).padStart(2, '0');
+      await createPublicReservation(
+        h.slug,
+        input([
+          item(h.standard.id, h.standard.planId, {
+            checkIn: `2034-03-${day}`,
+            checkOut: `2034-03-${next}`,
+          }),
+        ]),
+        addr,
+        { now: () => NOW },
+      );
+    }
+    expect((await counts(h.tenantId)).reservation).toBe(5);
+  });
+
+  it('30 pedidos com plano inventado não gastam o limite do hotel', async () => {
+    const h = await hotel('lixo');
+    await room(h, h.standard.id, 'S1');
+    for (let i = 0; i < 30; i++) {
+      await expect(
+        createPublicReservation(h.slug, input([item(h.standard.id, randomUUID())]), ip(), {
+          now: () => NOW,
+        }),
+      ).rejects.toBeInstanceOf(PublicPlanError);
+    }
+    const hits = await owner.query('select count(*)::int n from rate_limit_hit where key = $1', [
+      `booking:create:hotel:${h.tenantId}`,
+    ]);
+    expect(hits.rows[0].n).toBe(0);
+    const ok = await createPublicReservation(
+      h.slug,
+      input([item(h.standard.id, h.standard.planId)]),
+      ip(),
+      { now: () => NOW },
+    );
+    expect(ok.code).toMatch(/^[A-Z0-9]{6}$/);
+  });
+
+  it('tipo, unidade e datas inválidos também não gastam o limite do hotel', async () => {
+    const h = await hotel('lixo2');
+    await room(h, h.standard.id, 'S1');
+    await room(h, h.suite.id, 'U1');
+    const inactiveRoom = await room(h, h.suite.id, 'U-off', 1, false);
+    const cases: [string, ReturnType<typeof item>, unknown][] = [
+      ['tipo inexistente', item(randomUUID(), h.standard.planId), PublicPlanError],
+      [
+        'unidade inexistente',
+        item(h.suite.id, h.suite.planId, { roomId: randomUUID() }),
+        RoomUnavailableError,
+      ],
+      [
+        'unidade inativa',
+        item(h.suite.id, h.suite.planId, { roomId: inactiveRoom }),
+        RoomUnavailableError,
+      ],
+      [
+        'entrada no passado',
+        item(h.standard.id, h.standard.planId, { checkIn: '2033-12-01', checkOut: '2033-12-03' }),
+        InvalidStayError,
+      ],
+    ];
+    for (const [label, it_, cls] of cases) {
+      await expect(
+        createPublicReservation(h.slug, input([it_]), ip(), { now: () => NOW }),
+        label,
+      ).rejects.toBeInstanceOf(cls as typeof Error);
+    }
+    const hits = await owner.query('select count(*)::int n from rate_limit_hit where key = $1', [
+      `booking:create:hotel:${h.tenantId}`,
+    ]);
+    expect(hits.rows[0].n).toBe(0);
+  });
+
+  it('entrada no passado (fuso do hotel) é recusada, nada gravado', async () => {
+    const h = await hotel('passado');
+    await room(h, h.standard.id, 'S1');
+    await expect(
+      createPublicReservation(
+        h.slug,
+        input([
+          item(h.standard.id, h.standard.planId, { checkIn: '2034-01-03', checkOut: '2034-01-05' }),
+        ]),
+        ip(),
+        { now: () => NOW },
+      ),
+    ).rejects.toBeInstanceOf(InvalidStayError);
+    expect((await counts(h.tenantId)).reservation).toBe(0);
+  });
+
+  it('ocupação acima do máximo do tipo é recusada, nada gravado', async () => {
+    const h = await hotel('lotacao');
+    await room(h, h.standard.id, 'S1');
+    await expect(
+      createPublicReservation(
+        h.slug,
+        input([item(h.standard.id, h.standard.planId, { adults: 3, children: 1 })]),
+        ip(),
+        { now: () => NOW },
+      ),
+    ).rejects.toBeInstanceOf(InvalidStayError);
+    expect(await counts(h.tenantId)).toEqual({
+      reservation: 0,
+      stay: 0,
+      guest: 0,
+      room_occupancy: 0,
+    });
   });
 });

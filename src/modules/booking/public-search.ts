@@ -42,6 +42,17 @@ export interface PublicHotel {
   settings: PublicSettings;
 }
 
+/**
+ * Situações do hotel em que o site atende: em teste, ativo e em atraso (carência). Suspenso
+ * e restrito somem do site como se não existissem (o mesmo `null` dos outros casos).
+ */
+const PUBLIC_STATUSES: readonly string[] = ['TRIAL', 'ACTIVE', 'PAST_DUE'];
+
+/** Vale também para a página da reserva (`public-reservation-view.ts`). */
+export function isPublicStatus(status: string): boolean {
+  return PUBLIC_STATUSES.includes(status);
+}
+
 const SEARCH_LIMIT = 60;
 const SEARCH_WINDOW = 60;
 
@@ -66,7 +77,7 @@ function toPublic(s: SettingsView): PublicSettings {
 }
 
 /**
- * Hotel que aceita reserva pelo site. Slug fora do formato, inexistente, com a reserva pelo
+ * Hotel que aceita reserva pelo site. Slug fora do formato, inexistente, suspenso/restrito, com a reserva pelo
  * site desligada, sem chave Pix ou sem o tipo da chave dão o mesmo `null` (não serve para
  * descobrir quais hotéis existem nem como estão configurados).
  */
@@ -81,9 +92,9 @@ export async function resolvePublicHotel(slug: string): Promise<PublicHotel | nu
   return withTenant(tenantId, async (tx) => {
     const tenant = await tx.tenant.findUnique({
       where: { id: tenantId },
-      select: { name: true, brandKey: true },
+      select: { name: true, brandKey: true, status: true },
     });
-    if (!tenant) return null;
+    if (!tenant || !isPublicStatus(tenant.status)) return null;
     const settings = await getSettings(tx, tenantId);
     if (!settings.publicBookingEnabled || !settings.pixKey || !settings.pixKeyType) return null;
     return {

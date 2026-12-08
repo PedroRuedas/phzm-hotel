@@ -23,7 +23,7 @@ import { lockRooms } from '@/modules/reservations/room-lock';
 import { checkOutAfterCheckIn, localDate, notTooLong } from '@/modules/reservations/shared';
 import { depositFor } from '@/modules/settings/deposit';
 import { getSettings } from '@/modules/settings/settings';
-import type { TenantTx } from '@/server/db/tenant';
+import { withTenant, type TenantTx } from '@/server/db/tenant';
 
 import { CONSENT_VERSION } from './consent';
 import { assertNotPast, enforceLimit, requirePublicHotel } from './public-search';
@@ -101,6 +101,44 @@ async function assertPublicPlans(tx: TenantTx, tenantId: string, input: ParsedIn
 }
 
 /**
+ * Leitura barata antes de gastar o limite do hotel: o que um cliente com UUIDs inventados
+ * erraria (plano, tipo, unidade, data). Lança os mesmos erros da transação, que continua
+ * sendo a fonte da verdade. Não escreve nada nem trava quartos.
+ */
+async function prevalidate(tenantId: string, input: ParsedInput, at: Date) {
+  await withTenant(tenantId, async (tx) => {
+    await assertNotPast(
+      tx,
+      tenantId,
+      input.items.map((i) => i.checkIn),
+      at,
+    );
+    await assertPublicPlans(tx, tenantId, input);
+    const typeIds = [...new Set(input.items.map((i) => i.roomTypeId))];
+    const types = await tx.roomType.findMany({
+      where: { tenantId, id: { in: typeIds } },
+      select: { id: true, guestPicksUnit: true },
+    });
+    const picks = new Map(types.map((t) => [t.id, t.guestPicksUnit]));
+    const chosen = input.items.flatMap((i) => (i.roomId ? [i.roomId] : []));
+    const rooms = await tx.room.findMany({
+      where: { tenantId, id: { in: chosen } },
+      select: { id: true, roomTypeId: true, active: true },
+    });
+    const byId = new Map(rooms.map((r) => [r.id, r]));
+    for (const item of input.items) {
+      if (!picks.has(item.roomTypeId)) throw new PublicPlanError(item.ratePlanId);
+      // Só vale nos tipos em que o hóspede escolhe a unidade; nos outros o roomId é ignorado.
+      if (!picks.get(item.roomTypeId) || !item.roomId) continue;
+      const r = byId.get(item.roomId);
+      if (!r || !r.active || r.roomTypeId !== item.roomTypeId) {
+        throw new RoomUnavailableError(item.roomId, item.checkIn, item.checkOut);
+      }
+    }
+  });
+}
+
+/**
  * Escolhe um quarto por item, sem repetir dentro do carrinho. Trava antes todos os quartos
  * ativos dos tipos pedidos (ordenados, como o balcão) e só então lê a disponibilidade: quem
  * chega depois espera e enxerga o que o primeiro gravou. A garantia final continua sendo
@@ -162,7 +200,8 @@ async function assignRooms(tx: TenantTx, tenantId: string, input: ParsedInput) {
 /**
  * Cria a reserva do site: `PENDING`, prazo de `siteHoldMinutes`, sinal pela política do
  * hotel, token público e consentimento (na reserva e no hóspede), audit `reservation.created`
- * sem ator e com `channel: 'DIRECT'`. Limites: 5 por IP e 30 por hotel por hora
+ * sem ator e com `channel: 'DIRECT'`. Limites: 5 por IP e 30 por hotel por hora, cobrados só de pedido que passa no schema (IP) e
+ * na pré-validação de planos, unidades e datas (hotel)
  * (`RateLimitedError`, nada gravado). Hotel fora do site → `NotFoundError`; plano fora do
  * site → `PublicPlanError`; unidade tomada → `RoomUnavailableError`; e as recusas do núcleo
  * (`MinStayError`, `InvalidStayError`).
@@ -173,12 +212,16 @@ export async function createPublicReservation(
   ip: string,
   deps: PublicReservationDeps = {},
 ): Promise<{ token: string; code: string }> {
-  await enforceLimit(`booking:create:ip:${ip}`, CREATE_LIMIT_PER_IP, HOUR);
+  // Erro de digitação (Zod) não gasta o limite do hóspede; o do IP vem antes de qualquer banco.
   const input = publicInput.parse(rawInput);
+  await enforceLimit(`booking:create:ip:${ip}`, CREATE_LIMIT_PER_IP, HOUR);
   const { tenantId } = await requirePublicHotel(slug);
+  const now = deps.now ?? (() => new Date());
+  // Pedido que não passa na leitura barata não gasta o limite do hotel: sem isso, 30 pedidos
+  // com UUIDs inventados trancariam o site do hotel por uma hora sem gravar nada.
+  await prevalidate(tenantId, input, now());
   await enforceLimit(`booking:create:hotel:${tenantId}`, CREATE_LIMIT_PER_HOTEL, HOUR);
 
-  const now = deps.now ?? (() => new Date());
   const nextToken = deps.generateToken ?? generatePublicToken;
   const nextCode = deps.generateCode ?? (() => generateReservationCode());
 
