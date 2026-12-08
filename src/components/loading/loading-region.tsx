@@ -5,23 +5,26 @@ import { RouteProgress } from './route-progress';
 
 /**
  * Contêiner de um carregamento (os `loading.tsx` e os skeletons no cliente): anuncia uma vez
- * ao leitor de tela ("Carregando o mapa…"), marca a região como ocupada e põe a barra de
- * progresso no topo. Os blocos dentro dele são `Skeleton`, decorativos.
+ * ao leitor de tela ("Carregando o mapa…") e põe a barra de progresso no topo. Sem
+ * `aria-busy`: numa região viva ele faz o leitor de tela segurar o anúncio. Os blocos dentro dele são `Skeleton`, decorativos.
  */
 export function LoadingRegion({
   label = 'Carregando…',
   progress = 'content',
+  slot,
   className,
   children,
 }: {
   label?: string;
   /** Onde fica a barra: só na área de conteúdo do painel, na página toda ou sem barra. */
   progress?: 'content' | 'page' | false;
+  /** `data-slot` do contêiner (para testes e estilos). */
+  slot?: string;
   className?: string;
   children?: React.ReactNode;
 }) {
   return (
-    <div role="status" aria-live="polite" aria-busy="true" className={className}>
+    <div role="status" aria-live="polite" data-slot={slot} className={className}>
       <span className="sr-only">{label}</span>
       {progress ? <RouteProgress scope={progress} /> : null}
       {children}

@@ -14,7 +14,9 @@ const ReportContext = createContext<Report>(() => {});
 /**
  * Barra de progresso do shell enquanto um item do menu espera a rota (antes de o `loading.tsx`
  * ou a página chegarem). Cada `NavPending` avisa aqui o estado do seu link; com qualquer um
- * pendente, a barra aparece no topo da área de conteúdo.
+ * pendente, a barra aparece no topo da área de conteúdo e o `#conteudo` fica `aria-busy`
+ * (o conteúdo que está ali vai ser trocado). Se um `loading.tsx` já mostra a barra dele, esta
+ * se esconde (globals.css): nunca duas.
  */
 export function NavigationProgressProvider({ children }: { children: React.ReactNode }) {
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
@@ -27,10 +29,18 @@ export function NavigationProgressProvider({ children }: { children: React.React
       return next;
     });
   }, []);
+  const busy = pending.size > 0;
+  useEffect(() => {
+    // O <main id="conteudo"> é do layout (servidor); aqui só o atributo, enquanto espera.
+    const main = document.getElementById('conteudo');
+    if (!main || !busy) return;
+    main.setAttribute('aria-busy', 'true');
+    return () => main.removeAttribute('aria-busy');
+  }, [busy]);
   return (
     <ReportContext.Provider value={report}>
       {children}
-      {pending.size > 0 ? <RouteProgress scope="content" /> : null}
+      {busy ? <RouteProgress scope="content" source="nav" /> : null}
     </ReportContext.Provider>
   );
 }

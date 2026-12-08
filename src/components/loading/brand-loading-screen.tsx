@@ -9,7 +9,8 @@ import { cn } from '@/lib/utils';
  *
  * A respiração vai na própria logo: num invólucro, o `transform` isolaria o grupo e o
  * `mix-blend-lighten` deixaria de fundir o fundo preto da logo na lateral.
- * Com reduced-motion: logo e barra parados. Entra com atraso (`delay`) para não piscar.
+ * Com reduced-motion: logo e barra parados. Entra com atraso (`delay`) para não piscar,
+ * com ou sem reduced-motion.
  */
 export function BrandLoadingScreen({
   brand,
@@ -28,12 +29,12 @@ export function BrandLoadingScreen({
     <div
       role="status"
       aria-live="polite"
-      aria-busy="true"
       data-slot="brand-loading"
       className={cn(
         'flex flex-col items-center justify-center gap-10 overflow-hidden bg-sidebar px-6 text-sidebar-foreground',
         overlay ? 'fixed inset-0 z-50' : 'min-h-[100dvh]',
-        delay && 'animate-appear-late motion-reduce:animate-none',
+        // Atraso só de opacidade: vale também com reduced-motion (senão a tela piscaria).
+        delay && 'animate-appear-late',
       )}
     >
       <span className="sr-only">{label}</span>

@@ -137,7 +137,9 @@ test('quarto já ocupado vindo do mapa: aviso no campo do quarto', async ({ page
 });
 
 test('ficha: nome de código desconhecido dá 404', async ({ page }) => {
-  await page.goto(`/${SLUG}/reservas/ZZZZZZ`);
+  const response = await page.goto(`/${SLUG}/reservas/ZZZZZZ`);
+  // O 404 sai como 404 mesmo com o skeleton da ficha (decidido no layout, acima do loading).
+  expect(response?.status()).toBe(404);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Não encontramos esta página');
 });
 

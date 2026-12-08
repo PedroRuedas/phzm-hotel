@@ -88,6 +88,14 @@ export function BottomNav({ slug, role }: { slug: string; role: Role }) {
   const { bar, more } = bottomBarFor(role);
   const active = useActiveKey(slug, [...bar, ...more]);
   const [open, setOpen] = useState(false);
+  // A folha fecha quando a rota muda, não no clique: o link fica montado enquanto a aba
+  // carrega, e o item (e a barra do topo) mostram a espera até ela chegar.
+  const pathname = usePathname();
+  const [openedAt, setOpenedAt] = useState(pathname);
+  if (pathname !== openedAt) {
+    setOpenedAt(pathname);
+    setOpen(false);
+  }
   const moreActive = more.some((item) => item.key === active);
   const columns = bar.length + (more.length > 0 ? 1 : 0);
   const base =
@@ -142,7 +150,8 @@ export function BottomNav({ slug, role }: { slug: string; role: Role }) {
                           <Link
                             href={hrefFor(slug, item)}
                             aria-current={isActive ? 'page' : undefined}
-                            onClick={() => setOpen(false)}
+                            // Já nesta aba: não há navegação para esperar, fecha na hora.
+                            onClick={isActive ? () => setOpen(false) : undefined}
                             className={cn(
                               row,
                               'transition-colors',

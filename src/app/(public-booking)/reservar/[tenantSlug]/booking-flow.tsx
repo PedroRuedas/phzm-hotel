@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import { unstable_rethrow } from 'next/navigation';
 import { type FormEvent, useEffect, useId, useRef, useState, useTransition } from 'react';
-import { createPortal } from 'react-dom';
 
 import { describePolicy } from '@/app/(app)/[tenantSlug]/reservas/_lib/policy-text';
 import { policyLabel } from '@/app/(app)/[tenantSlug]/tarifas/labels';
@@ -25,6 +24,7 @@ import { FormAlert } from '@/components/form/form-alert';
 import { SelectField } from '@/components/form/select-field';
 import { SubmitButton } from '@/components/form/submit-button';
 import { TextField } from '@/components/form/text-field';
+import { BlockingOverlay } from '@/components/loading/blocking-overlay';
 import { Button } from '@/components/ui/button';
 import { addDays, type LocalDate } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
@@ -118,6 +118,8 @@ export function BookingFlow({
   const [query, setQuery] = useState<Query>(() => initialQuery(today, initial));
   const [search, setSearch] = useState<SearchActionResult | null>(null);
   const [searching, startSearch] = useTransition();
+  // Skeleton só se a busca passar de 150ms: busca rápida não troca a tela duas vezes.
+  const showSearchSkeleton = useDelayed(searching, 150);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [justAdded, setJustAdded] = useState<string | null>(null);
   const resultsRef = useRef<HTMLHeadingElement>(null);
@@ -212,7 +214,7 @@ export function BookingFlow({
 
       <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
         <div className="flex min-w-0 flex-col gap-6">
-          {searching ? (
+          {showSearchSkeleton ? (
             <SearchResultsSkeleton />
           ) : result ? (
             <Results
@@ -254,6 +256,20 @@ export function BookingFlow({
       {cart.length > 0 ? <MobileCartBar count={cart.length} total={cartTotal} /> : null}
     </div>
   );
+}
+
+/** `true` só depois de `active` ficar ligado por `ms` seguidos. */
+function useDelayed(active: boolean, ms: number): boolean {
+  const [elapsed, setElapsed] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setTimeout(() => setElapsed(true), ms);
+    return () => {
+      clearTimeout(timer);
+      setElapsed(false);
+    };
+  }, [active, ms]);
+  return active && elapsed;
 }
 
 function SearchForm({
@@ -826,8 +842,12 @@ function GuestForm({
         ) : null}
       </div>
 
-      {/* No body: a lateral `sticky` é um contexto de empilhamento e prenderia o z-50. */}
-      {pending ? createPortal(<PixPageSkeleton />, document.body) : null}
+      {/* No body (a lateral `sticky` prenderia o z-50), com o resto da página inerte. */}
+      {pending ? (
+        <BlockingOverlay>
+          <PixPageSkeleton />
+        </BlockingOverlay>
+      ) : null}
       <SubmitButton pending={pending} pendingLabel="Reservando..." size="lg" className="w-full">
         Reservar e pagar o sinal
       </SubmitButton>

@@ -152,6 +152,25 @@ function nightsOf(breakdown: unknown): FolioNight[] {
 }
 
 /**
+ * Se a reserva `code` existe neste hotel (sem diferença de maiúsculas). Consulta leve para o
+ * `layout.tsx` da ficha decidir o 404 acima do `loading.tsx`: depois que o skeleton começou
+ * a resposta, um `notFound()` na página sairia como HTTP 200.
+ */
+export async function reservationExists(
+  headers: Headers,
+  tenantSlug: string,
+  rawCode: string,
+): Promise<boolean> {
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  const code = rawCode.trim().toUpperCase();
+  if (!CODE.test(code)) return false;
+  const found = await withTenant(tenantId, (tx) =>
+    tx.reservation.findFirst({ where: { tenantId, code }, select: { id: true } }),
+  );
+  return found !== null;
+}
+
+/**
  * Ficha completa da reserva `code` (sem diferença de maiúsculas). Código malformado,
  * inexistente ou de outro hotel → `NotFoundError` (a página vira 404).
  */

@@ -2,9 +2,9 @@
 
 import Link from 'next/link';
 import { useActionState, useState } from 'react';
-import { createPortal } from 'react-dom';
 
 import { FormAlert } from '@/components/form/form-alert';
+import { BlockingOverlay } from '@/components/loading/blocking-overlay';
 import { SubmitButton } from '@/components/form/submit-button';
 import { TextField } from '@/components/form/text-field';
 import { FieldGroup } from '@/components/ui/field';
@@ -35,7 +35,7 @@ export function SignInForm({
 
   return (
     <form action={formAction} noValidate className="flex flex-col gap-6">
-      {pending && pendingScreen ? createPortal(pendingScreen, document.body) : null}
+      {pending && pendingScreen ? <BlockingOverlay>{pendingScreen}</BlockingOverlay> : null}
       {state.error ? <FormAlert>{state.error}</FormAlert> : null}
       {next ? <input type="hidden" name="next" value={next} /> : null}
       {tenant ? <input type="hidden" name="tenant" value={tenant} /> : null}

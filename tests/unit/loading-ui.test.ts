@@ -7,6 +7,10 @@ import { BrandLoadingScreen } from '@/components/loading/brand-loading-screen';
 import { LoadingRegion } from '@/components/loading/loading-region';
 import { RouteProgress } from '@/components/loading/route-progress';
 import { Skeleton } from '@/components/ui/skeleton';
+import {
+  PixPageSkeleton,
+  SearchResultsSkeleton,
+} from '@/app/(public-booking)/reservar/[tenantSlug]/public-skeletons';
 
 /** Cada classe do atributo `class` do primeiro elemento que casa com `selector` (por data-slot). */
 function classesOf(html: string, slot: string): string[] {
@@ -48,18 +52,19 @@ describe('LoadingRegion', () => {
     createElement(LoadingRegion, { label: 'Carregando o mapa…' }, createElement(Skeleton)),
   );
 
-  it('anuncia o carregamento: role=status, aria-live=polite, aria-busy', () => {
+  it('anuncia o carregamento: role=status, aria-live=polite, sem aria-busy', () => {
     expect(html).toMatch(/^<div[^>]*role="status"/);
     expect(html).toContain('aria-live="polite"');
-    expect(html).toContain('aria-busy="true"');
+    // aria-busy=true numa região viva faz o leitor de tela segurar o anúncio.
+    expect(html).not.toContain('aria-busy');
   });
 
   it('tem o texto só para leitor de tela', () => {
     expect(html).toContain('<span class="sr-only">Carregando o mapa…</span>');
   });
 
-  it('traz a barra de progresso no topo (decorativa)', () => {
-    expect(html).toContain('data-slot="route-progress"');
+  it('traz a barra de progresso no topo (decorativa), marcada como da região', () => {
+    expect(html).toMatch(/data-slot="route-progress"[^>]*data-source="region"/);
   });
 
   it('sem rótulo, diz "Carregando…"', () => {
@@ -85,6 +90,12 @@ describe('RouteProgress', () => {
       expect.arrayContaining(['bg-primary', 'animate-progress', 'motion-reduce:animate-none']),
     );
   });
+
+  it('com reduced-motion, mantém a entrada atrasada (só opacidade): não pisca', () => {
+    const track = classesOf(html, 'route-progress');
+    expect(track).toContain('animate-appear');
+    expect(track).not.toContain('motion-reduce:animate-none');
+  });
 });
 
 describe('BrandLoadingScreen', () => {
@@ -94,7 +105,7 @@ describe('BrandLoadingScreen', () => {
     );
     // O next/image põe um <link rel="preload"> antes (vai para o <head>).
     expect(html).toMatch(/<div[^>]*role="status"[^>]*data-slot="brand-loading"/);
-    expect(html).toContain('aria-busy="true"');
+    expect(html).not.toContain('aria-busy');
     expect(html).toContain('<span class="sr-only">Abrindo a recepção…</span>');
     expect(html).toContain(`alt="${hotelLider.logo.alt}"`);
     // A respiração vai na própria logo (num invólucro, isolaria o mix-blend da lateral).
@@ -116,5 +127,30 @@ describe('BrandLoadingScreen', () => {
     expect(classesOf(html, 'brand-loading-mark')).toEqual(
       expect.arrayContaining(['animate-breathe', 'motion-reduce:animate-none']),
     );
+  });
+
+  it('com reduced-motion, a entrada atrasada continua (a tela não pisca)', () => {
+    const html = renderToStaticMarkup(createElement(BrandLoadingScreen, { brand: null }));
+    const screen = classesOf(html, 'brand-loading');
+    expect(screen).toContain('animate-appear-late');
+    expect(screen).not.toContain('motion-reduce:animate-none');
+  });
+});
+
+describe('PixPageSkeleton', () => {
+  it('entra com atraso também com reduced-motion, sem aria-busy', () => {
+    const html = renderToStaticMarkup(createElement(PixPageSkeleton));
+    const overlay = classesOf(html, 'pix-skeleton');
+    expect(overlay).toContain('animate-appear-late');
+    expect(overlay).not.toContain('motion-reduce:animate-none');
+    expect(html).not.toContain('aria-busy');
+  });
+});
+
+describe('SearchResultsSkeleton', () => {
+  it('é uma região de status sem aria-busy', () => {
+    const html = renderToStaticMarkup(createElement(SearchResultsSkeleton));
+    expect(html).toMatch(/^<div[^>]*role="status"/);
+    expect(html).not.toContain('aria-busy');
   });
 });

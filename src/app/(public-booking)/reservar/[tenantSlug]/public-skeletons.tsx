@@ -62,7 +62,9 @@ export function PixPageSkeleton() {
     <LoadingRegion
       label="Reservando o seu quarto…"
       progress="page"
-      className="animate-appear-late fixed inset-0 z-50 flex flex-col overflow-y-auto bg-background motion-reduce:animate-none"
+      slot="pix-skeleton"
+      // Atraso só de opacidade: vale também com reduced-motion (senão a tela piscaria).
+      className="animate-appear-late fixed inset-0 z-50 flex flex-col overflow-y-auto bg-background"
     >
       {/* Faixa escura compacta do topo (logo e nome do hotel): pulso, sem o brilho claro. */}
       <div aria-hidden="true" className="flex flex-col items-center gap-4 bg-sidebar px-4 py-6">
