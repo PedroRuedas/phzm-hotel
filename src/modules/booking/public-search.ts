@@ -85,16 +85,24 @@ function toPublic(s: SettingsView): PublicSettings {
 }
 
 /**
+ * Id do hotel do slug, sem sessão (função `tenant_id_by_slug`), ou `null` para slug fora do
+ * formato ou inexistente. Fonte única da busca, da reserva e da página da reserva.
+ */
+export async function tenantIdBySlug(slug: string): Promise<string | null> {
+  if (!isSlugFormat(slug)) return null;
+  const rows = await db.$queryRaw<
+    { id: string | null }[]
+  >`select public.tenant_id_by_slug(${slug}) as id`;
+  return rows[0]?.id ?? null;
+}
+
+/**
  * Hotel que aceita reserva pelo site. Slug fora do formato, inexistente, suspenso/restrito, com a reserva pelo
  * site desligada, sem chave Pix ou sem o tipo da chave dão o mesmo `null` (não serve para
  * descobrir quais hotéis existem nem como estão configurados).
  */
 export async function resolvePublicHotel(slug: string): Promise<PublicHotel | null> {
-  if (!isSlugFormat(slug)) return null;
-  const rows = await db.$queryRaw<
-    { id: string | null }[]
-  >`select public.tenant_id_by_slug(${slug}) as id`;
-  const tenantId = rows[0]?.id;
+  const tenantId = await tenantIdBySlug(slug);
   if (!tenantId) return null;
 
   return withTenant(tenantId, async (tx) => {

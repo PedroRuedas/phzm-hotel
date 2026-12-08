@@ -14,11 +14,9 @@ import type { HotelBrand } from '@/brands/types';
 import { fromDbDate, type LocalDate, diffDays } from '@/lib/dates';
 import { CancellationPolicy } from '@/modules/rates/policy';
 import { getSettings, type SettingsView } from '@/modules/settings/settings';
-import { isSlugFormat } from '@/modules/tenants/slug';
-import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
-import { enforceSearchLimit, isPublicStatus } from './public-search';
+import { enforceSearchLimit, isPublicStatus, tenantIdBySlug } from './public-search';
 
 /** O token tem 32 bytes em base64url: 43 caracteres de [A-Za-z0-9_-]. */
 const TOKEN_FORMAT = /^[A-Za-z0-9_-]{43}$/;
@@ -73,14 +71,6 @@ export function maskEmail(email: string): string {
   const host = dot === -1 ? domain : domain.slice(0, dot);
   const suffix = dot === -1 ? '' : domain.slice(dot);
   return `${user[0]}***@${host[0] ?? ''}***${suffix}`;
-}
-
-async function tenantIdBySlug(slug: string): Promise<string | null> {
-  if (!isSlugFormat(slug)) return null;
-  const rows = await db.$queryRaw<
-    { id: string | null }[]
-  >`select public.tenant_id_by_slug(${slug}) as id`;
-  return rows[0]?.id ?? null;
 }
 
 /**
