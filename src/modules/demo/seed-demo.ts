@@ -33,7 +33,7 @@ export interface SeedDemoResult {
 }
 
 /** Login real (como o navegador): devolve os Headers com o cookie de sessão. */
-async function signIn(email: string, password: string): Promise<Headers> {
+export async function signIn(email: string, password: string): Promise<Headers> {
   const response = await getAuth().api.signInEmail({
     body: { email, password },
     asResponse: true,

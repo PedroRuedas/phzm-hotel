@@ -1,7 +1,11 @@
+import { addDays, todayIn } from '@/lib/dates';
+import { createPublicReservation } from '@/modules/booking/public-booking';
+import { updateTenantSettings } from '@/modules/settings/settings';
+import { withTenant } from '@/server/db/tenant';
 import { type OwnerDb, setTenantBrand } from '@/modules/tenants/brand';
 import { getPublicBrand } from '@/modules/tenants/public-brand';
 
-import { type SeedDemoOptions, type SeedDemoResult, seedDemo } from './seed-demo';
+import { type SeedDemoOptions, type SeedDemoResult, seedDemo, signIn } from './seed-demo';
 
 export const PILOT = {
   slug: 'hotel-lider',
@@ -11,6 +15,18 @@ export const PILOT = {
   ownerName: 'Equipe Hotel Líder',
   brandKey: 'hotel-lider',
 } as const;
+
+/** Pix FICTÍCIO, só para testar a página pública. Nunca é uma chave real. */
+export const PILOT_PIX = {
+  pixKey: 'pix-teste@phzm.local',
+  pixKeyType: 'EMAIL',
+  pixHolderName: 'Hotel Líder (teste)',
+} as const;
+
+/** Hóspede da reserva de exemplo do site; é a chave de idempotência. */
+export const PILOT_SAMPLE_GUEST_EMAIL = 'hospede-exemplo@phzm.local';
+
+const PILOT_TIMEZONE = 'America/Sao_Paulo';
 
 export interface SeedPilotOptions extends SeedDemoOptions {
   slug: string;
@@ -58,8 +74,61 @@ export async function seedPilot(
     throw new PilotSlugTakenError(demo.slug, demo.email);
   }
   const result = await seedDemo(demo);
+  await seedPilotBooking(ownerDb, result.slug, demo);
   const current = await getPublicBrand(result.slug);
   if (current?.brand.key === brandKey) return { ...result, brandChanged: false };
   await setTenantBrand(ownerDb, { tenantSlug: result.slug, brandKey });
   return { ...result, brandChanged: true };
+}
+
+/**
+ * Liga a página pública com a chave Pix de teste (sobrescreve o que houver, é só dado de
+ * desenvolvimento) e cria UMA reserva PENDING de exemplo pelo caminho do site, com token e
+ * prazo (hold). O hóspede de exemplo marca que ela já existe: rodar de novo não duplica.
+ */
+async function seedPilotBooking(ownerDb: OwnerDb, slug: string, options: SeedDemoOptions) {
+  const log = options.log ?? (() => {});
+  const headers = await signIn(options.email ?? PILOT.email, options.password);
+  await updateTenantSettings(headers, slug, { publicBookingEnabled: true, ...PILOT_PIX });
+
+  const { rows } = await ownerDb.query<{ id: string; has: boolean }>(
+    `select o.id,
+            exists (select 1 from guest g where g.tenant_id = o.id and g.email = $2) as has
+     from organization o where o.slug = $1`,
+    [slug, PILOT_SAMPLE_GUEST_EMAIL],
+  );
+  const tenant = rows[0];
+  if (!tenant) throw new Error(`Hotel "${slug}" não encontrado.`);
+  if (tenant.has) return;
+
+  const now = options.now ?? new Date();
+  const checkIn = addDays(todayIn(PILOT_TIMEZONE, now), 30);
+  const plan = await withTenant(tenant.id, (tx) =>
+    tx.ratePlan.findFirst({
+      where: { tenantId: tenant.id, active: true, publicVisible: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, roomTypeId: true },
+    }),
+  );
+  if (!plan) throw new Error('Nenhuma tarifa pública para a reserva de exemplo.');
+  const { code } = await createPublicReservation(
+    slug,
+    {
+      guest: { name: 'Hóspede Exemplo', phone: '+5511900000000', email: PILOT_SAMPLE_GUEST_EMAIL },
+      items: [
+        {
+          roomTypeId: plan.roomTypeId,
+          ratePlanId: plan.id,
+          checkIn,
+          checkOut: addDays(checkIn, 2),
+          adults: 2,
+        },
+      ],
+      consent: true,
+    },
+    // Chave do limite por IP própria do hotel: rodar o seed várias vezes não o esgota.
+    `seed:${slug}`,
+    { now: () => now },
+  );
+  log(`Reserva de exemplo ${code} (PENDING, pelo site) criada.`);
 }

@@ -199,6 +199,41 @@ A senha é `SEED_PILOT_PASSWORD` (padrão `lider-phzm-2026`, só com banco local
 `hotel-lider` já for de outro dono, o comando recusa e não aplica a marca. O comando
 imprime a URL e as credenciais.
 
+## Fase 3A: reserva direta pelo site
+
+Cada hotel com a página pública ligada recebe reservas sem login em
+`<APP_URL>/reservar/<slug>` (o acompanhamento do hóspede fica em `/reservar/<slug>/r/<token>`).
+A página só aparece com **Aceitar reservas pelo site** ligado **e** uma chave Pix preenchida, em
+`/<slug>/configuracoes`; lá também ficam o sinal (padrão 30%), os prazos de retenção (site 30
+minutos, balcão 24 horas) e o horário de corte do não comparecimento (18:00). Nesta fase o Pix é
+manual: o hóspede paga pela chave do hotel e a recepção confirma o sinal.
+
+Como testar o fluxo inteiro, com `pnpm db:seed:pilot` rodado (Hotel Líder, chave Pix FICTÍCIA
+`pix-teste@phzm.local`, uma reserva de exemplo PENDING pelo site) ou com `pnpm db:seed`
+(Pousada Demo, também com a página ligada):
+
+1. Suba `pnpm dev` e, em outro terminal, `pnpm worker:dev` (o worker expira as retenções).
+2. **Reservar como hóspede:** numa aba anônima abra `/reservar/hotel-lider`, escolha datas e
+   quarto, preencha os dados, aceite a política e envie. A página da reserva mostra o código, o
+   Pix e a contagem regressiva do prazo.
+3. **Confirmar o sinal:** no painel (`/entrar/hotel-lider`, `lider@phzm.local`), abra a reserva
+   em `Reservas` e use "Confirmar sinal". A página do hóspede passa a "Confirmada".
+4. **Deixar expirar:** faça outra reserva pelo site e não pague. Com o worker rodando, ao fim dos
+   30 minutos ela vira `EXPIRED` e os quartos voltam ao mapa (para testar sem esperar, reduza o
+   prazo do site em Configurações).
+5. **Cancelar com reembolso:** cancele uma reserva com sinal confirmado. O painel mostra o
+   reembolso calculado pela política (o valor é conferido antes de gravar). Quem só pode
+   solicitar deixa a solicitação pendente; quem aprova (dono/gerente) a aprova ou rejeita em
+   `Reservas`.
+6. **Check-in e check-out:** a partir do dia da chegada, "Fazer check-in" na ficha; depois
+   "Fazer check-out" (antes da data prevista a saída é antecipada e as noites restantes ficam
+   livres). Reserva confirmada que não chegou pode ser marcada como não comparecimento depois
+   do horário de corte; o que foi pago fica retido.
+
+Ficam para a **Fase 3B**: conexão OAuth com o Mercado Pago, Pix automático (QR dinâmico), webhook
+de pagamento, reembolso pela API e o link de pagamento. Check-in com FNRH, folio e governança são
+da Fase 5.
+
 ## Variáveis de ambiente
 
 Todas estão documentadas, com exemplo e comentário, em [`.env.example`](.env.example); as de fases
@@ -220,7 +255,7 @@ Passos a completar na Fase 6. Plano:
 
 1. **Fundação**: repositório, auth, multi-tenant com RLS, convites, permissões, auditoria, worker, CI.
 2. **Quartos, tarifas e mapa**: tipos de quarto, tarifas, reservas, mapa e reserva de balcão.
-3. **Motor direto e Pix**: página pública, carrinho, Mercado Pago, expiração e cancelamento.
+3. **Motor direto e Pix**: página pública, carrinho, Mercado Pago, expiração e cancelamento. 3A (reserva direta com Pix manual, expiração, reembolso, check-in/out) pronta; 3B (Mercado Pago) pendente.
 4. **iCal, WhatsApp e jobs**: sincronização de calendários, mensagens e lembretes.
 5. **Check-in/out, governança e dashboard**: ficha, FNRH, folio, governança, exportação LGPD.
 6. **Assinatura, landing e onboarding**: planos e cobrança, landing, onboarding e deploy de produção.

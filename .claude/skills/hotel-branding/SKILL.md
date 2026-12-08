@@ -72,6 +72,9 @@ mesmo `SignInForm` (sem o convite ao teste grátis). Depois de entrar, membro do
   campos ao retorno: a rota é pública.
 - O link a mandar para o hotel é `<APP_URL>/entrar/<slug>`. `/entrar`, cadastro e landing
   continuam Phzm.
+- A página pública de reservas `/reservar/<slug>` (e `/reservar/<slug>/r/<token>`) também usa a
+  marca, pelo mesmo `<style>` de `brandStyleSheet`, com "Reservas por Phzm Hotel" no rodapé.
+  Hotel sem marca mostra o tema do Phzm.
 
 ## 6. Hotel piloto
 
@@ -106,7 +109,8 @@ segue a seção abaixo.
    hotel sem marca intacto, `/entrar/<slug>` com a marca e o redirect de slug sem marca ou
    inexistente para `/entrar`.
 4. Conferência visual com o hotel de demonstração (`pnpm brand:set pousada-demo <chave>`):
-   `/entrar/pousada-demo` no desktop e no celular, lateral, mapa, ficha da reserva, folha "Mais"
+   `/entrar/pousada-demo` e a página pública `/reservar/pousada-demo` (busca e página da
+   reserva, em aba anônima), no desktop e no celular, lateral, mapa, ficha da reserva, folha "Mais"
    no celular e modo escuro. Ao terminar, volte o demo ao tema do Phzm com
    `pnpm brand:set pousada-demo padrao`.
 
