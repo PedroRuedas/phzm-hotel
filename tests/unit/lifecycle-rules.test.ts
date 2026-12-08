@@ -6,7 +6,7 @@ import {
   noShowBlocker,
   type LifecycleFacts,
 } from '@/modules/reservations/lifecycle';
-import { todayIn } from '@/lib/dates';
+import { parseLocalDate, todayIn } from '@/lib/dates';
 
 const NY = 'America/New_York';
 
@@ -14,8 +14,8 @@ const NY = 'America/New_York';
 function facts(now: Date, patch: Partial<LifecycleFacts> = {}): LifecycleFacts {
   return {
     status: 'CONFIRMED',
-    firstCheckIn: '2034-03-12',
-    lastCheckOut: '2034-03-14',
+    firstCheckIn: parseLocalDate('2034-03-12'),
+    lastCheckOut: parseLocalDate('2034-03-14'),
     today: todayIn(NY, now),
     time: clockIn(NY, now),
     noShowCutoffTime: '18:00',
@@ -44,7 +44,10 @@ describe('noShowBlocker no corte exato, atravessando o horário de verão', () =
     // 11/03/2034, chegada marcada para o dia 11: 18:00 locais = 23:00Z.
     const early = new Date('2034-03-11T22:59:00Z');
     const on = new Date('2034-03-11T23:00:00Z');
-    const base = { firstCheckIn: '2034-03-11', lastCheckOut: '2034-03-13' } as const;
+    const base = {
+      firstCheckIn: parseLocalDate('2034-03-11'),
+      lastCheckOut: parseLocalDate('2034-03-13'),
+    };
     expect(noShowBlocker(facts(early, base))?.message).toContain('a partir das 18:00 de 11/03');
     expect(noShowBlocker(facts(on, base))).toBeNull();
   });
