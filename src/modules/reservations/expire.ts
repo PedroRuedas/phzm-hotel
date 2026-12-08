@@ -15,13 +15,20 @@ import { withTenant, type TenantTx } from '@/server/db/tenant';
 
 import { release } from './occupancy';
 
-/** Expira, dentro de um tenant, uma reserva se ela ainda estiver vencida depois da trava. */
+type ExpireOutcome = 'expired' | 'skipped_paid' | 'gone';
+
+/**
+ * Expira, dentro de um tenant, uma reserva se ela ainda estiver vencida depois da trava.
+ * Uma `PENDING` que já tem dinheiro líquido (linha legada: hoje o balcão só recebe numa
+ * `PENDING` por `confirmDeposit`, que a confirma) não expira: o dinheiro ficaria preso numa
+ * reserva sem cancelamento nem reembolso. Fica `PENDING` para a recepção resolver.
+ */
 async function expireOne(
   tx: TenantTx,
   tenantId: string,
   reservationId: string,
   now: Date,
-): Promise<boolean> {
+): Promise<ExpireOutcome> {
   const locked = await tx.$queryRaw<{ code: string }[]>`
     select code from reservation
      where id = ${reservationId}::uuid and tenant_id = ${tenantId}::uuid
@@ -29,7 +36,28 @@ async function expireOne(
        for update`;
   const row = locked[0];
   // Confirmada, cancelada ou já expirada por outro caminho entre a descoberta e a trava.
-  if (!row) return false;
+  if (!row) return 'gone';
+
+  // Mesma regra de "pago" de `paidByReservation` (payments.ts): `APPROVED`, estorno subtrai.
+  // Inline para o worker não importar o módulo de pagamentos (que puxa a sessão/auth).
+  const sums = await tx.$queryRaw<{ paid: number }[]>`
+    select coalesce(sum(case when kind = 'REFUND' then -amount else amount end), 0)::int as paid
+      from payment
+     where tenant_id = ${tenantId}::uuid and reservation_id = ${reservationId}::uuid
+       and status = 'APPROVED'`;
+  const paid = sums[0]?.paid ?? 0;
+  if (paid > 0) {
+    console.warn(
+      JSON.stringify({
+        event: 'reservation.expire_skipped_paid',
+        tenantId,
+        reservationId,
+        code: row.code,
+        paid,
+      }),
+    );
+    return 'skipped_paid';
+  }
 
   const stays = await tx.stay.findMany({
     where: { tenantId, reservationId },
@@ -48,14 +76,17 @@ async function expireOne(
     entityId: reservationId,
     metadata: { code: row.code },
   });
-  return true;
+  return 'expired';
 }
 
-/** Expira as `PENDING` com prazo vencido em `now`, hotel a hotel. Devolve quantas expirou e quantas falharam. */
+/**
+ * Expira as `PENDING` com prazo vencido em `now`, hotel a hotel. Devolve quantas expirou,
+ * quantas pulou por já terem pagamento e quantas falharam.
+ */
 export async function expireDueReservations(
   ownerDb: OwnerQuery,
   now: Date,
-): Promise<{ expired: number; failed: number }> {
+): Promise<{ expired: number; skipped: number; failed: number }> {
   const { rows: tenants } = await ownerDb.query<{ tenant_id: string }>(
     `select distinct tenant_id from reservation
       where status = 'PENDING' and hold_expires_at <= $1`,
@@ -63,6 +94,7 @@ export async function expireDueReservations(
   );
 
   let expired = 0;
+  let skipped = 0;
   let failed = 0;
   for (const { tenant_id: tenantId } of tenants) {
     // Uma transação por reserva: uma recusa não desfaz as que já expiraram, e a trava
@@ -78,7 +110,9 @@ export async function expireDueReservations(
     );
     for (const { id } of due) {
       try {
-        if (await withTenant(tenantId, (tx) => expireOne(tx, tenantId, id, now))) expired += 1;
+        const outcome = await withTenant(tenantId, (tx) => expireOne(tx, tenantId, id, now));
+        if (outcome === 'expired') expired += 1;
+        else if (outcome === 'skipped_paid') skipped += 1;
       } catch (error) {
         // Uma reserva com erro não pode travar a expiração das outras (nem a dos outros hotéis).
         failed += 1;
@@ -93,5 +127,5 @@ export async function expireDueReservations(
       }
     }
   }
-  return { expired, failed };
+  return { expired, skipped, failed };
 }

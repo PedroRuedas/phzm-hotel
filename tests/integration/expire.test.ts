@@ -192,6 +192,34 @@ describe('expireDueReservations', () => {
     });
   });
 
+  it('não expira uma PENDING que já recebeu dinheiro (linha legada): pula e registra', async () => {
+    const h = await hotel('paid');
+    const paid = await pending(h, await newRoom(h));
+    const unpaid = await pending(h, await newRoom(h));
+    await owner.query(
+      `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status)
+       values (gen_random_uuid(), $1, $2, 'DEPOSIT', 'CASH', 5000, 'APPROVED')`,
+      [h.tenantId, paid.reservationId],
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const out = await expireDueReservations(owner, AFTER_HOLD);
+      expect(out.skipped).toBeGreaterThanOrEqual(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(paid.reservationId));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await snapshot(paid.reservationId)).toEqual({ status: 'PENDING', occupancies: [true] });
+    expect((await snapshot(unpaid.reservationId)).status).toBe('EXPIRED');
+    expect((await audits(h.tenantId, 'reservation.expired')).map((r) => r.entity_id)).toEqual([
+      unpaid.reservationId,
+    ]);
+    // Tira a linha do caminho das próximas execuções do job (banco compartilhado).
+    await owner.query(`update reservation set status = 'CANCELLED' where id = $1`, [
+      paid.reservationId,
+    ]);
+  });
+
   it('duas execuções seguidas expiram e auditam só uma vez', async () => {
     const h = await hotel('twice');
     const res = await pending(h, await newRoom(h));

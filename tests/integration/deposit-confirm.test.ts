@@ -413,8 +413,13 @@ describe('confirmDeposit', () => {
       depositAmount: 15000,
       holdExpiresAt: new Date('2034-01-06T15:30:00.000Z'),
       canConfirmDeposit: true,
+      // Na PENDING o dinheiro só entra pelo sinal: "Registrar pagamento" fica escondido.
+      canPay: false,
     });
-    expect((await getReservationFolio(h.headers, h.slug, done.code)).canConfirmDeposit).toBe(false);
+    expect(await getReservationFolio(h.headers, h.slug, done.code)).toMatchObject({
+      canConfirmDeposit: false,
+      canPay: true,
+    });
     const list = await searchReservations(h.headers, h.slug, { awaitingDeposit: true });
     expect(list.items.map((r) => r.code)).toEqual([waiting.code]);
     const all = await searchReservations(h.headers, h.slug, {});

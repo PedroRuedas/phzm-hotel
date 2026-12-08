@@ -230,17 +230,27 @@ describe('recordDeskPayment / reservationBalance', () => {
     expect(await paymentCount(h.tenantId)).toBe(0);
   });
 
-  it('PENDING, CHECKED_IN, CHECKED_OUT and NO_SHOW accept payments', async () => {
+  it('PENDING refuses a desk payment: money enters only through "Confirmar recebimento do sinal"', async () => {
+    const h = await hotel('pending');
+    const { reservationId } = await reservation(h);
+    await owner.query(`update reservation set status = 'PENDING' where id = $1`, [reservationId]);
+    const attempt = recordDeskPayment(h.headers, h.slug, cash(reservationId, 1000));
+    await expect(attempt).rejects.toBeInstanceOf(InvalidTransitionError);
+    await expect(attempt).rejects.toThrow(/Confirmar recebimento do sinal/);
+    expect(await paymentCount(h.tenantId)).toBe(0);
+  });
+
+  it('CHECKED_IN, CHECKED_OUT and NO_SHOW accept payments', async () => {
     const h = await hotel('states');
     const { reservationId } = await reservation(h);
-    for (const status of ['PENDING', 'CHECKED_IN', 'CHECKED_OUT', 'NO_SHOW']) {
+    for (const status of ['CHECKED_IN', 'CHECKED_OUT', 'NO_SHOW']) {
       await owner.query(`update reservation set status = $2::reservation_status where id = $1`, [
         reservationId,
         status,
       ]);
       await recordDeskPayment(h.headers, h.slug, { ...cash(reservationId, 1000), kind: 'EXTRA' });
     }
-    expect(await balance(h, reservationId)).toMatchObject({ paid: 4000 });
+    expect(await balance(h, reservationId)).toMatchObject({ paid: 3000 });
   });
 
   it("isolation: B cannot record on A's reservation → NotFoundError", async () => {
