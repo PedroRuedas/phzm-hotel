@@ -135,16 +135,16 @@ describe('getPublicBrand (login com a marca do hotel, sem sessão)', () => {
       await deleteTenantBySlugAsOwner(owner, second);
     });
 
-    it('membro do hotel: vai para /<slug> do hotel do login', async () => {
+    it('membro do hotel: vai para /painel/<slug> do hotel do login', async () => {
       expect(await redirectTarget(() => signInAction({ email: '' }, form(second)))).toBe(
-        `/${second}`,
+        `/painel/${second}`,
       );
     });
 
     it('não membro, slug inválido ou caminho externo: segue o destino normal', async () => {
       for (const tenant of [plain, '//evil.example', 'https://evil.example', '../x']) {
         expect(await redirectTarget(() => signInAction({ email: '' }, form(tenant)))).toBe(
-          `/${branded}`,
+          `/painel/${branded}`,
         );
       }
     });

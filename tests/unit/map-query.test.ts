@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { dayBuckets } from '@/app/(app)/[tenantSlug]/mapa/_lib/day-buckets';
-import { mapHref, parseMapQuery } from '@/app/(app)/[tenantSlug]/mapa/_lib/query';
+import { dayBuckets } from '@/app/(app)/painel/[tenantSlug]/mapa/_lib/day-buckets';
+import { mapHref, parseMapQuery } from '@/app/(app)/painel/[tenantSlug]/mapa/_lib/query';
 import { parseLocalDate } from '@/lib/dates';
 import type { MapBar } from '@/modules/reservations/map-view';
 
@@ -35,13 +35,13 @@ describe('parseMapQuery', () => {
 describe('mapHref', () => {
   it('builds the query string, omitting the defaults', () => {
     expect(mapHref('pousada', { from: d('2026-12-08'), days: 14 })).toBe(
-      '/pousada/mapa?de=2026-12-08',
+      '/painel/pousada/mapa?de=2026-12-08',
     );
     expect(mapHref('pousada', { from: d('2026-12-08'), days: 30 })).toBe(
-      '/pousada/mapa?de=2026-12-08&dias=30',
+      '/painel/pousada/mapa?de=2026-12-08&dias=30',
     );
-    expect(mapHref('pousada', { days: 30 })).toBe('/pousada/mapa?dias=30');
-    expect(mapHref('pousada', { days: 14 })).toBe('/pousada/mapa');
+    expect(mapHref('pousada', { days: 30 })).toBe('/painel/pousada/mapa?dias=30');
+    expect(mapHref('pousada', { days: 14 })).toBe('/painel/pousada/mapa');
   });
 });
 

@@ -1,0 +1,156 @@
+'use client';
+
+import { ArrowRight, Check, CircleCheck, CircleX, UsersRound } from 'lucide-react';
+
+import { Button } from '@/components/ui/button';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
+import { formatBRL } from '@/lib/money';
+import type { PublicRoom, PublicRoomCategory } from '@/modules/public-hotel/public-hotel';
+import type { PublicStay } from '@/modules/public-hotel/stay';
+
+import { RateTable } from './rate-table';
+
+export interface LocatedRoom {
+  room: PublicRoom;
+  category: PublicRoomCategory;
+  floor: string;
+  floorId: string;
+  wing: string;
+  note?: string;
+}
+
+export function roomStatus({ available, perNight }: PublicRoom) {
+  return !available ? 'Indisponível' : perNight === null ? 'Capacidade excedida' : 'Disponível';
+}
+
+export function RoomDetailPanel({
+  selected,
+  desktop,
+  stay,
+  marked,
+  next,
+  onClose,
+  onMark,
+  returnFocus,
+}: {
+  selected: LocatedRoom | undefined;
+  desktop: boolean;
+  stay: PublicStay;
+  marked: boolean;
+  next: (() => void) | undefined;
+  onClose: () => void;
+  onMark: () => void;
+  returnFocus: () => void;
+}) {
+  if (!selected) {
+    return (
+      <aside className="hidden self-start rounded-2xl border border-dashed border-border bg-card p-6 lg:block">
+        <h3 className="font-heading text-xl font-semibold">Detalhes do apartamento</h3>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Selecione um quarto no mapa para ver categoria, diárias e valor da estadia.
+        </p>
+      </aside>
+    );
+  }
+  const { room, category, floor, wing, note } = selected;
+  const bookable = room.available && room.total !== null;
+  const StatusIcon = bookable ? CircleCheck : CircleX;
+  const title = `Apartamento ${room.number}`;
+  const location = `${floor} · ${wing}`;
+  const details = (
+    <div className="grid gap-4 text-sm">
+      <p className="flex flex-wrap items-center gap-2 font-semibold">
+        <StatusIcon aria-hidden="true" className="size-4" /> {roomStatus(room)} · {category.name}
+      </p>
+      {note && <p className="rounded-lg bg-accent p-3 text-accent-foreground">{note}</p>}
+      <p className="flex items-center gap-2 text-muted-foreground">
+        <UsersRound aria-hidden="true" className="size-4" /> Até {category.maxGuests}{' '}
+        {category.maxGuests === 1 ? 'pessoa' : 'pessoas'}
+      </p>
+      {category.description && <p>{category.description}</p>}
+      {category.amenities.length > 0 && (
+        <ul className="flex flex-wrap gap-2" aria-label="Comodidades">
+          {category.amenities.map((amenity) => (
+            <li
+              key={amenity}
+              className="rounded-md bg-secondary px-2.5 py-1.5 text-secondary-foreground"
+            >
+              {amenity}
+            </li>
+          ))}
+        </ul>
+      )}
+      <RateTable prices={room.prices} guests={stay.guests} />
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-3">
+        <span className="text-muted-foreground">
+          Total · {stay.nights} {stay.nights === 1 ? 'noite' : 'noites'}
+        </span>
+        <strong className="tabular-nums">
+          {room.total === null ? '—' : formatBRL(room.total)}
+        </strong>
+      </div>
+      {bookable ? (
+        <Button className="h-11" aria-pressed={marked} onClick={onMark}>
+          {marked ? (
+            <>
+              <Check aria-hidden="true" /> Apartamento escolhido
+            </>
+          ) : (
+            'Escolher apartamento'
+          )}
+        </Button>
+      ) : (
+        <Button
+          variant="outline"
+          className="h-auto min-h-11 whitespace-normal"
+          disabled={!next}
+          onClick={next}
+        >
+          Ver próximo disponível neste andar <ArrowRight aria-hidden="true" />
+        </Button>
+      )}
+      <p role="status" className="text-muted-foreground empty:hidden">
+        {marked && bookable && 'Apartamento selecionado para sua consulta.'}
+        {!bookable && !next && 'Nenhum outro apartamento livre neste andar para a busca atual.'}
+      </p>
+    </div>
+  );
+
+  return desktop ? (
+    <aside
+      aria-label={title}
+      className="self-start rounded-2xl border border-border bg-card p-5 text-card-foreground"
+    >
+      <h3 className="font-heading text-2xl font-semibold">{title}</h3>
+      <p className="mt-1 mb-4 text-sm text-muted-foreground">{location}</p>
+      {details}
+    </aside>
+  ) : (
+    <Sheet
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <SheetContent
+        className="lg:hidden"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          returnFocus();
+        }}
+      >
+        <SheetHeader>
+          <SheetTitle aria-live="polite">{title}</SheetTitle>
+          <SheetDescription>{location}</SheetDescription>
+        </SheetHeader>
+        <div className="px-5">{details}</div>
+      </SheetContent>
+    </Sheet>
+  );
+}

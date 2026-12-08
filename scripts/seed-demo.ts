@@ -19,6 +19,7 @@ async function main(): Promise<void> {
 
   console.log('');
   console.log(`Entrar em: ${getEnv().APP_URL}/entrar`);
+  console.log(`Painel:    ${getEnv().APP_URL}/painel/${result.slug}`);
   console.log(`E-mail:    ${DEMO_EMAIL}`);
   console.log('Senha:     o valor de SEED_DEMO_PASSWORD no .env');
   if (!result.created) console.log('(hotel já existia: a senha é a da primeira execução)');

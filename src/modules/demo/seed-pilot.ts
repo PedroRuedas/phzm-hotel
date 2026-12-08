@@ -1,7 +1,9 @@
 import { type OwnerDb, setTenantBrand } from '@/modules/tenants/brand';
 import { getPublicBrand } from '@/modules/tenants/public-brand';
+import { registerHotel } from '@/modules/tenants/register-hotel';
 
 import { type SeedDemoOptions, type SeedDemoResult, seedDemo } from './seed-demo';
+import { seedLiderInventory } from './seed-lider-inventory';
 
 export const PILOT = {
   slug: 'hotel-lider',
@@ -29,35 +31,44 @@ export class PilotSlugTakenError extends Error {
   }
 }
 
-/** O slug existe e nenhum dono (`role = owner`) dele tem o e-mail do piloto? */
-async function ownedBySomeoneElse(ownerDb: OwnerDb, slug: string, email: string) {
-  const { rows } = await ownerDb.query<{ exists: boolean; ours: boolean }>(
-    `select true as exists,
-            exists (
-              select 1 from member m join "user" u on u.id = m.user_id
-              where m.organization_id = o.id and m.role = 'owner' and lower(u.email) = lower($2)
-            ) as ours
+async function findPilotOwner(ownerDb: OwnerDb, slug: string, email: string) {
+  const { rows } = await ownerDb.query<{ tenantId: string; userId: string | null }>(
+    `select o.id as "tenantId",
+            (select u.id from member m join "user" u on u.id = m.user_id
+             where m.organization_id = o.id and m.role = 'owner' and lower(u.email) = lower($2)
+             limit 1) as "userId"
      from organization o where o.slug = $1`,
     [slug, email],
   );
-  return rows.length > 0 && !rows[0]!.ours;
+  const existing = rows[0];
+  if (existing && !existing.userId) throw new PilotSlugTakenError(slug, email);
+  return existing;
 }
 
-/**
- * Hotel piloto: os mesmos quartos, tarifas e reservas do demo, com nome próprio e a marca
- * aplicada pelo único escritor (`setTenantBrand`, conexão owner). Idempotente: o hotel só nasce
- * uma vez e a marca só é gravada (com audit) quando ainda não é a pedida. Se o slug já é de
- * outro dono, recusa antes de tudo: o seed não toma (nem marca) o hotel de ninguém.
- */
+/** O slug canônico recebe a planta do Líder. Pilotos com outros slugs usam o inventário demo. */
 export async function seedPilot(
   ownerDb: OwnerDb,
   options: SeedPilotOptions,
 ): Promise<SeedDemoResult & { brandChanged: boolean }> {
   const { brandKey, ...demo } = options;
-  if (await ownedBySomeoneElse(ownerDb, demo.slug, demo.email)) {
-    throw new PilotSlugTakenError(demo.slug, demo.email);
+  const existing = await findPilotOwner(ownerDb, demo.slug, demo.email);
+  let result: SeedDemoResult;
+  if (demo.slug === PILOT.slug) {
+    const hotel =
+      existing ??
+      (await registerHotel({
+        slug: demo.slug,
+        email: demo.email,
+        password: demo.password,
+        hotelName: demo.hotelName,
+        ownerName: demo.ownerName ?? PILOT.ownerName,
+      }));
+    const seeded = await seedLiderInventory(hotel.tenantId, hotel.userId!, demo.now ?? new Date());
+    if (seeded) demo.log?.('Inventário do Hotel Líder preparado com 48 apartamentos.');
+    result = { created: !existing, slug: demo.slug, email: demo.email };
+  } else {
+    result = await seedDemo(demo);
   }
-  const result = await seedDemo(demo);
   const current = await getPublicBrand(result.slug);
   if (current?.brand.key === brandKey) return { ...result, brandChanged: false };
   await setTenantBrand(ownerDb, { tenantSlug: result.slug, brandKey });

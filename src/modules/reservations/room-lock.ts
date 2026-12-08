@@ -1,8 +1,8 @@
 import type { TenantTx } from '@/server/db/tenant';
 
 /**
- * Serializa, por quarto, quem grava ocupação ativa nele (ou muda `room.active`), até o fim
- * da transação.
+ * Serializa até o fim da transação as escritas de ocupação ativa, a desativação e a troca
+ * de tipo de quarto.
  *
  * Sem isso, duas inserções concorrentes que se sobrepõem podem se enxergar como "em
  * andamento" na checagem da EXCLUDE e esperar uma pela outra: o Postgres resolve com

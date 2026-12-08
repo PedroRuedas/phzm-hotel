@@ -15,25 +15,32 @@ export interface TenantContext {
   userName: string;
   tenantId: string;
   role: Role;
-  tenant: { slug: string; name: string; status: TenantStatus; trialEndsAt: Date };
+  tenant: { slug: string; name: string; status: TenantStatus; trialEndsAt: Date; timezone: string };
   hotels: Array<{ slug: string; name: string }>;
   /** Marca do hotel; null (sem marca ou chave desconhecida) usa o tema do Phzm. */
   brand: HotelBrand | null;
 }
 
 /**
- * Contexto do hotel para o shell e as páginas de `/[tenantSlug]`. Memoizado por
+ * Contexto do hotel para o shell e as páginas de `/painel/[tenantSlug]`. Memoizado por
  * request (layout, página e metadata chamam com o mesmo slug e batem no banco uma vez).
  */
 export const getTenantContext = cache(async (slug: string): Promise<TenantContext> => {
   const requestHeaders = await headers();
-  return guardPage(`/${slug}`, async () => {
+  return guardPage(`/painel/${slug}`, async () => {
     const { userId, tenantId, role } = await requireMembership(requestHeaders, slug);
     const [tenant, hotels, user] = await Promise.all([
       withTenant(tenantId, (tx) =>
         tx.tenant.findUnique({
           where: { id: tenantId },
-          select: { slug: true, name: true, status: true, trialEndsAt: true, brandKey: true },
+          select: {
+            slug: true,
+            name: true,
+            status: true,
+            trialEndsAt: true,
+            timezone: true,
+            brandKey: true,
+          },
         }),
       ),
       listMyTenants(userId),

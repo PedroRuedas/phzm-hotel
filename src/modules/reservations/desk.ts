@@ -134,11 +134,13 @@ async function priceStays(tx: TenantTx, tenantId: string, input: ParsedInput): P
   return priced;
 }
 
-async function book(
+/** Escrita transacional compartilhada pelo balcão e pelo seed do piloto. */
+export async function bookDeskReservation(
   tx: TenantTx,
-  args: { tenantId: string; userId: string; code: string; input: ParsedInput },
+  args: { tenantId: string; userId: string; code: string; input: DeskReservationInput },
 ): Promise<{ reservationId: string; code: string }> {
-  const { tenantId, userId, code, input } = args;
+  const { tenantId, userId, code } = args;
+  const input = deskInput.parse(args.input);
   const priced = await priceStays(tx, tenantId, input);
 
   const first = input.stays[0]!;
@@ -243,7 +245,9 @@ export async function createDeskReservation(
   for (let attempt = 1; ; attempt++) {
     const code = nextCode();
     try {
-      return await withTenant(tenantId, (tx) => book(tx, { tenantId, userId, code, input }));
+      return await withTenant(tenantId, (tx) =>
+        bookDeskReservation(tx, { tenantId, userId, code, input }),
+      );
     } catch (error) {
       if (isUniqueViolationOn(error, RESERVATION_CODE_UNIQUE)) {
         if (attempt >= CODE_ATTEMPTS) throw new ReservationCodeExhaustedError();

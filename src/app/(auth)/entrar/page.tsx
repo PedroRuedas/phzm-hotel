@@ -11,6 +11,7 @@ import { SignInForm } from './sign-in-form';
 export const metadata: Metadata = {
   title: 'Entrar',
   description: 'Entre na recepção da sua pousada no Phzm Hotel.',
+  robots: { index: false, follow: false },
 };
 
 export default async function SignInPage({ searchParams }: PageProps<'/entrar'>) {

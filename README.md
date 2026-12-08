@@ -140,7 +140,7 @@ pnpm dev
 ```
 
 Entre em `APP_URL/entrar` com `demo@phzm.local` e a senha de `SEED_DEMO_PASSWORD` (padrão do
-`.env.example`: `demo-phzm-2026`); o hotel fica em `/pousada-demo`. As datas das reservas são
+`.env.example`: `demo-phzm-2026`); o hotel fica em `/painel/pousada-demo`. As datas das reservas são
 relativas a hoje, então o mapa nunca fica vazio. O seed é idempotente (chave: slug `pousada-demo`):
 rodar de novo não cria nada, e ele recusa rodar com `NODE_ENV=production` sem `--force`. Se o
 seed foi interrompido no meio, apague o hotel `pousada-demo` parcial (ou recrie o banco de
@@ -181,7 +181,7 @@ pnpm vitest run tests/unit/brands.test.ts  # contraste e distinção do vermelho
 ```
 
 Demonstração local, com o seed já rodado: `pnpm brand:set pousada-demo hotel-lider` e abra
-`/pousada-demo` (marca Hotel Líder: preto, verde-esmeralda e vermelho do brasão).
+`/painel/pousada-demo` (marca Hotel Líder: preto, verde-esmeralda e vermelho do brasão).
 
 Cada hotel com marca tem um login próprio em `/entrar/<slug>`, com a logo, as cores e o nome do
 hotel ("por Phzm Hotel" embaixo). Slug sem marca ou inexistente cai em `/entrar`.
@@ -197,7 +197,7 @@ demonstração e desenvolvimento; hotel real em produção segue a skill (seçã
 
 A senha é `SEED_PILOT_PASSWORD` (padrão `lider-phzm-2026`, só com banco local: localhost, 127.0.0.1 ou ::1). Se o slug
 `hotel-lider` já for de outro dono, o comando recusa e não aplica a marca. O comando
-imprime a URL e as credenciais.
+imprime as URLs de login e do painel (`/painel/hotel-lider`), além das credenciais.
 
 ## Variáveis de ambiente
 

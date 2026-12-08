@@ -49,7 +49,7 @@ test.beforeAll(async ({ browser, baseURL }) => {
   await page.getByLabel('E-mail').fill(OWNER.email);
   await page.getByLabel('Senha').fill(OWNER.password);
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page).toHaveURL(new RegExp(`/${SLUG}$`));
+  await expect(page).toHaveURL(new RegExp(`/painel/${SLUG}$`));
   await ctx.storageState({ path: STATE });
   await ctx.close();
 });
@@ -90,7 +90,7 @@ test('estadia mínima: aviso ao vivo no campo e recusa ao criar, sem sair da tel
   );
   const de = addDays(today, 10);
   await page.goto(
-    `/${SLUG}/reservas/nova?quarto=${seed.rooms.r102}&de=${de}&ate=${addDays(de, 2)}`,
+    `/painel/${SLUG}/reservas/nova?quarto=${seed.rooms.r102}&de=${de}&ate=${addDays(de, 2)}`,
   );
   const form = page.getByRole('form', { name: 'Nova reserva' });
   const saida = form.getByLabel('Saída');
@@ -99,13 +99,13 @@ test('estadia mínima: aviso ao vivo no campo e recusa ao criar, sem sair da tel
   await form.getByLabel('Nome do hóspede').fill('Otávio Reis');
   await form.getByRole('button', { name: 'Criar reserva' }).click();
   await expect(saida).toHaveAccessibleDescription(/Estadia mínima de 3 noites nessas datas/);
-  expect(new URL(page.url()).pathname).toBe(`/${SLUG}/reservas/nova`);
+  expect(new URL(page.url()).pathname).toBe(`/painel/${SLUG}/reservas/nova`);
 
   // Com 3 noites, passa: o preço aparece e a ficha abre.
   await saida.fill(addDays(de, 3));
   await expect(form.locator('[data-field="total"]')).toHaveText(/R\$\s900,00/);
   await form.getByRole('button', { name: 'Criar reserva' }).click();
-  await page.waitForURL(new RegExp(`/${SLUG}/reservas/[A-Z0-9]{6}$`));
+  await page.waitForURL(new RegExp(`/painel/${SLUG}/reservas/[A-Z0-9]{6}$`));
 });
 
 test('quarto já ocupado vindo do mapa: aviso no campo do quarto', async ({ page }) => {
@@ -120,7 +120,7 @@ test('quarto já ocupado vindo do mapa: aviso no campo do quarto', async ({ page
     nightly: 25000,
   });
   await page.goto(
-    `/${SLUG}/reservas/nova?quarto=${seed.rooms.r101}&de=${de}&ate=${addDays(de, 1)}`,
+    `/painel/${SLUG}/reservas/nova?quarto=${seed.rooms.r101}&de=${de}&ate=${addDays(de, 1)}`,
   );
   const quarto = page.getByRole('form', { name: 'Nova reserva' }).getByLabel('Quarto', {
     exact: true,
@@ -130,7 +130,7 @@ test('quarto já ocupado vindo do mapa: aviso no campo do quarto', async ({ page
 });
 
 test('ficha: nome de código desconhecido dá 404', async ({ page }) => {
-  await page.goto(`/${SLUG}/reservas/ZZZZZZ`);
+  await page.goto(`/painel/${SLUG}/reservas/ZZZZZZ`);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Não encontramos esta página');
 });
 
@@ -145,11 +145,11 @@ test('pela lista: busca por nome, abre a ficha e cancela com confirmação', asy
     checkOut: addDays(de, 2),
     nightly: 25000,
   });
-  await page.goto(`/${SLUG}/reservas`);
+  await page.goto(`/painel/${SLUG}/reservas`);
   await page.getByLabel('Buscar reserva').fill('lúcia');
   await page.getByRole('button', { name: 'Buscar' }).click();
   await page.getByRole('link', { name: /Lúcia Andrade/ }).click();
-  await page.waitForURL(new RegExp(`/${SLUG}/reservas/LUC123$`));
+  await page.waitForURL(new RegExp(`/painel/${SLUG}/reservas/LUC123$`));
 
   await expect(page.getByRole('region', { name: 'Estadia' })).toContainText(/R\$\s250,00/);
   await expect(page.getByText(/Flexível\. Cancelamento grátis até 1 dia antes/)).toBeVisible();
@@ -170,7 +170,7 @@ test.describe('celular', () => {
   test('cria uma reserva pelo formulário, sem rolagem lateral e com alvos de 44px', async ({
     page,
   }) => {
-    await page.goto(`/${SLUG}/reservas/nova`);
+    await page.goto(`/painel/${SLUG}/reservas/nova`);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Nova reserva');
     const form = page.getByRole('form', { name: 'Nova reserva' });
     await form.getByLabel('Tipo de quarto').selectOption({ label: 'Superior' });
@@ -183,7 +183,7 @@ test.describe('celular', () => {
     await expectMobileFriendly(page);
 
     await form.getByRole('button', { name: 'Criar reserva' }).click();
-    await page.waitForURL(new RegExp(`/${SLUG}/reservas/[A-Z0-9]{6}$`));
+    await page.waitForURL(new RegExp(`/painel/${SLUG}/reservas/[A-Z0-9]{6}$`));
     await expect(page.locator('[data-field="balance"]')).toHaveText(/R\$\s600,00/);
     await expect(page.getByRole('link', { name: /marta@example\.com/ })).toBeVisible();
     await expectMobileFriendly(page);

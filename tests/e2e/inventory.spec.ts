@@ -60,7 +60,7 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   await page.getByLabel('Senha').fill(OWNER.password);
   await page.getByLabel('Nome da pousada').fill(OWNER.hotel);
   await page.getByRole('button', { name: 'Criar minha conta' }).click();
-  await expect(page).toHaveURL(new RegExp(`/${SLUG}$`));
+  await expect(page).toHaveURL(new RegExp(`/painel/${SLUG}$`));
 
   // Tudo pelo celular, navegando só pela barra inferior (sem page.goto).
   await page.setViewportSize({ width: 390, height: 844 });
@@ -73,7 +73,7 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
     .getByRole('navigation', { name: 'Mais opções' })
     .getByRole('link', { name: 'Quartos', exact: true })
     .click();
-  await expect(page).toHaveURL(new RegExp(`/${SLUG}/quartos$`));
+  await expect(page).toHaveURL(new RegExp(`/painel/${SLUG}/quartos$`));
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Quartos');
 
   // Tipo de quarto: primeiro um preço inválido (erro inline), depois o certo.
@@ -126,7 +126,7 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   const tarifasLink = sheet.getByRole('link', { name: 'Tarifas' });
   expect((await tarifasLink.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await tarifasLink.click();
-  await expect(page).toHaveURL(new RegExp(`/${SLUG}/tarifas$`));
+  await expect(page).toHaveURL(new RegExp(`/painel/${SLUG}/tarifas$`));
   await expect(sheet).toBeHidden();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tarifas');
   await expect(more).toHaveClass(/text-primary/);
@@ -143,7 +143,7 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   // Prévia: sexta a R$ 320, quarta (dois dias antes) na base de R$ 250.
   const friday = nextFriday();
   const wednesday = addDays(friday, -2);
-  await page.goto(`/${SLUG}/tarifas?mes=${friday.slice(0, 7)}`);
+  await page.goto(`/painel/${SLUG}/tarifas?mes=${friday.slice(0, 7)}`);
   await expectMobileFriendly(page);
   await expect(page.locator(`[data-date="${friday}"]`)).toContainText('320');
 

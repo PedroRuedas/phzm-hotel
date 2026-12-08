@@ -604,6 +604,71 @@ async function otherType(h: Hotel, name: string, basePrice: number, maxOccupancy
 }
 
 describe('moveStay / previewMove', () => {
+  it('prices the move using the room type committed by a concurrent update', async () => {
+    const h = await hotel('concurrent-retype');
+    const origin = await newRoom(h);
+    const destination = await newRoom(h);
+    const suite = await otherType(h, 'Suíte', 40000);
+    const { stayId } = await book(h, origin, '2033-01-10', '2033-01-12');
+    const updater = new pg.Client(ownerUrl());
+    await updater.connect();
+    try {
+      await updater.query('begin');
+      // O inventário usa o mesmo lock para trocar o tipo. Segura a troca sem commit
+      // até o PostgreSQL indicar que moveStay está esperando por esta transação.
+      await updater.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        `room_occupancy:${destination}`,
+      ]);
+      await updater.query('update room set room_type_id = $1 where id = $2', [
+        suite.typeId,
+        destination,
+      ]);
+      const { rows: backend } = await updater.query<{ pid: number }>(
+        'select pg_backend_pid() as pid',
+      );
+      const { pid } = backend[0]!;
+      const move = moveStay(h.headers, h.slug, {
+        stayId,
+        roomId: destination,
+        checkIn: '2033-01-10',
+        checkOut: '2033-01-12',
+      });
+      // Registra o handler antes de esperar pelo lock, inclusive se moveStay falhar cedo.
+      const outcome = Promise.allSettled([move]);
+      try {
+        await expect
+          .poll(
+            async () => {
+              const { rows } = await owner.query<{ waiting: boolean }>(
+                `select exists (
+                 select 1 from pg_stat_activity
+                 where wait_event = 'advisory' and $1 = any(pg_blocking_pids(pid))
+               ) as waiting`,
+                [pid],
+              );
+              return rows[0]!.waiting;
+            },
+            { timeout: 2500 },
+          )
+          .toBe(true);
+        await updater.query('commit');
+      } finally {
+        await updater.query('rollback');
+        await outcome;
+      }
+      await move;
+    } finally {
+      await updater.end();
+    }
+
+    expect(await stayState(stayId)).toMatchObject({
+      room_id: destination,
+      rate_plan_id: suite.planId,
+      total: 80000,
+      r_total: 80000,
+    });
+  });
+
   it('shorten stay by one night on same room succeeds and lowers total', async () => {
     const h = await hotel('shorten');
     const room = await newRoom(h);

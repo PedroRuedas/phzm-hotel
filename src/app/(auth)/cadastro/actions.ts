@@ -81,5 +81,5 @@ export async function signupAction(_prev: SignupState, formData: FormData): Prom
     console.error('signupAction: conta criada, mas o login automático falhou', error);
     signedIn = false;
   }
-  redirect(signedIn ? `/${slug}` : '/entrar?conta-criada=1');
+  redirect(signedIn ? `/painel/${slug}` : '/entrar?conta-criada=1');
 }

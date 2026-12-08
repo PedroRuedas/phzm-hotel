@@ -64,7 +64,7 @@ Tokens em OKLCH, no formato de `globals.css`: `oklch(L C H)`. A lista fechada é
 Todo hotel com marca ganha `/entrar/<slug>` sem código novo: logo grande na lateral preta,
 "Bem-vindo à recepção do <displayName>.", "por Phzm Hotel" embaixo, as cores da marca e o
 mesmo `SignInForm` (sem o convite ao teste grátis). Depois de entrar, membro do hotel vai para
-`/<slug>`; os demais seguem o destino normal.
+`/painel/<slug>`; os demais seguem o destino normal.
 
 - A página lê a marca por `getPublicBrand` (`src/modules/tenants/public-brand.ts`), sem sessão.
   Ela devolve só `{ tenantName, brand }`. Slug fora do formato, inexistente, sem marca ou com

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { translateReservationError } from '@/app/(app)/[tenantSlug]/mapa/_lib/reservation-action';
-import { translateDeskError } from '@/app/(app)/[tenantSlug]/reservas/_lib/desk-action';
-import { minStayMessage } from '@/app/(app)/[tenantSlug]/reservas/_lib/messages';
+import { translateReservationError } from '@/app/(app)/painel/[tenantSlug]/mapa/_lib/reservation-action';
+import { translateDeskError } from '@/app/(app)/painel/[tenantSlug]/reservas/_lib/desk-action';
+import { minStayMessage } from '@/app/(app)/painel/[tenantSlug]/reservas/_lib/messages';
 import { MinStayError, ReservationConflictError } from '@/modules/reservations/shared';
 
 describe('translateReservationError (mapa)', () => {

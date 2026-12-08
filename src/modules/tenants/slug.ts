@@ -3,6 +3,7 @@ const MAX_SLUG_LENGTH = 48;
 const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'api',
   'app',
+  'painel',
   'entrar',
   'cadastro',
   'admin',

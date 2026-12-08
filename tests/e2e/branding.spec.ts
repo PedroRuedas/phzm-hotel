@@ -51,7 +51,7 @@ async function signUp(page: Page, owner: typeof BRANDED): Promise<void> {
   await page.getByLabel('Senha').fill(owner.password);
   await page.getByLabel('Nome da pousada').fill(owner.hotel);
   await page.getByRole('button', { name: 'Criar minha conta' }).click();
-  await expect(page).toHaveURL(new RegExp(`/${owner.slug}$`));
+  await expect(page).toHaveURL(new RegExp(`/painel/${owner.slug}$`));
 }
 
 async function freshPage(browser: Browser, baseURL: string | undefined): Promise<Page> {
@@ -121,17 +121,28 @@ test.afterAll(async () => {
 });
 
 test('desktop: lateral com a logo do hotel, cores da marca e favicon', async ({ page }) => {
-  await page.goto(`/${BRANDED.slug}`);
+  await page.goto(`/painel/${BRANDED.slug}`);
   const sidebar = page.locator('aside');
 
   await expect(sidebar.getByRole('img', { name: hotelLider.logo.alt })).toBeVisible();
   await expect(sidebar.getByText('por Phzm Hotel')).toBeVisible();
+  await expect(sidebar.getByText('Painel de gestão')).toBeVisible();
+  await expect(page).toHaveTitle('Painel · Hoje · Hotel Líder');
+  await expect(page.getByRole('heading', { name: 'Chegadas' })).toBeVisible();
+  await expect(page.getByText('Nenhuma prevista hoje', { exact: true })).toHaveCount(2);
+  await expect(page.getByText('Nenhum pendente', { exact: true })).toBeVisible();
   // O monograma "P" do BrandMark do Phzm sai da lateral.
   await expect(sidebar.getByText('P', { exact: true })).toHaveCount(0);
 
   expect(await rootVar(page, '--primary')).toBe(hotelLider.light.primary);
   // Só o ícone da marca: nenhum favicon do Phzm competindo com ele.
   expect(await iconHrefs(page)).toEqual([hotelLider.icon]);
+
+  await sidebar.getByRole('link', { name: 'Mapa' }).click();
+  await expect(page).toHaveTitle('Painel · Mapa · Hotel Líder');
+  const publicLink = page.getByRole('link', { name: 'Ver vitrine pública' });
+  await expect(publicLink).toHaveAttribute('href', `/${BRANDED.slug}`);
+  await expect(publicLink).toHaveAttribute('target', '_blank');
 });
 
 test('favicon: login do hotel só com o da marca; /entrar com o do Phzm', async ({
@@ -151,11 +162,17 @@ test('celular: logo no cabeçalho e a folha "Mais" (portal) com as cores da marc
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   // Quartos fica na folha "Mais": o item ativo lá dentro usa a cor primária.
-  await page.goto(`/${BRANDED.slug}/quartos`);
+  await page.goto(`/painel/${BRANDED.slug}/quartos`);
 
-  await expect(
-    page.locator('header').getByRole('img', { name: hotelLider.logo.alt }),
-  ).toBeVisible();
+  const mobileHeader = page.getByRole('banner').filter({ hasText: 'Painel de gestão' });
+  await expect(mobileHeader.getByRole('img', { name: hotelLider.logo.alt })).toHaveCSS(
+    'mix-blend-mode',
+    'lighten',
+  );
+  await expect(mobileHeader.getByRole('link', { name: 'Ver vitrine pública' })).toHaveCSS(
+    'height',
+    '44px',
+  );
 
   await page
     .getByRole('navigation', { name: 'Navegação rápida' })
@@ -163,6 +180,10 @@ test('celular: logo no cabeçalho e a folha "Mais" (portal) com as cores da marc
     .click();
   const sheet = page.getByRole('dialog', { name: 'Mais opções' });
   await expect(sheet).toBeVisible();
+  const publicLink = sheet.getByRole('link', { name: 'Ver vitrine pública' });
+  await expect(publicLink).toHaveAttribute('href', `/${BRANDED.slug}`);
+  await expect(publicLink).toHaveAttribute('target', '_blank');
+  await expect(publicLink).toHaveCSS('min-height', '48px');
 
   const active = sheet.getByRole('link', { name: 'Quartos' });
   const activeColor = await active.evaluate((el) => getComputedStyle(el).color);
@@ -174,7 +195,7 @@ test('celular: logo no cabeçalho e a folha "Mais" (portal) com as cores da marc
 
 test('modo escuro: a marca vence o .dark de globals.css', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
-  await page.goto(`/${BRANDED.slug}`);
+  await page.goto(`/painel/${BRANDED.slug}`);
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
   expect(await rootVar(page, '--primary')).toBe(hotelLider.dark.primary);
 });
@@ -193,7 +214,7 @@ test('hotel sem marca continua com o BrandMark e o tema do Phzm', async ({ brows
 });
 
 test('ao sair, /entrar volta ao tema do Phzm', async ({ page }) => {
-  await page.goto(`/${BRANDED.slug}`);
+  await page.goto(`/painel/${BRANDED.slug}`);
   expect(await rootVar(page, '--primary')).toBe(hotelLider.light.primary);
 
   await page.locator('aside').getByRole('button', { name: 'Sair' }).click();
@@ -218,18 +239,23 @@ test('/entrar/<slug> com marca: logo, cores e nome do hotel; o login leva ao hot
   await page.getByLabel('E-mail').fill(BRANDED.email);
   await page.getByLabel('Senha').fill(BRANDED.password);
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page).toHaveURL(new RegExp(`/${BRANDED.slug}$`));
+  await expect(page).toHaveURL(new RegExp(`/painel/${BRANDED.slug}$`));
   await expect(page.locator('aside').getByRole('img', { name: hotelLider.logo.alt })).toBeVisible();
   await expect(page).toHaveTitle(new RegExp(hotelLider.displayName));
   await page.context().close();
 });
 
-test('/entrar/<slug> sem marca ou inexistente redireciona para /entrar', async ({
+test('/entrar/<slug> sem marca mantém o hotel e slug inexistente redireciona para /entrar', async ({
   browser,
   baseURL,
 }) => {
   const page = await freshPage(browser, baseURL);
-  for (const slug of [PLAIN.slug, 'nao-existe', 'Fora-Do-Formato']) {
+  await page.goto(`/${PLAIN.slug}`);
+  await page.getByRole('link', { name: 'Acesso administrativo do hotel' }).click();
+  await expect(page).toHaveURL(new RegExp(`/entrar/${PLAIN.slug}$`));
+  await expect(page.getByRole('heading', { name: 'Área do hotel' })).toBeVisible();
+  await expect(page.getByRole('img', { name: hotelLider.logo.alt })).toHaveCount(0);
+  for (const slug of ['nao-existe', 'Fora-Do-Formato']) {
     await page.goto(`/entrar/${slug}`);
     await expect(page).toHaveURL(/\/entrar$/);
     await expect(page.getByRole('img', { name: hotelLider.logo.alt })).toHaveCount(0);

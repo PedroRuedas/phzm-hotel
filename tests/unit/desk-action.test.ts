@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
-import { FormInputError } from '@/app/(app)/[tenantSlug]/_lib/settings-action';
+import { FormInputError } from '@/app/(app)/painel/[tenantSlug]/_lib/settings-action';
 import {
   readDeskReservation,
   readPayment,
   translateDeskError,
-} from '@/app/(app)/[tenantSlug]/reservas/_lib/desk-action';
+} from '@/app/(app)/painel/[tenantSlug]/reservas/_lib/desk-action';
 import type { LocalDate } from '@/lib/dates';
 import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
 import { MinStayError } from '@/modules/reservations/shared';

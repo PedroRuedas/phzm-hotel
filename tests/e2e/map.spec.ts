@@ -51,7 +51,7 @@ test.beforeAll(async ({ browser, baseURL }) => {
   await page.getByLabel('E-mail').fill(OWNER.email);
   await page.getByLabel('Senha').fill(OWNER.password);
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page).toHaveURL(new RegExp(`/${SLUG}$`));
+  await expect(page).toHaveURL(new RegExp(`/painel/${SLUG}$`));
   await ctx.storageState({ path: STATE });
   await ctx.close();
 });
@@ -105,7 +105,7 @@ test.describe('desktop', () => {
   test('arrastar a barra para o 102 mostra a diferença e, confirmado, a barra muda', async ({
     page,
   }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Mapa');
     const lucia = bar(page, IN_101);
     await expect(lucia).toBeVisible();
@@ -124,7 +124,7 @@ test.describe('desktop', () => {
   });
 
   test('Esc durante o arrastar desiste: sem diálogo e a barra fica no 101', async ({ page }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await expect(lucia).toBeVisible();
     const box = (await lucia.boundingBox())!;
@@ -144,7 +144,7 @@ test.describe('desktop', () => {
   });
 
   test('soltar a barra fora de qualquer quarto desiste: sem diálogo', async ({ page }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await expect(lucia).toBeVisible();
     const heading = (await page.getByRole('heading', { level: 1 }).boundingBox())!;
@@ -157,18 +157,18 @@ test.describe('desktop', () => {
   });
 
   test('um clique simples numa faixa vazia não abre "Nova reserva"', async ({ page }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await expect(lucia).toBeVisible();
     const spot = await laneCenter(page, '102', lucia);
     await page.mouse.click(spot.x, spot.y);
     // Dá tempo a uma navegação que (não) aconteceria.
     await page.waitForTimeout(500);
-    expect(new URL(page.url()).pathname).toBe(`/${SLUG}/mapa`);
+    expect(new URL(page.url()).pathname).toBe(`/painel/${SLUG}/mapa`);
   });
 
   test('arrastar por dias vazios abre "Nova reserva" com quarto e datas', async ({ page }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await expect(lucia).toBeVisible();
     const spot = await laneCenter(page, '102', lucia);
@@ -187,7 +187,7 @@ test.describe('desktop', () => {
   test('faixa vazia no 102 → nova reserva → ficha → pago em dinheiro → barra "paga" no mapa', async ({
     page,
   }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     const spot = await laneCenter(page, '102', bar(page, IN_101));
     const dayWidth = (await page.locator('[data-lane="102"]').boundingBox())!.width / 14;
     await page.mouse.move(spot.x, spot.y);
@@ -212,7 +212,7 @@ test.describe('desktop', () => {
     await expect(form.locator('[data-field="total"]')).toHaveText(total);
     await form.getByRole('button', { name: 'Criar reserva' }).click();
 
-    await page.waitForURL(new RegExp(`/${SLUG}/reservas/[A-Z0-9]{6}$`));
+    await page.waitForURL(new RegExp(`/painel/${SLUG}/reservas/[A-Z0-9]{6}$`));
     const code = page.url().split('/').at(-1)!;
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Reserva ${code}`);
     await expect(page.locator('[data-field="balance"]')).toHaveText(total);
@@ -226,7 +226,7 @@ test.describe('desktop', () => {
     await expect(page.locator('[data-field="balance"]')).toHaveText(/R\$\s0,00/);
     await expect(page.getByRole('region', { name: 'Pagamentos' })).toContainText('Dinheiro');
 
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     const paid = bar(page, /Rafael Teixeira.*Quarto 102.*pago/);
     await expect(paid).toBeVisible();
     // Saldo em aberto desenha a borda tracejada; paga, a borda é contínua.
@@ -243,7 +243,7 @@ test.describe('desktop', () => {
       checkOut,
       nightly: 30000,
     });
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await dragTo(page, lucia, await laneCenter(page, '102', lucia));
 
@@ -258,7 +258,7 @@ test.describe('desktop', () => {
   test('quarto ocupado entre a prévia e a confirmação: mensagem, barra volta e mapa recarrega', async ({
     page,
   }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await dragTo(page, lucia, await laneCenter(page, '102', lucia));
     const dialog = page.getByRole('dialog', { name: 'Mover reserva' });
@@ -278,7 +278,7 @@ test.describe('desktop', () => {
   });
 
   test('criar um bloqueio no 101 o mostra hachurado; depois ele sai', async ({ page }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     await page.getByRole('button', { name: 'Bloquear quarto' }).click();
     const dialog = page.getByRole('dialog', { name: 'Bloquear quarto' });
     await dialog.getByLabel('Quarto').selectOption({ label: '101' });
@@ -307,7 +307,7 @@ test.describe('desktop', () => {
       endDate: addDays(today, 2),
       kind: 'EXTERNAL',
     });
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     await bar(page, /Calendário externo.*Quarto 102/).click();
     const details = page.getByRole('dialog', { name: /Calendário externo/ });
     await expect(details).toBeVisible();
@@ -315,7 +315,7 @@ test.describe('desktop', () => {
   });
 
   test('pelo teclado: "Mover" abre o diálogo com quarto e datas editáveis', async ({ page }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     const lucia = bar(page, IN_101);
     await lucia.focus();
     await page.keyboard.press('Enter');
@@ -339,7 +339,7 @@ test.describe('desktop', () => {
   });
 
   test('cancelar pede confirmação, aceita motivo e tira a reserva do mapa', async ({ page }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     await bar(page, IN_101).click();
     await page
       .getByRole('dialog', { name: LUCIA })
@@ -372,9 +372,8 @@ test.describe('celular', () => {
   test('a lista do dia mostra a chegada com "Mover", que muda de quarto pela folha', async ({
     page,
   }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa?de=${checkIn}`);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Mapa');
-    await page.getByLabel('Dia', { exact: true }).fill(checkIn);
     const arrivals = page.getByRole('region', { name: 'Chegadas' });
     const item = arrivals.getByRole('listitem').filter({ hasText: 'Lúcia Andrade' });
     await expect(item).toBeVisible();
@@ -395,7 +394,7 @@ test.describe('celular', () => {
   });
 
   test('por quarto, e "Bloquear" abre uma folha', async ({ page }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/painel/${SLUG}/mapa`);
     await page.getByRole('tab', { name: 'Por quarto' }).click();
     const room = page.getByRole('region', { name: 'Quarto 101' });
     await expect(room.getByText('Lúcia Andrade')).toBeVisible();

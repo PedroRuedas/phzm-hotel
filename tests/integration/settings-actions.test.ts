@@ -28,12 +28,12 @@ import {
   setRoomActiveAction,
   updateRoomAction,
   updateRoomTypeAction,
-} from '@/app/(app)/[tenantSlug]/quartos/actions';
+} from '@/app/(app)/painel/[tenantSlug]/quartos/actions';
 import {
   addHolidayAction,
   createPriceRuleAction,
   deletePriceRuleAction,
-} from '@/app/(app)/[tenantSlug]/tarifas/actions';
+} from '@/app/(app)/painel/[tenantSlug]/tarifas/actions';
 import { notFound } from 'next/navigation';
 
 import { RoomHasFutureStaysError, RoomTypeInUseError } from '@/modules/inventory/inventory';
@@ -112,8 +112,8 @@ describe('actions de quartos e tarifas', () => {
       [tenantId],
     );
     expect(rows).toEqual([{ base_price: 25000, base_occupancy: 2, max_occupancy: 3 }]);
-    expect(revalidatePath).toHaveBeenCalledWith(`/${slug}/quartos`);
-    expect(revalidatePath).toHaveBeenCalledWith(`/${slug}/tarifas`);
+    expect(revalidatePath).toHaveBeenCalledWith(`/painel/${slug}/quartos`);
+    expect(revalidatePath).toHaveBeenCalledWith(`/painel/${slug}/tarifas`);
   });
 
   it('erros do Zod do serviço e nome duplicado viram mensagens em pt-BR por campo', async () => {

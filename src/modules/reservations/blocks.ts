@@ -9,7 +9,7 @@ import { diffDays, fromDbDate, toDbDate, type LocalDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
-import { withTenant } from '@/server/db/tenant';
+import { withTenant, type TenantTx } from '@/server/db/tenant';
 
 import { occupy } from './occupancy';
 import { lockRooms } from './room-lock';
@@ -75,49 +75,62 @@ export async function createBlock(
   const input = blockInput.parse(rawInput);
   try {
     return await withTenant(tenantId, async (tx) => {
-      const room = await tx.room.findFirst({
-        where: { id: input.roomId, tenantId },
-        select: { id: true },
-      });
-      if (!room) throw new NotFoundError();
-      // Contrato de `occupy`: o dono (bloqueio) existe antes, com quarto e datas idênticos.
-      const block = await tx.block.create({
-        data: {
-          tenantId,
-          roomId: input.roomId,
-          kind: 'MAINTENANCE',
-          startDate: toDbDate(input.startDate),
-          endDate: toDbDate(input.endDate),
-          reason: input.reason ?? null,
-          createdByUserId: userId,
-        },
-        select: { id: true },
-      });
-      await occupy(tx, {
-        tenantId,
-        roomId: input.roomId,
-        startDate: input.startDate,
-        endDate: input.endDate,
-        kind: 'BLOCK',
-        blockId: block.id,
-      });
-      await recordAudit(tx, {
-        actorUserId: userId,
-        action: 'block.created',
-        entity: 'block',
-        entityId: block.id,
-        metadata: {
-          roomId: input.roomId,
-          startDate: input.startDate,
-          endDate: input.endDate,
-          reason: input.reason ?? null,
-        },
-      });
-      return { blockId: block.id };
+      return writeMaintenanceBlock(tx, { tenantId, userId, input });
     });
   } catch (error) {
     throw mapConflict(error);
   }
+}
+
+/** Grava o bloqueio, a ocupação e a auditoria em uma transação já aberta. */
+export async function writeMaintenanceBlock(
+  tx: TenantTx,
+  {
+    tenantId,
+    userId,
+    input: rawInput,
+  }: { tenantId: string; userId: string; input: CreateBlockInput },
+): Promise<{ blockId: string }> {
+  const input = blockInput.parse(rawInput);
+  const room = await tx.room.findFirst({
+    where: { id: input.roomId, tenantId },
+    select: { id: true },
+  });
+  if (!room) throw new NotFoundError();
+  // Contrato de `occupy`: o dono (bloqueio) existe antes, com quarto e datas idênticos.
+  const block = await tx.block.create({
+    data: {
+      tenantId,
+      roomId: input.roomId,
+      kind: 'MAINTENANCE',
+      startDate: toDbDate(input.startDate),
+      endDate: toDbDate(input.endDate),
+      reason: input.reason ?? null,
+      createdByUserId: userId,
+    },
+    select: { id: true },
+  });
+  await occupy(tx, {
+    tenantId,
+    roomId: input.roomId,
+    startDate: input.startDate,
+    endDate: input.endDate,
+    kind: 'BLOCK',
+    blockId: block.id,
+  });
+  await recordAudit(tx, {
+    actorUserId: userId,
+    action: 'block.created',
+    entity: 'block',
+    entityId: block.id,
+    metadata: {
+      roomId: input.roomId,
+      startDate: input.startDate,
+      endDate: input.endDate,
+      reason: input.reason ?? null,
+    },
+  });
+  return { blockId: block.id };
 }
 
 /**

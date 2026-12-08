@@ -55,35 +55,35 @@ const SHAPES = {
 
 const MODULES = {
   equipe: {
-    load: () => import('@/app/(app)/[tenantSlug]/equipe/actions'),
+    load: () => import('@/app/(app)/painel/[tenantSlug]/equipe/actions'),
     shape: 'invite',
     role: 'front_desk',
     permission: 'members.manage',
     denied: 'Você não tem permissão para convidar com esse papel.',
   },
   quartos: {
-    load: () => import('@/app/(app)/[tenantSlug]/quartos/actions'),
+    load: () => import('@/app/(app)/painel/[tenantSlug]/quartos/actions'),
     shape: 'result',
     role: 'front_desk',
     permission: 'settings.manage',
     denied: NO_SETTINGS,
   },
   tarifas: {
-    load: () => import('@/app/(app)/[tenantSlug]/tarifas/actions'),
+    load: () => import('@/app/(app)/painel/[tenantSlug]/tarifas/actions'),
     shape: 'result',
     role: 'front_desk',
     permission: 'settings.manage',
     denied: NO_SETTINGS,
   },
   mapa: {
-    load: () => import('@/app/(app)/[tenantSlug]/mapa/actions'),
+    load: () => import('@/app/(app)/painel/[tenantSlug]/mapa/actions'),
     shape: 'result',
     role: 'housekeeping',
     permission: 'reservations.write',
     denied: NO_RESERVATIONS,
   },
   reservas: {
-    load: () => import('@/app/(app)/[tenantSlug]/reservas/actions'),
+    load: () => import('@/app/(app)/painel/[tenantSlug]/reservas/actions'),
     shape: 'result',
     role: 'housekeeping',
     permission: 'reservations.write',
@@ -91,7 +91,7 @@ const MODULES = {
   },
 } as const;
 
-const TENANT_APP = path.resolve(__dirname, '../../src/app/(app)/[tenantSlug]');
+const TENANT_APP = path.resolve(__dirname, '../../src/app/(app)/painel/[tenantSlug]');
 
 /** Segmentos (relativos ao hotel) que têm um `actions.ts`, em qualquer profundidade. */
 function actionModulesOnDisk(dir = TENANT_APP, prefix = ''): string[] {

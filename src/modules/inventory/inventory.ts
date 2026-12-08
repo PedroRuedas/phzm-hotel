@@ -63,9 +63,6 @@ async function assertNoFutureStays(
   roomId: string,
   reason: RoomHasFutureStaysReason,
 ) {
-  // Mesmo lock de occupy/reshape: um occupy em andamento termina antes da contagem, e um
-  // que chegue depois espera esta transação e então vê o quarto inativo (RoomInactiveError).
-  await lockRooms(tx, [roomId]);
   const tenant = await tx.tenant.findFirst({
     where: { id: tenantId },
     select: { timezone: true },
@@ -304,6 +301,9 @@ export async function updateRoom(
   const patch = definedOnly(parsed);
   await mapUnique(ROOM_DUPLICATE, () =>
     withTenant(tenantId, async (tx) => {
+      // Serializa com a ocupação e a precificação da mudança antes de decidir
+      // se o tipo enviado coincide com o tipo atual do quarto.
+      if (active === false || patch.roomTypeId !== undefined) await lockRooms(tx, [id]);
       const current = await tx.room.findFirst({
         where: { id, tenantId },
         select: { id: true, roomTypeId: true },

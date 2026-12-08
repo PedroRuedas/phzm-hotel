@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { BOTTOM_BAR_LIMIT, bottomBarFor } from '@/app/(app)/[tenantSlug]/_shell/nav-items';
+import { BOTTOM_BAR_LIMIT, bottomBarFor } from '@/app/(app)/painel/[tenantSlug]/_shell/nav-items';
 
 const keys = (items: Array<{ key: string }>) => items.map((i) => i.key);
 
