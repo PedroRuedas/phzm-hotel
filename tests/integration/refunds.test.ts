@@ -372,13 +372,13 @@ describe('cancelReservation com reembolso', () => {
     expect(cancelled!.metadata).toMatchObject({ refundAmount: 3000, byHotel: true });
   });
 
-  it('Não reembolsável, pelo hóspede: cancela sem estorno', async () => {
+  it('Não reembolsável, pelo hóspede (confirmado na ficha): cancela sem estorno', async () => {
     const h = await hotel('nr');
     const { reservationId } = await booked(h, { policy: CANCELLATION_TEMPLATES.NON_REFUNDABLE });
     const result = await cancelReservation(
       h.desk,
       h.slug,
-      { reservationId },
+      { reservationId, expectedRefund: 0 },
       { now: () => daysBefore(30) },
     );
     expect(result).toEqual({ refundAmount: 0, refund: 'none' });
@@ -637,6 +637,31 @@ describe('reembolso confirmado na tela (expectedRefund)', () => {
     await expectUntouched(h, reservationId);
   });
 
+  it('reserva paga Não reembolsável sem expectedRefund (mapa) é recusada: o dinheiro não some calado', async () => {
+    const h = await hotel('mapa-nr');
+    const { reservationId } = await booked(h, { policy: CANCELLATION_TEMPLATES.NON_REFUNDABLE });
+    const error = await cancelReservation(
+      h.manager,
+      h.slug,
+      { reservationId },
+      { now: () => daysBefore(10) },
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RefundChangedError);
+    expect((error as RefundChangedError).amount).toBe(0);
+    await expectUntouched(h, reservationId);
+  });
+
+  it('reserva sem nada pago sem expectedRefund (mapa) ainda cancela', async () => {
+    const h = await hotel('mapa-zero');
+    const { reservationId } = await booked(h, {
+      paid: 0,
+      policy: CANCELLATION_TEMPLATES.NON_REFUNDABLE,
+    });
+    const result = await cancelReservation(h.desk, h.slug, { reservationId });
+    expect(result).toEqual({ refundAmount: 0, refund: 'none' });
+    expect((await state(reservationId)).status).toBe('CANCELLED');
+  });
+
   it('valor confirmado mas o calculado caiu para 0: recusa e nada gravado', async () => {
     const h = await hotel('caiu-zero');
     const { reservationId } = await booked(h, { policy: CANCELLATION_TEMPLATES.NON_REFUNDABLE });
@@ -690,7 +715,7 @@ describe('como o reembolso foi decidido fica gravado', () => {
     const result = await cancelReservation(
       h.manager,
       h.slug,
-      { reservationId },
+      { reservationId, expectedRefund: 0 },
       { now: () => daysBefore(30) },
     );
     expect(result).toEqual({ refundAmount: 0, refund: 'none' });

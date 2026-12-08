@@ -332,6 +332,8 @@ export async function moveStay(
  *
  * Reembolso maior que zero só sai confirmado: `expectedRefund` ausente ou diferente do valor
  * calculado agora → `RefundChangedError`, antes de qualquer escrita (vale para os dois papéis).
+ * Reserva com pago líquido acima de zero também exige `expectedRefund`, mesmo com reembolso 0:
+ * o mapa (que não manda o valor) encaminha para a ficha.
  */
 export async function cancelReservation(
   headers: Headers,
@@ -354,7 +356,7 @@ export async function cancelReservation(
       if (!CHANGEABLE.includes(reservation.status)) {
         throw new InvalidTransitionError(reservation.status, 'CANCELLED');
       }
-      const { refund, policyUnreadable } = await quoteRefund(
+      const { paid, refund, policyUnreadable } = await quoteRefund(
         tx,
         tenantId,
         reservationId,
@@ -362,10 +364,12 @@ export async function cancelReservation(
         now,
       );
       // Antes da primeira escrita: o valor que vai sair é exatamente o que foi confirmado.
-      // Sem confirmação (mapa) só passa quando não há reembolso; com confirmação, tem de bater,
-      // inclusive quando o reembolso caiu para 0 depois que a ficha mostrou um valor.
+      // Sem confirmação (mapa) só passa quando nada foi pago: com dinheiro na reserva, mesmo
+      // com reembolso 0 (o hotel fica com tudo), a decisão é na ficha, que mostra o valor e
+      // oferece "Cancelado pelo hotel". Com confirmação, tem de bater, inclusive quando o
+      // reembolso caiu para 0 depois que a ficha mostrou um valor.
       const confirmedMismatch = expectedRefund !== undefined && expectedRefund !== refund.amount;
-      const unconfirmed = expectedRefund === undefined && refund.amount > 0;
+      const unconfirmed = expectedRefund === undefined && (refund.amount > 0 || paid > 0);
       if (confirmedMismatch || unconfirmed) {
         throw new RefundChangedError(refund.amount);
       }
