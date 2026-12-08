@@ -86,17 +86,13 @@ export function navItemsFor(role: Role): NavItem[] {
 export const BOTTOM_BAR_LIMIT = 5;
 
 /**
- * Divide o menu do papel entre a barra inferior e a folha "Mais". A barra só leva itens
- * disponíveis, na ordem do menu: todos, se couberem e não houver mais nada; senão os 4
- * primeiros e o "Mais". A folha lista o resto dos disponíveis e, depois, os "em breve".
+ * Reserva um lugar para "Mais", que contém o link da vitrine pública. A folha lista o
+ * resto dos itens disponíveis e, depois, os "em breve".
  */
 export function bottomBarFor(role: Role): { bar: NavItem[]; more: NavItem[] } {
   const items = navItemsFor(role);
   const available = items.filter((item) => item.available);
   const soon = items.filter((item) => !item.available);
-  if (soon.length === 0 && available.length <= BOTTOM_BAR_LIMIT) {
-    return { bar: available, more: [] };
-  }
   const slots = BOTTOM_BAR_LIMIT - 1;
   return { bar: available.slice(0, slots), more: [...available.slice(slots), ...soon] };
 }

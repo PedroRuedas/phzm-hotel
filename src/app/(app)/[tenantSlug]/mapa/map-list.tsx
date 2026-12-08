@@ -68,14 +68,21 @@ function Item({ bar, room, actions }: { bar: MapBar; room?: MapRoom; actions: Ac
           {dates}, reserva {r.code}, {balanceLabel(r.balance)}
         </p>
       </div>
+      <Button
+        type="button"
+        variant="outline"
+        data-occupancy={bar.occupancyId}
+        onClick={() => actions.onOpen(bar)}
+      >
+        Detalhes
+        <span className="sr-only">
+          {' '}
+          da reserva {r.code} de {r.guestName}
+        </span>
+      </Button>
       {changeable ? (
         <div className="grid grid-cols-2 gap-3">
-          <Button
-            type="button"
-            variant="outline"
-            data-occupancy={bar.occupancyId}
-            onClick={() => actions.onMove(bar)}
-          >
+          <Button type="button" variant="outline" onClick={() => actions.onMove(bar)}>
             Mover
           </Button>
           <Button type="button" variant="destructive" onClick={() => actions.onCancel(bar)}>

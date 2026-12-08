@@ -15,7 +15,7 @@ export interface TenantContext {
   userName: string;
   tenantId: string;
   role: Role;
-  tenant: { slug: string; name: string; status: TenantStatus; trialEndsAt: Date };
+  tenant: { slug: string; name: string; status: TenantStatus; trialEndsAt: Date; timezone: string };
   hotels: Array<{ slug: string; name: string }>;
   /** Marca do hotel; null (sem marca ou chave desconhecida) usa o tema do Phzm. */
   brand: HotelBrand | null;
@@ -33,7 +33,14 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
       withTenant(tenantId, (tx) =>
         tx.tenant.findUnique({
           where: { id: tenantId },
-          select: { slug: true, name: true, status: true, trialEndsAt: true, brandKey: true },
+          select: {
+            slug: true,
+            name: true,
+            status: true,
+            trialEndsAt: true,
+            timezone: true,
+            brandKey: true,
+          },
         }),
       ),
       listMyTenants(userId),

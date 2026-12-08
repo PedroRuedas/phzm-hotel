@@ -13,7 +13,7 @@ import {
   TriangleAlert,
   Users,
 } from 'lucide-react';
-import { unstable_rethrow } from 'next/navigation';
+import { unstable_rethrow, useRouter } from 'next/navigation';
 import { type FormEvent, useEffect, useId, useRef, useState, useTransition } from 'react';
 
 import { describePolicy } from '@/app/(app)/[tenantSlug]/reservas/_lib/policy-text';
@@ -36,6 +36,7 @@ import { type DepositPolicy, depositFor } from '@/modules/settings/deposit';
 
 import type { BookingField } from './_lib/errors';
 import { nightsLabel, peopleLabel, stayDate, whatsappLink } from './_lib/format';
+import { ADULT_OPTIONS, CHILD_OPTIONS, normalizeGuestSelection } from './_lib/guest-options';
 import { createReservationAction, searchAction, type SearchActionResult } from './actions';
 import { PixPageSkeleton, SearchResultsSkeleton } from './public-skeletons';
 
@@ -66,15 +67,6 @@ interface Query {
   children: string;
 }
 
-const ADULT_OPTIONS = Array.from({ length: 10 }, (_, i) => ({
-  value: String(i + 1),
-  label: i === 0 ? '1 adulto' : `${i + 1} adultos`,
-}));
-const CHILD_OPTIONS = Array.from({ length: 7 }, (_, i) => ({
-  value: String(i),
-  label: i === 0 ? 'Nenhuma' : i === 1 ? '1 criança' : `${i} crianças`,
-}));
-
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 function initialQuery(
@@ -83,15 +75,10 @@ function initialQuery(
 ): Query {
   const checkIn = initial.checkIn && DATE.test(initial.checkIn) ? initial.checkIn : '';
   const checkOut = initial.checkOut && DATE.test(initial.checkOut) ? initial.checkOut : '';
-  const adults = ADULT_OPTIONS.some((o) => o.value === initial.adults) ? initial.adults! : '2';
-  const children = CHILD_OPTIONS.some((o) => o.value === initial.children)
-    ? initial.children!
-    : '0';
   return {
     checkIn: checkIn && checkIn >= today ? checkIn : '',
     checkOut,
-    adults,
-    children,
+    ...normalizeGuestSelection(initial),
   };
 }
 
@@ -115,6 +102,7 @@ export function BookingFlow({
   whatsappContact: string | null;
   initial: Partial<Record<keyof Query, string | undefined>>;
 }) {
+  const router = useRouter();
   const [query, setQuery] = useState<Query>(() => initialQuery(today, initial));
   const [search, setSearch] = useState<SearchActionResult | null>(null);
   const [searching, startSearch] = useTransition();
@@ -140,6 +128,14 @@ export function BookingFlow({
       }
       setSearch(outcome);
       if (focusResults && outcome.ok) {
+        const { checkIn, checkOut, adults, children } = outcome.result;
+        const dates = new URLSearchParams({
+          de: checkIn,
+          ate: checkOut,
+          adultos: String(adults),
+          criancas: String(children),
+        });
+        router.replace(`/reservar/${tenantSlug}?${dates}`, { scroll: false });
         requestAnimationFrame(() => resultsRef.current?.focus());
       }
     });

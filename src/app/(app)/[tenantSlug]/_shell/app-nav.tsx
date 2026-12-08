@@ -1,6 +1,6 @@
 'use client';
 
-import { Ellipsis, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, Ellipsis, type LucideIcon } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
@@ -97,7 +97,7 @@ export function BottomNav({ slug, role }: { slug: string; role: Role }) {
     setOpen(false);
   }
   const moreActive = more.some((item) => item.key === active);
-  const columns = bar.length + (more.length > 0 ? 1 : 0);
+  const columns = bar.length + 1;
   const base =
     'flex min-h-14 w-full flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-xs leading-tight';
 
@@ -121,78 +121,83 @@ export function BottomNav({ slug, role }: { slug: string; role: Role }) {
           </li>
         );
       })}
-      {more.length > 0 ? (
-        <li className="flex">
-          <Sheet open={open} onOpenChange={setOpen}>
-            <SheetTrigger
-              className={cn(
-                base,
-                'cursor-pointer',
-                moreActive ? 'font-semibold text-primary' : 'text-foreground',
-              )}
-            >
-              <BarIcon icon={Ellipsis} active={moreActive} />
-              Mais
-            </SheetTrigger>
-            <SheetContent side="bottom" aria-describedby={undefined}>
-              <SheetHeader>
-                <SheetTitle>Mais opções</SheetTitle>
-              </SheetHeader>
-              <nav aria-label="Mais opções" className="px-3">
-                <ul className="flex flex-col gap-1">
-                  {more.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = item.key === active;
-                    const row = 'flex min-h-12 items-center gap-3 rounded-lg px-3 text-[0.9375rem]';
-                    return (
-                      <li key={item.key}>
-                        {item.available ? (
-                          <Link
-                            href={hrefFor(slug, item)}
-                            aria-current={isActive ? 'page' : undefined}
-                            // Já nesta aba: não há navegação para esperar, fecha na hora.
-                            onClick={isActive ? () => setOpen(false) : undefined}
-                            className={cn(
-                              row,
-                              'transition-colors',
-                              isActive
-                                ? 'bg-primary/10 font-semibold text-primary'
-                                : 'hover:bg-muted',
-                            )}
-                          >
-                            <Icon
-                              aria-hidden="true"
-                              className="size-5 shrink-0"
-                              strokeWidth={1.75}
-                            />
-                            <span className="flex-1">{item.label}</span>
-                            <NavPending variant="sheet" />
-                          </Link>
-                        ) : (
-                          <span
-                            aria-disabled="true"
-                            className={cn(row, 'cursor-not-allowed text-muted-foreground')}
-                          >
-                            <Icon
-                              aria-hidden="true"
-                              className="size-5 shrink-0 opacity-70"
-                              strokeWidth={1.75}
-                            />
-                            <span className="flex-1">{item.label}</span>
-                            <span className="rounded-full border border-border px-2 py-0.5 text-xs">
-                              em breve
-                            </span>
+      <li className="flex">
+        <Sheet open={open} onOpenChange={setOpen}>
+          <SheetTrigger
+            className={cn(
+              base,
+              'cursor-pointer',
+              moreActive ? 'font-semibold text-primary' : 'text-foreground',
+            )}
+          >
+            <BarIcon icon={Ellipsis} active={moreActive} />
+            Mais
+          </SheetTrigger>
+          <SheetContent side="bottom" aria-describedby={undefined}>
+            <SheetHeader>
+              <SheetTitle>Mais opções</SheetTitle>
+            </SheetHeader>
+            <nav aria-label="Mais opções" className="px-3">
+              <ul className="flex flex-col gap-1">
+                {more.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = item.key === active;
+                  const row = 'flex min-h-12 items-center gap-3 rounded-lg px-3 text-[0.9375rem]';
+                  return (
+                    <li key={item.key}>
+                      {item.available ? (
+                        <Link
+                          href={hrefFor(slug, item)}
+                          aria-current={isActive ? 'page' : undefined}
+                          // Já nesta aba: não há navegação para esperar, fecha na hora.
+                          onClick={isActive ? () => setOpen(false) : undefined}
+                          className={cn(
+                            row,
+                            'transition-colors',
+                            isActive
+                              ? 'bg-primary/10 font-semibold text-primary'
+                              : 'hover:bg-muted',
+                          )}
+                        >
+                          <Icon aria-hidden="true" className="size-5 shrink-0" strokeWidth={1.75} />
+                          <span className="flex-1">{item.label}</span>
+                          <NavPending variant="sheet" />
+                        </Link>
+                      ) : (
+                        <span
+                          aria-disabled="true"
+                          className={cn(row, 'cursor-not-allowed text-muted-foreground')}
+                        >
+                          <Icon
+                            aria-hidden="true"
+                            className="size-5 shrink-0 opacity-70"
+                            strokeWidth={1.75}
+                          />
+                          <span className="flex-1">{item.label}</span>
+                          <span className="rounded-full border border-border px-2 py-0.5 text-xs">
+                            em breve
                           </span>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </nav>
-            </SheetContent>
-          </Sheet>
-        </li>
-      ) : null}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+                <li className="mt-3 border-t border-border pt-3">
+                  <a
+                    href={`/reservar/${slug}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex min-h-12 items-center gap-3 rounded-lg px-3 text-[0.9375rem] transition-colors hover:bg-muted"
+                  >
+                    <ArrowUpRight aria-hidden="true" className="size-5 shrink-0" />
+                    Ver vitrine pública
+                  </a>
+                </li>
+              </ul>
+            </nav>
+          </SheetContent>
+        </Sheet>
+      </li>
     </ul>
   );
 }

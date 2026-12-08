@@ -1,4 +1,4 @@
-import { LogOut } from 'lucide-react';
+import { ArrowUpRight, LockKeyhole, LogOut } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 
@@ -9,9 +9,10 @@ import { BrandMark } from '@/components/brand/brand-mark';
 import { HotelLogo } from '@/components/brand/hotel-logo';
 import { Button } from '@/components/ui/button';
 import { ROLE_LABELS_PT } from '@/modules/invitations/invitation-email';
-import { getTenantContext } from '@/server/tenant-context';
+import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { BottomNav, SidebarNav } from './_shell/app-nav';
+import { ContextBar } from './_shell/context-bar';
 import { HotelSwitcher } from './_shell/hotel-switcher';
 import { NavigationProgressProvider } from './_shell/nav-progress';
 
@@ -20,8 +21,13 @@ export async function generateMetadata({
   params,
 }: LayoutProps<'/[tenantSlug]'>): Promise<Metadata> {
   const { tenantSlug } = await params;
-  const { brand } = await getTenantContext(tenantSlug);
-  return brand ? { icons: { icon: brand.icon } } : {};
+  const ctx = await getTenantContext(tenantSlug);
+  const { brand } = ctx;
+  return {
+    title: { default: `Painel · ${hotelDisplayName(ctx)}`, template: 'Painel · %s' },
+    robots: { index: false, follow: false },
+    ...(brand ? { icons: { icon: brand.icon } } : {}),
+  };
 }
 
 /**
@@ -36,6 +42,8 @@ export default async function TenantLayout({ children, params }: LayoutProps<'/[
   const multiHotel = ctx.hotels.length > 1;
   // Com marca, o nome da marca já aparece junto da logo; o do hotel só se for outro.
   const showHotelName = multiHotel || brand?.displayName !== ctx.tenant.name;
+  const headerControl =
+    'text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-sidebar-ring dark:hover:bg-sidebar-accent';
 
   return (
     <NavigationProgressProvider>
@@ -51,40 +59,46 @@ export default async function TenantLayout({ children, params }: LayoutProps<'/[
         </a>
 
         {/* Lateral (desktop) */}
-        <aside className="hidden bg-sidebar text-sidebar-foreground lg:sticky lg:top-0 lg:flex lg:h-[100dvh] lg:flex-col lg:gap-8 lg:px-4 lg:py-6">
-          {brand ? (
-            <Link
-              href={`/${tenantSlug}`}
-              className="flex w-fit flex-col gap-3 rounded-lg px-2 focus-visible:outline-sidebar-ring"
-            >
-              {/* `lighten`: logo de fundo escuro funde na lateral, sem caixa em volta. */}
-              <HotelLogo brand={brand} size="sidebar" className="mix-blend-lighten" />
-              <span className="flex flex-col gap-0.5">
-                <span className="font-heading text-lg leading-snug font-semibold">
-                  {brand.displayName}
+        <aside className="hidden overflow-y-auto bg-sidebar text-sidebar-foreground lg:sticky lg:top-0 lg:flex lg:h-[100dvh] lg:flex-col lg:gap-8 lg:px-4 lg:py-6">
+          <div className="flex flex-col gap-3">
+            {brand ? (
+              <Link
+                href={`/${tenantSlug}`}
+                className="flex w-fit flex-col gap-3 rounded-lg px-2 focus-visible:outline-sidebar-ring"
+              >
+                {/* `lighten`: logo de fundo escuro funde na lateral, sem caixa em volta. */}
+                <HotelLogo brand={brand} size="sidebar" className="mix-blend-lighten" />
+                <span className="flex flex-col gap-0.5">
+                  <span className="font-heading text-lg leading-snug font-semibold">
+                    {brand.displayName}
+                  </span>
+                  <span className="text-xs text-sidebar-muted">por Phzm Hotel</span>
                 </span>
-                <span className="text-xs text-sidebar-muted">por Phzm Hotel</span>
-              </span>
-            </Link>
-          ) : (
-            <Link
-              href={`/${tenantSlug}`}
-              className="w-fit rounded-lg px-2 focus-visible:outline-sidebar-ring"
-            >
-              <BrandMark tone="inverse" />
-            </Link>
-          )}
-          {showHotelName ? (
-            <div className="px-1">
-              {multiHotel ? (
-                <HotelSwitcher current={tenantSlug} hotels={ctx.hotels} tone="inverse" />
-              ) : (
-                <p className="px-2 font-heading text-lg leading-snug font-semibold">
-                  {ctx.tenant.name}
-                </p>
-              )}
-            </div>
-          ) : null}
+              </Link>
+            ) : (
+              <Link
+                href={`/${tenantSlug}`}
+                className="w-fit rounded-lg px-2 focus-visible:outline-sidebar-ring"
+              >
+                <BrandMark tone="inverse" />
+              </Link>
+            )}
+            {showHotelName ? (
+              <div className="px-1">
+                {multiHotel ? (
+                  <HotelSwitcher current={tenantSlug} hotels={ctx.hotels} tone="inverse" />
+                ) : (
+                  <p className="px-2 font-heading text-lg leading-snug font-semibold">
+                    {ctx.tenant.name}
+                  </p>
+                )}
+              </div>
+            ) : null}
+            <p className="flex items-center gap-1.5 px-2 text-xs font-medium text-sidebar-muted">
+              <LockKeyhole className="size-3.5" aria-hidden="true" />
+              Painel de gestão
+            </p>
+          </div>
           <nav aria-label="Navegação principal" className="flex-1">
             <SidebarNav slug={tenantSlug} role={ctx.role} />
           </nav>
@@ -109,21 +123,45 @@ export default async function TenantLayout({ children, params }: LayoutProps<'/[
         </aside>
 
         <div className="flex min-w-0 flex-col">
+          <ContextBar slug={tenantSlug} role={ctx.role} />
           {/* Cabeçalho (celular) */}
-          <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-border bg-background/95 px-4 py-2 backdrop-blur-sm lg:hidden">
-            {brand ? <HotelLogo brand={brand} size="header" /> : null}
-            <div className="min-w-0 flex-1">
+          <header className="sticky top-0 z-20 flex items-center gap-3 border-b-2 border-sidebar-primary bg-sidebar px-4 py-2 text-sidebar-foreground lg:hidden">
+            {brand ? <HotelLogo brand={brand} size="header" className="mix-blend-lighten" /> : null}
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               {multiHotel ? (
-                <HotelSwitcher current={tenantSlug} hotels={ctx.hotels} />
+                <HotelSwitcher current={tenantSlug} hotels={ctx.hotels} tone="inverse" />
               ) : (
                 <p className="truncate font-heading text-lg font-semibold">{ctx.tenant.name}</p>
               )}
+              <p className="flex items-center gap-1 text-xs font-medium text-sidebar-muted">
+                <LockKeyhole className="size-3 shrink-0" aria-hidden="true" />
+                Painel de gestão
+              </p>
             </div>
-            <form action={signOutAction}>
-              <Button type="submit" variant="ghost" size="icon" aria-label="Sair" title="Sair">
-                <LogOut aria-hidden="true" className="size-5" strokeWidth={1.75} />
+            <div className="flex shrink-0 items-center gap-1">
+              <Button asChild variant="ghost" size="icon" className={headerControl}>
+                <a
+                  href={`/reservar/${tenantSlug}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Ver vitrine pública"
+                >
+                  <ArrowUpRight aria-hidden="true" className="size-5" />
+                </a>
               </Button>
-            </form>
+              <form action={signOutAction}>
+                <Button
+                  type="submit"
+                  variant="ghost"
+                  size="icon"
+                  className={headerControl}
+                  aria-label="Sair"
+                  title="Sair"
+                >
+                  <LogOut aria-hidden="true" className="size-5" strokeWidth={1.75} />
+                </Button>
+              </form>
+            </div>
           </header>
 
           <main id="conteudo" className="flex-1 px-4 pt-6 pb-28 sm:px-8 lg:px-12 lg:pt-10 lg:pb-12">

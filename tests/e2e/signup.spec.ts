@@ -57,7 +57,7 @@ test('cadastro repetido mostra erro de e-mail em português', async ({ page }) =
 
 test('entrar leva ao hotel; sem sessão o hotel redireciona para /entrar', async ({ page }) => {
   await page.goto('/pousada-agua-viva');
-  await expect(page).toHaveURL(/\/entrar/);
+  await expect(page).toHaveURL('/entrar?next=%2Fpousada-agua-viva');
 
   await page.getByLabel('E-mail').fill(OWNER.email);
   await page.getByLabel('Senha').fill(OWNER.password);

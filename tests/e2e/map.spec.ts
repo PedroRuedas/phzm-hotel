@@ -412,9 +412,8 @@ test.describe('celular', () => {
   test('a lista do dia mostra a chegada com "Mover", que muda de quarto pela folha', async ({
     page,
   }) => {
-    await page.goto(`/${SLUG}/mapa`);
+    await page.goto(`/${SLUG}/mapa?de=${checkIn}`);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Mapa');
-    await page.getByLabel('Dia', { exact: true }).fill(checkIn);
     const arrivals = page.getByRole('region', { name: 'Chegadas' });
     const item = arrivals.getByRole('listitem').filter({ hasText: 'Lúcia Andrade' });
     await expect(item).toBeVisible();
@@ -438,7 +437,7 @@ test.describe('celular', () => {
     await page.goto(`/${SLUG}/mapa`);
     await page.getByRole('tab', { name: 'Por quarto' }).click();
     const room = page.getByRole('region', { name: 'Quarto 101' });
-    await expect(room.getByText('Lúcia Andrade')).toBeVisible();
+    await expect(room.getByText('Lúcia Andrade', { exact: true })).toBeVisible();
     await expectMobileFriendly(page);
 
     await page.getByRole('button', { name: 'Bloquear quarto' }).click();

@@ -4,6 +4,8 @@ import { redirect } from 'next/navigation';
 
 import { SignInForm } from '@/app/(auth)/entrar/sign-in-form';
 import { brandStyleSheet } from '@/brands/registry';
+import { BrandMark } from '@/components/brand/brand-mark';
+import { getPublicHotelIdentity } from '@/modules/public-hotel/public-hotel';
 import { HotelLogo } from '@/components/brand/hotel-logo';
 import { BrandLoadingScreen } from '@/components/loading/brand-loading-screen';
 import { currentHomePath } from '@/server/auth/home-path';
@@ -15,12 +17,12 @@ export async function generateMetadata({
 }: PageProps<'/entrar/[tenantSlug]'>): Promise<Metadata> {
   const { tenantSlug } = await params;
   const hotel = await getPublicBrand(tenantSlug);
-  if (!hotel) return { title: 'Entrar' };
-  const { displayName, icon } = hotel.brand;
+  const name = hotel?.brand.displayName ?? (await getPublicHotelIdentity(tenantSlug))?.name;
+  if (!name) return { title: 'Entrar', robots: { index: false, follow: false } };
   return {
-    title: { absolute: `Entrar · ${displayName}` },
-    description: `Recepção do ${displayName}.`,
-    icons: { icon },
+    title: { absolute: `Entrar · ${name}` },
+    description: `Recepção do ${name}.`,
+    ...(hotel && { icons: { icon: hotel.brand.icon } }),
     // Página de um hotel específico: fora dos buscadores.
     robots: { index: false, follow: false },
   };
@@ -41,18 +43,30 @@ async function signedInDestination(tenantSlug: string): Promise<string | null> {
 }
 
 /**
- * Login com a marca do hotel (`/entrar/<slug>`). Só para hotel com marca; slug sem marca ou
- * inexistente cai no `/entrar` do Phzm, sem distinguir os dois casos. Desktop: lateral preta
- * com a logo grande e as boas-vindas; celular: faixa preta com a logo no topo e o formulário.
+ * Login específico do hotel, com o tema padrão para hotéis sem marca.
+ * Um slug desconhecido redireciona para o login geral.
  */
 export default async function HotelSignInPage({ params }: PageProps<'/entrar/[tenantSlug]'>) {
   const { tenantSlug } = await params;
   const hotel = await getPublicBrand(tenantSlug);
-  if (!hotel) redirect('/entrar');
+  const name = hotel?.brand.displayName ?? (await getPublicHotelIdentity(tenantSlug))?.name;
+  if (!name) redirect('/entrar');
 
   const destination = await signedInDestination(tenantSlug);
   if (destination) redirect(destination);
 
+  if (!hotel) {
+    return (
+      <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-8 px-6 py-10">
+        <BrandMark />
+        <header className="grid gap-2">
+          <h1 className="font-heading text-3xl font-semibold">Área do hotel</h1>
+          <p className="text-muted-foreground">{name}</p>
+        </header>
+        <SignInForm tenant={tenantSlug} signUp={false} />
+      </main>
+    );
+  }
   const { brand } = hotel;
 
   return (

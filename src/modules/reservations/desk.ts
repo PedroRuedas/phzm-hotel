@@ -315,7 +315,14 @@ export async function withReservationCode<T>(
   }
 }
 
-/** A reserva de balcão: CONFIRMED, ou PENDING com prazo de `deskHoldHours` (`awaitDeposit`). */
+/** Escrita transacional usada pelo balcão e pelo seed do piloto. */
+export function bookDeskReservation(
+  tx: TenantTx,
+  args: { tenantId: string; userId: string; code: string; input: DeskReservationInput; now: Date },
+): Promise<{ reservationId: string; code: string }> {
+  return book(tx, { ...args, input: deskInput.parse(args.input) });
+}
+
 async function book(
   tx: TenantTx,
   args: { tenantId: string; userId: string; code: string; input: ParsedInput; now: Date },

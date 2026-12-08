@@ -17,6 +17,7 @@ import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
 import { release, reshape } from './occupancy';
+import { lockRooms } from './room-lock';
 import {
   RefundChangedError,
   quoteRefund,
@@ -252,8 +253,11 @@ export async function moveStay(
       // Relida com a reserva travada: quem moveu antes já gravou.
       const stay = await findStay(tx, tenantId, input.stayId);
       if (isNoOp(stay, input)) return;
+      // A troca de tipo no inventário usa o mesmo lock. A tarifa deve refletir
+      // o tipo visto após adquirir os locks de origem e destino.
+      await lockRooms(tx, [stay.roomId, input.roomId]);
       const { ratePlanId, quote } = await planMove(tx, tenantId, stay, input);
-      // Primeira escrita: trava origem e destino, muda a estadia e a ocupação acompanha.
+      // Primeira escrita: muda a estadia e a ocupação acompanha.
       await reshape(
         tx,
         { tenantId, stayId: stay.id },

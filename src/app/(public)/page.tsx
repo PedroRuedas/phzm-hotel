@@ -61,6 +61,12 @@ export default function LandingPage() {
                 <Link href="/entrar">Entrar</Link>
               </Button>
             </div>
+            <Link
+              href="/reservar/hotel-lider"
+              className="w-fit rounded-sm text-sm font-medium text-primary underline-offset-4 hover:underline"
+            >
+              Ver vitrine 3D (Hotel Líder)
+            </Link>
           </div>
 
           {/* Janela colonial: arco verde-mata, folha sálvia, sol mostarda. Decorativo. */}

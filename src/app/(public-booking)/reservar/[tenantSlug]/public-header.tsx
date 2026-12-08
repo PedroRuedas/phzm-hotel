@@ -1,4 +1,5 @@
-import { MapPin } from 'lucide-react';
+import { ArrowDown, KeyRound, MapPin } from 'lucide-react';
+import Link from 'next/link';
 
 import type { HotelBrand } from '@/brands/types';
 import { HotelLogo } from '@/components/brand/hotel-logo';
@@ -10,6 +11,7 @@ import { cn } from '@/lib/utils';
  * `h1` na página de reservas; na de pagamento o título da página é outro (`as="p"`).
  */
 export function PublicHeader({
+  tenantSlug,
   name,
   brand,
   description,
@@ -17,6 +19,7 @@ export function PublicHeader({
   as: Title = 'h1',
   compact = false,
 }: {
+  tenantSlug?: string;
   name: string;
   brand: HotelBrand | null;
   description?: string | null;
@@ -72,7 +75,32 @@ export function PublicHeader({
             {address}
           </p>
         ) : null}
+        {tenantSlug ? (
+          <div className="flex flex-wrap justify-center gap-2">
+            <a
+              href="#mapa-3d"
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-sidebar-border px-3 text-sm font-medium hover:bg-sidebar-accent"
+            >
+              Explorar a maquete 3D
+              <ArrowDown aria-hidden="true" className="size-4" />
+            </a>
+            <HotelAreaLink tenantSlug={tenantSlug} />
+          </div>
+        ) : null}
       </div>
     </header>
+  );
+}
+
+export function HotelAreaLink({ tenantSlug }: { tenantSlug: string }) {
+  return (
+    <Link
+      href={`/entrar/${tenantSlug}`}
+      className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-sidebar-border px-3 text-sm font-medium hover:bg-sidebar-accent"
+    >
+      <KeyRound aria-hidden="true" className="size-4" />
+      <span className="hidden sm:inline">Área do hotel</span>
+      <span className="sm:hidden">Equipe</span>
+    </Link>
   );
 }

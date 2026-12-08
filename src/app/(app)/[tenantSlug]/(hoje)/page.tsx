@@ -1,10 +1,12 @@
-import { ArrowRight, BedDouble, DoorOpen, LogIn } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, BedDouble, DoorOpen, LogIn } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 
 import { Button } from '@/components/ui/button';
+import { todayIn, toDbDate } from '@/lib/dates';
 import { trialDaysRemaining } from '@/modules/tenants/trial';
 import { can } from '@/server/auth/permissions';
+import { withTenant } from '@/server/db/tenant';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { TrialBadge } from '../_shell/trial-badge';
@@ -12,34 +14,61 @@ import { TrialBadge } from '../_shell/trial-badge';
 export async function generateMetadata({ params }: PageProps<'/[tenantSlug]'>): Promise<Metadata> {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
-  return { title: `Hoje · ${hotelDisplayName(ctx)}` };
+  return { title: { absolute: `Painel · Hoje · ${hotelDisplayName(ctx)}` } };
 }
 
 const TODAY_FORMAT = new Intl.DateTimeFormat('pt-BR', {
   weekday: 'long',
   day: 'numeric',
   month: 'long',
-  timeZone: 'America/Sao_Paulo',
+  timeZone: 'UTC',
 });
-
-const DAY_SLOTS = [
-  { label: 'Chegadas', icon: LogIn },
-  { label: 'Saídas', icon: DoorOpen },
-  { label: 'Quartos para arrumar', icon: BedDouble },
-] as const;
 
 export default async function TodayPage({ params }: PageProps<'/[tenantSlug]'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  const { tenantId } = ctx;
   const days = trialDaysRemaining(ctx.tenant.trialEndsAt);
   const firstName = ctx.userName.split(' ')[0];
+  const today = toDbDate(todayIn(ctx.tenant.timezone, new Date()));
+  const [arrivals, departures, pendingRooms] = await withTenant(tenantId, (tx) =>
+    Promise.all([
+      tx.stay.count({
+        where: {
+          tenantId,
+          checkIn: today,
+          reservation: { status: { in: ['PENDING', 'CONFIRMED'] } },
+        },
+      }),
+      tx.stay.count({
+        where: {
+          tenantId,
+          checkOut: today,
+          reservation: { status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] } },
+        },
+      }),
+      tx.room.count({
+        where: { tenantId, active: true, housekeepingStatus: { in: ['DIRTY', 'CLEANING'] } },
+      }),
+    ]),
+  );
+  const daySlots = [
+    { label: 'Chegadas', icon: LogIn, count: arrivals, empty: 'Nenhuma prevista hoje' },
+    { label: 'Saídas', icon: DoorOpen, count: departures, empty: 'Nenhuma prevista hoje' },
+    {
+      label: 'Quartos para arrumar',
+      icon: BedDouble,
+      count: pendingRooms,
+      empty: 'Nenhum pendente',
+    },
+  ];
 
   return (
     <div className="flex flex-col gap-10">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="flex flex-col gap-1.5">
           <p className="text-sm text-muted-foreground first-letter:uppercase">
-            {TODAY_FORMAT.format(new Date())}
+            {TODAY_FORMAT.format(today)}
           </p>
           <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">Hoje</h1>
           {firstName ? (
@@ -49,37 +78,50 @@ export default async function TodayPage({ params }: PageProps<'/[tenantSlug]'>) 
         {ctx.tenant.status === 'TRIAL' ? <TrialBadge days={days} /> : null}
       </header>
 
+      <section aria-label="Indicadores do dia" className="grid gap-4 sm:grid-cols-3">
+        {daySlots.map(({ label, icon: Icon, count, empty }) => (
+          <article
+            key={label}
+            className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-5 text-card-foreground"
+          >
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-secondary text-secondary-foreground">
+                <Icon aria-hidden="true" className="size-5" strokeWidth={1.75} />
+              </span>
+              <h2 className="flex-1 font-heading text-lg font-semibold">{label}</h2>
+            </div>
+            {count > 0 ? (
+              <p className="text-lg font-semibold tabular-nums">{count}</p>
+            ) : (
+              <p className="text-sm text-muted-foreground">{empty}</p>
+            )}
+          </article>
+        ))}
+      </section>
+
       <section
         aria-labelledby="comeco-titulo"
-        className="flex flex-col gap-5 rounded-2xl border border-dashed border-input/60 bg-card/60 px-5 py-8 sm:px-10 sm:py-10"
+        className="flex flex-col gap-4 rounded-2xl border border-dashed border-input/60 bg-card/60 px-5 py-6 sm:px-7"
       >
-        <div className="flex max-w-xl flex-col gap-2">
-          <h2 id="comeco-titulo" className="text-2xl font-semibold tracking-tight">
-            O dia está tranquilo por aqui
-          </h2>
-          <p className="text-base leading-relaxed text-muted-foreground">
-            Quando as reservas entrarem no sistema, as chegadas, as saídas e os quartos para arrumar
-            do dia aparecem nesta tela.
-          </p>
-        </div>
-        <ul className="flex flex-col gap-2.5 sm:flex-row sm:gap-6">
-          {DAY_SLOTS.map(({ label, icon: Icon }) => (
-            <li key={label} className="flex items-center gap-2.5 text-sm font-medium">
-              <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-secondary">
-                <Icon aria-hidden="true" className="size-[1.125rem]" strokeWidth={1.75} />
-              </span>
-              {label}
-            </li>
-          ))}
-        </ul>
-        {can(ctx.role, 'members.manage') ? (
-          <Button asChild variant="default" className="w-full sm:w-fit">
-            <Link href={`/${tenantSlug}/equipe`}>
-              Convidar a equipe
-              <ArrowRight aria-hidden="true" data-icon="inline-end" />
-            </Link>
+        <h2 id="comeco-titulo" className="text-2xl font-semibold tracking-tight">
+          Acessos rápidos
+        </h2>
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+          {can(ctx.role, 'members.manage') ? (
+            <Button asChild>
+              <Link href={`/${tenantSlug}/equipe`}>
+                Convidar a equipe
+                <ArrowRight aria-hidden="true" data-icon="inline-end" />
+              </Link>
+            </Button>
+          ) : null}
+          <Button asChild variant="outline">
+            <a href={`/reservar/${tenantSlug}`} target="_blank" rel="noopener noreferrer">
+              Ver vitrine pública
+              <ArrowUpRight aria-hidden="true" data-icon="inline-end" />
+            </a>
           </Button>
-        ) : null}
+        </div>
       </section>
     </div>
   );

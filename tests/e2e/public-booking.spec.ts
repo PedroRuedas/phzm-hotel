@@ -75,6 +75,13 @@ test('celular: busca, carrinho, reserva, Pix e a confirmação da recepção', a
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/reservar/${SLUG}`);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Pousada Sol do Site');
+  await expect(page.getByRole('heading', { name: 'Mapa dos apartamentos' })).toBeVisible();
+  for (const landmark of ['banner', 'contentinfo'] as const) {
+    await expect(page.getByRole(landmark).getByRole('link', { name: 'Equipe' })).toHaveAttribute(
+      'href',
+      `/entrar/${SLUG}`,
+    );
+  }
   await expectMobileFriendly(page);
 
   const checkIn = addDays(today, 20);

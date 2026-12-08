@@ -215,6 +215,7 @@ export default async function ReservationFolioPage({
                 <li>
                   <a
                     href={`https://wa.me/${folio.guest.phone.slice(1)}`}
+                    rel="noopener noreferrer"
                     className="inline-flex min-h-11 items-center gap-2 text-primary underline-offset-4 hover:underline"
                   >
                     <MessageCircle aria-hidden="true" className="size-4" strokeWidth={1.75} />

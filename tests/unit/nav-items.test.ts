@@ -22,8 +22,8 @@ describe('bottomBarFor', () => {
 
   it('a barra (com o "Mais") cabe no limite de 5 alvos', () => {
     for (const role of ['owner', 'manager', 'front_desk', 'housekeeping'] as const) {
-      const { bar, more } = bottomBarFor(role);
-      expect(bar.length + (more.length > 0 ? 1 : 0)).toBeLessThanOrEqual(BOTTOM_BAR_LIMIT);
+      const { bar } = bottomBarFor(role);
+      expect(bar.length + 1).toBeLessThanOrEqual(BOTTOM_BAR_LIMIT);
     }
   });
 });

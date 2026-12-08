@@ -8,7 +8,7 @@ import { PILOT, seedPilot } from '../src/modules/demo/seed-pilot';
 
 /**
  * Uso: `pnpm db:seed:pilot` (lê o .env). Cria o hotel piloto "Hotel Líder" (slug `hotel-lider`,
- * dono `lider@phzm.local`) com os quartos e reservas de exemplo do demo e a marca `hotel-lider`.
+ * dono `lider@phzm.local`) com 48 apartamentos, ocupações de exemplo e a marca `hotel-lider`.
  * Rodar de novo não duplica nada; se o slug já for de outro dono, recusa sem mexer na marca.
  * Senha: SEED_PILOT_PASSWORD. O padrão `lider-phzm-2026` só vale com banco local (localhost,
  * 127.0.0.1 ou ::1). Com NODE_ENV=production, exige `--force` e a senha do ambiente.
@@ -37,7 +37,9 @@ async function main(): Promise<void> {
     console.log(result.brandChanged ? `Marca ${PILOT.brandKey} aplicada.` : 'Marca já aplicada.');
 
     console.log('');
+    console.log(`Vitrine:   ${getEnv().APP_URL}/reservar/${result.slug}`);
     console.log(`Entrar em: ${getEnv().APP_URL}/entrar/${result.slug}`);
+    console.log(`Painel:    ${getEnv().APP_URL}/${result.slug}`);
     console.log(`E-mail:    ${result.email}`);
     console.log(`Senha:     ${fromEnv ? 'o valor de SEED_PILOT_PASSWORD' : password}`);
     if (!result.created) console.log('(hotel já existia: a senha é a da primeira execução)');

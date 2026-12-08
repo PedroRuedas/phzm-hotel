@@ -1,9 +1,13 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { cache } from 'react';
+import { cache, Suspense } from 'react';
 
+import { publicUrl } from '@/config/public-url';
 import { getPublicBookingPage } from '@/modules/booking/public-search';
+import { getPublicHotelView } from '@/modules/public-hotel/public-hotel';
 
+import { BuildingMap3D } from './_components/building-map-3d';
+import { normalizeGuestSelection } from './_lib/guest-options';
 import { BookingFlow } from './booking-flow';
 import { PublicHeader } from './public-header';
 
@@ -17,9 +21,14 @@ export async function generateMetadata({
   const hotel = await loadPage(tenantSlug);
   if (!hotel) return { title: 'Página não encontrada' };
   const name = hotel.brand?.displayName ?? hotel.name;
+  const title = `Reservar · ${name}`;
+  const description = hotel.settings.publicDescription ?? `Reserve direto com ${name}.`;
+  const url = publicUrl(`/reservar/${tenantSlug}`);
   return {
-    title: { absolute: `Reservar · ${name}` },
-    description: hotel.settings.publicDescription ?? `Reserve direto com ${name}.`,
+    title: { absolute: title },
+    description,
+    alternates: { canonical: url },
+    openGraph: { title, description, url, type: 'website', locale: 'pt_BR' },
   };
 }
 
@@ -42,30 +51,66 @@ export default async function PublicBookingPage({
   };
   const { settings } = hotel;
   const name = hotel.brand?.displayName ?? hotel.name;
+  const initial = {
+    checkIn: one('de'),
+    checkOut: one('ate'),
+    adults: one('adultos'),
+    children: one('criancas'),
+  };
+  const { adults, children } = normalizeGuestSelection(initial);
 
   return (
     <>
       <PublicHeader
+        tenantSlug={tenantSlug}
         name={name}
         brand={hotel.brand}
         description={settings.publicDescription}
         address={settings.addressLine}
       />
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 pb-28 sm:px-8 lg:pb-16">
+      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-12 px-4 pb-28 sm:px-8 lg:pb-16">
         <BookingFlow
           tenantSlug={tenantSlug}
           today={hotel.today}
           deposit={{ type: settings.depositType, value: settings.depositValue }}
           holdMinutes={settings.siteHoldMinutes}
           whatsappContact={settings.whatsappContact}
-          initial={{
-            checkIn: one('de'),
-            checkOut: one('ate'),
-            adults: one('adultos'),
-            children: one('criancas'),
-          }}
+          initial={initial}
         />
+        <Suspense>
+          <HotelModel
+            tenantSlug={tenantSlug}
+            checkIn={initial.checkIn}
+            checkOut={initial.checkOut}
+            guests={Number(adults) + Number(children)}
+          />
+        </Suspense>
       </main>
     </>
+  );
+}
+
+async function HotelModel({
+  tenantSlug,
+  checkIn,
+  checkOut,
+  guests,
+}: {
+  tenantSlug: string;
+  checkIn: string | undefined;
+  checkOut: string | undefined;
+  guests: number;
+}) {
+  const view = await getPublicHotelView(tenantSlug, { checkIn, checkOut, guests });
+  if (!view) return null;
+
+  return (
+    <BuildingMap3D
+      key={tenantSlug}
+      floors={view.floorPlan.floors}
+      rooms={view.rooms}
+      categories={view.categories}
+      stay={view.stay}
+    />
   );
 }

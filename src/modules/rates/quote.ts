@@ -22,6 +22,7 @@ export type QuoteInput = {
     baseOccupancy: number;
     maxOccupancy: number;
     extraAdultPrice: number;
+    thirdAdultSurcharge?: number;
     extraChildPrice: number;
   };
   ratePlan: { id: string; discountPct: number };
@@ -142,7 +143,11 @@ export function quoteStay(input: QuoteInput): Quote {
   const extraAdults = Math.max(0, adults - roomType.baseOccupancy);
   const freeSlots = Math.max(0, roomType.baseOccupancy - adults);
   const extraChildren = Math.max(0, children - freeSlots);
-  const extras = extraAdults * roomType.extraAdultPrice + extraChildren * roomType.extraChildPrice;
+  const thirdAdultSurcharge = adults === 3 ? (roomType.thirdAdultSurcharge ?? 0) : 0;
+  const extras =
+    extraAdults * roomType.extraAdultPrice +
+    extraChildren * roomType.extraChildPrice +
+    thirdAdultSurcharge;
 
   const nights: QuoteNight[] = [];
   let minStay = 1;

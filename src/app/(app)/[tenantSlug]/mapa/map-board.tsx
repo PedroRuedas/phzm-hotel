@@ -109,6 +109,7 @@ export function MapBoard({
       </div>
       <div className="lg:hidden">
         <MapList
+          key={view.from}
           view={view}
           canWrite={canWrite}
           initialDay={firstDay}
