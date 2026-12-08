@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 
 import './globals.css';
 
-export default function GlobalError({ retry }: { retry: () => void }) {
+export default function GlobalError({ reset }: { reset: () => void }) {
   return (
     <html lang="pt-BR" className="font-[system-ui] antialiased">
       <body>
@@ -18,7 +18,7 @@ export default function GlobalError({ retry }: { retry: () => void }) {
           </h1>
           <p className="text-muted-foreground">Tente novamente ou volte ao início.</p>
           <div className="flex flex-col gap-3 sm:flex-row">
-            <Button type="button" onClick={retry}>
+            <Button type="button" onClick={reset}>
               Tentar novamente
             </Button>
             <Button asChild variant="outline">

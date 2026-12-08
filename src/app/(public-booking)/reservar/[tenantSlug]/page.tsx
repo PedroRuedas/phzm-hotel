@@ -7,6 +7,7 @@ import { getPublicBookingPage } from '@/modules/booking/public-search';
 import { getPublicHotelView } from '@/modules/public-hotel/public-hotel';
 
 import { BuildingMap3D } from './_components/building-map-3d';
+import { normalizeGuestSelection } from './_lib/guest-options';
 import { BookingFlow } from './booking-flow';
 import { PublicHeader } from './public-header';
 
@@ -56,6 +57,7 @@ export default async function PublicBookingPage({
     adults: one('adultos'),
     children: one('criancas'),
   };
+  const { adults, children } = normalizeGuestSelection(initial);
 
   return (
     <>
@@ -80,7 +82,7 @@ export default async function PublicBookingPage({
             tenantSlug={tenantSlug}
             checkIn={initial.checkIn}
             checkOut={initial.checkOut}
-            guests={Number(initial.adults ?? 2)}
+            guests={Number(adults) + Number(children)}
           />
         </Suspense>
       </main>
