@@ -51,6 +51,6 @@ export function checkedOutMessage(result: { early: boolean }): string {
 /** Depois do no-show: o quarto foi liberado e o que foi pago fica com o hotel. */
 export function noShowMessage(result: { retained: number }): string {
   return result.retained > 0
-    ? `Não comparecimento marcado. Os quartos foram liberados e o sinal de ${formatBRL(result.retained)} fica retido.`
+    ? `Não comparecimento marcado. Os quartos foram liberados e o que foi pago, ${formatBRL(result.retained)}, fica retido.`
     : 'Não comparecimento marcado. Os quartos foram liberados.';
 }

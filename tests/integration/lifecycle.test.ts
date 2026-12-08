@@ -4,6 +4,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createRoomType } from '@/modules/inventory/inventory';
+import { cancelReservation } from '@/modules/reservations/change';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { checkIn, checkOut, markNoShow } from '@/modules/reservations/lifecycle';
 import { recordDeskPayment } from '@/modules/reservations/payments';
@@ -11,7 +12,7 @@ import { InvalidTransitionError } from '@/modules/reservations/shared';
 import { updateTenantSettings } from '@/modules/settings/settings';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
-import { ForbiddenError } from '@/server/auth/errors';
+import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 import { db } from '@/server/db/client';
 
 import { signInHeaders } from '../setup/auth';
@@ -271,6 +272,21 @@ describe('checkOut', () => {
     expect(audit!.metadata).toMatchObject({ early: false, on: '2034-02-12' });
   });
 
+  it('depois do último dia (permanência além do previsto): early false e nada é remodelado', async () => {
+    const h = await hotel('out-over');
+    const { reservationId } = await booked(h, FEB);
+    await checkIn(h.desk, h.slug, { reservationId }, { now: sp('2034-02-10', '14:00') });
+    await checkOut(h.desk, h.slug, { reservationId }, { now: sp('2034-02-14', '11:00') });
+
+    const after = await state(reservationId);
+    expect(after.status).toBe('CHECKED_OUT');
+    expect(after.stays).toMatchObject([
+      { check_in: '2034-02-10', check_out: '2034-02-12', active: true, end_date: '2034-02-12' },
+    ]);
+    const [audit] = await audits(h.tenantId, 'reservation.checked_out');
+    expect(audit!.metadata).toMatchObject({ early: false, on: '2034-02-14' });
+  });
+
   it('antecipado: a estadia termina hoje, as noites seguintes ficam livres e o total não muda', async () => {
     const h = await hotel('out-early');
     const { reservationId, rooms } = await booked(h, [
@@ -414,6 +430,25 @@ describe('concorrência', () => {
   });
 });
 
+describe('concorrência check-in x cancelamento', () => {
+  it('só um vale e a ocupação fica consistente com o status', async () => {
+    const h = await hotel('race-cancel');
+    const { reservationId } = await booked(h, FEB, 0);
+    const now = sp('2034-02-10', '14:00');
+    const results = await Promise.allSettled([
+      checkIn(h.desk, h.slug, { reservationId }, { now }),
+      cancelReservation(h.headers, h.slug, { reservationId, byHotel: false }, { now }),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(rejected.reason).toBeInstanceOf(InvalidTransitionError);
+    const after = await state(reservationId);
+    expect(['CHECKED_IN', 'CANCELLED']).toContain(after.status);
+    // Quem ganhou decide a ocupação: hospedada mantém o quarto, cancelada o libera.
+    expect(after.stays.map((s) => s.active)).toEqual([after.status === 'CHECKED_IN']);
+  });
+});
+
 describe('permissões', () => {
   it('a Limpeza recebe ForbiddenError em check-in, check-out e no-show', async () => {
     const h = await hotel('403');
@@ -437,7 +472,7 @@ describe('permissões', () => {
     const { reservationId } = await booked(a, FEB);
     await expect(
       checkIn(b.desk, b.slug, { reservationId }, { now: sp('2034-02-10', '14:00') }),
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(NotFoundError);
     expect((await state(reservationId)).status).toBe('CONFIRMED');
   });
 });

@@ -364,7 +364,7 @@ test.describe('celular', () => {
     await expect(
       page.locator('main header').getByText('Não compareceu', { exact: true }),
     ).toBeVisible();
-    await expect(page.getByText(/sinal de R\$\s150,00 fica retido/)).toBeVisible();
+    await expect(page.getByText(/o que foi pago, R\$\s150,00, fica retido/)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Fazer check-in' })).toHaveCount(0);
     await expectMobileFriendly(page);
 
