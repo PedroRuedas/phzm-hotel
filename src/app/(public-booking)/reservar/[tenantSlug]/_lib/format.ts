@@ -26,3 +26,15 @@ export function peopleLabel(adults: number, children: number): string {
 export function whatsappLink(e164: string, text: string): string {
   return `https://wa.me/${e164.replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
 }
+
+/**
+ * Hora do fim do prazo ("14:40") no fuso do hotel. Formatada com fuso explícito, sai igual
+ * no servidor (UTC) e no navegador (qualquer fuso): sem diferença na hidratação.
+ */
+export function holdUntilLabel(iso: string, timezone: string): string {
+  return new Intl.DateTimeFormat('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: timezone,
+  }).format(new Date(iso));
+}

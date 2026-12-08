@@ -9,34 +9,19 @@
  * e-mail mascarado e nenhum telefone. Os dados Pix do hotel saem só enquanto a reserva
  * está `PENDING` (depois disso não há o que pagar pela página).
  */
-import { cache } from 'react';
-
 import { getBrand } from '@/brands/registry';
 import type { HotelBrand } from '@/brands/types';
-import { fromDbDate, type LocalDate, diffDays, todayIn } from '@/lib/dates';
+import { fromDbDate, type LocalDate, diffDays } from '@/lib/dates';
 import { CancellationPolicy } from '@/modules/rates/policy';
 import { getSettings, type SettingsView } from '@/modules/settings/settings';
 import { isSlugFormat } from '@/modules/tenants/slug';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
-import {
-  enforceLimit,
-  isPublicStatus,
-  resolvePublicHotel,
-  type PublicHotel,
-} from './public-search';
+import { enforceSearchLimit, isPublicStatus } from './public-search';
 
 /** O token tem 32 bytes em base64url: 43 caracteres de [A-Za-z0-9_-]. */
 const TOKEN_FORMAT = /^[A-Za-z0-9_-]{43}$/;
-
-/**
- * O polling da página de pagamento usa a MESMA chave e o mesmo limite da busca
- * (`booking:search:ip:<ip>`, 60 por minuto em `public-search.ts`): um IP não ganha uma
- * segunda cota consultando a reserva.
- */
-const STATUS_LIMIT = 60;
-const STATUS_WINDOW = 60;
 
 export type PublicReservationStatus =
   'PENDING' | 'CONFIRMED' | 'CHECKED_IN' | 'CHECKED_OUT' | 'CANCELLED' | 'NO_SHOW' | 'EXPIRED';
@@ -66,7 +51,13 @@ export interface PublicReservationView {
     holderName: string | null;
   } | null;
   policy: CancellationPolicy;
-  hotel: { name: string; brand: HotelBrand | null; whatsappContact: string | null };
+  hotel: {
+    name: string;
+    brand: HotelBrand | null;
+    whatsappContact: string | null;
+    /** Fuso IANA do hotel: a hora do prazo é mostrada nele (igual no servidor e no navegador). */
+    timezone: string;
+  };
 }
 
 /**
@@ -131,7 +122,7 @@ export async function getPublicReservationView(
     if (!reservation) return null;
     const tenant = await tx.tenant.findUniqueOrThrow({
       where: { id: tenantId },
-      select: { name: true, brandKey: true, status: true },
+      select: { name: true, brandKey: true, status: true, timezone: true },
     });
     if (!isPublicStatus(tenant.status)) return null;
     const settings = await getSettings(tx, tenantId);
@@ -172,21 +163,23 @@ export async function getPublicReservationView(
         name: tenant.name,
         brand: getBrand(tenant.brandKey),
         whatsappContact: settings.whatsappContact,
+        timezone: tenant.timezone,
       },
     };
   });
 }
 
 /**
- * Só o status e o prazo, para o polling da página de pagamento. Consome o limite da busca
- * (`RateLimitedError`); token alheio ou inexistente → null.
+ * Só o status e o prazo, para o polling da página de pagamento. Consome o MESMO limite da
+ * busca (`enforceSearchLimit`): um IP não ganha uma segunda cota consultando a reserva.
+ * `RateLimitedError` acima dele; token alheio ou inexistente → null.
  */
 export async function getPublicReservationStatus(
   slug: string,
   token: string,
   ip: string,
 ): Promise<{ status: PublicReservationStatus; holdExpiresAt: string | null } | null> {
-  await enforceLimit(`booking:search:ip:${ip}`, STATUS_LIMIT, STATUS_WINDOW);
+  await enforceSearchLimit(ip);
   if (!TOKEN_FORMAT.test(token)) return null;
   const tenantId = await tenantIdBySlug(slug);
   if (!tenantId) return null;
@@ -204,19 +197,3 @@ export async function getPublicReservationStatus(
   if (!row) return null;
   return { status: row.status, holdExpiresAt: row.holdExpiresAt?.toISOString() ?? null };
 }
-
-/**
- * Hotel da página de reservas e o "hoje" no fuso dele (mínimo das datas do formulário).
- * Memoizado por request (`cache`): `generateMetadata` e a página consultam o banco uma vez.
- */
-export const getPublicBookingPage = cache(async function getPublicBookingPage(
-  slug: string,
-): Promise<(PublicHotel & { today: LocalDate }) | null> {
-  const hotel = await resolvePublicHotel(slug);
-  if (!hotel) return null;
-  const tenant = await withTenant(hotel.tenantId, (tx) =>
-    tx.tenant.findUniqueOrThrow({ where: { id: hotel.tenantId }, select: { timezone: true } }),
-  );
-  // Só para o mínimo do campo de data: a busca e a reserva conferem de novo no servidor.
-  return { ...hotel, today: todayIn(tenant.timezone, new Date()) };
-});

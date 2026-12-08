@@ -7,32 +7,38 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
+import { clockSkew, formatRemaining, remainingMs } from '../../_lib/clock';
+
 const POLL_MS = 15_000;
+/** Evento com a hora do servidor de cada consulta, para a contagem regressiva ressincronizar. */
+const SERVER_NOW_EVENT = 'phzm:server-now';
+const HOLD_EXPIRED_EVENT = 'phzm:hold-expired';
 
 /**
  * Consulta o status da reserva a cada 15 s (rota GET leve, com o limite da busca) enquanto
  * ela estiver aguardando o sinal; quando muda (confirmada, expirada, cancelada), recarrega
  * os dados da página no servidor sem trocar de URL. Ao voltar para a aba, consulta na hora.
+ * Não trava depois de pedir o refresh: se ele falhar, a próxima consulta pede de novo; quando
+ * o novo status chega pela prop, o efeito é refeito (ou para, fora de `PENDING`).
  */
 export function StatusPoller({ statusUrl, status }: { statusUrl: string; status: string }) {
   const router = useRouter();
-  const current = useRef(status);
 
   useEffect(() => {
-    current.current = status;
     if (status !== 'PENDING') return;
-    let stopped = false;
+    let active = true;
 
     async function check() {
-      if (stopped || document.visibilityState === 'hidden') return;
+      if (!active || document.visibilityState === 'hidden') return;
       try {
         const res = await fetch(statusUrl, { cache: 'no-store' });
         if (!res.ok) return;
-        const body = (await res.json()) as { status?: string };
-        if (!stopped && body.status && body.status !== current.current) {
-          stopped = true;
-          router.refresh();
+        const body = (await res.json()) as { status?: string; serverNow?: string };
+        if (!active) return;
+        if (body.serverNow) {
+          window.dispatchEvent(new CustomEvent(SERVER_NOW_EVENT, { detail: body.serverNow }));
         }
+        if (body.status && body.status !== status) router.refresh();
       } catch {
         // Sem rede: tenta de novo no próximo ciclo.
       }
@@ -44,58 +50,63 @@ export function StatusPoller({ statusUrl, status }: { statusUrl: string; status:
     };
     const onExpire = () => void check();
     document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('phzm:hold-expired', onExpire);
+    window.addEventListener(HOLD_EXPIRED_EVENT, onExpire);
     return () => {
-      stopped = true;
+      active = false;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('phzm:hold-expired', onExpire);
+      window.removeEventListener(HOLD_EXPIRED_EVENT, onExpire);
     };
   }, [statusUrl, status, router]);
 
   return null;
 }
 
-function remaining(until: number, now: number): string {
-  const total = Math.max(0, Math.floor((until - now) / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const mm = String(m).padStart(h > 0 ? 2 : 1, '0');
-  const ss = String(s).padStart(2, '0');
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
 /**
- * Contagem regressiva até o fim do prazo. O texto do leitor de tela não muda a cada
- * segundo (o `timer` não é "live"); ao zerar, avisa o polling para consultar na hora.
+ * Contagem regressiva até o fim do prazo, pelo relógio do servidor: `serverNow` (hora da
+ * renderização) dá o skew inicial, e cada consulta do polling o corrige. A hora do prazo
+ * (`deadlineLabel`) já vem formatada no fuso do hotel pelo servidor. O texto do leitor de
+ * tela não muda a cada segundo (o `timer` não é "live"); ao zerar, avisa o polling.
  */
-export function Countdown({ holdExpiresAt }: { holdExpiresAt: string }) {
-  const until = new Date(holdExpiresAt).getTime();
-  const [now, setNow] = useState<number | null>(null);
+export function Countdown({
+  holdExpiresAt,
+  serverNow,
+  deadlineLabel,
+}: {
+  holdExpiresAt: string;
+  serverNow: string;
+  deadlineLabel: string;
+}) {
+  const [left, setLeft] = useState<number | null>(null);
+  const skew = useRef(0);
 
   useEffect(() => {
-    // O relógio só existe no navegador: o primeiro tique vem logo depois da hidratação.
+    skew.current = clockSkew(serverNow, Date.now());
+    let fired = false;
     const tick = () => {
-      const t = Date.now();
-      setNow(t);
-      if (t >= until) {
-        window.clearInterval(timer);
-        window.dispatchEvent(new Event('phzm:hold-expired'));
+      const ms = remainingMs(holdExpiresAt, Date.now(), skew.current);
+      setLeft(ms);
+      if (ms === 0 && !fired) {
+        fired = true;
+        window.dispatchEvent(new Event(HOLD_EXPIRED_EVENT));
       }
     };
+    const onServerNow = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      skew.current = clockSkew(detail, Date.now());
+      tick();
+    };
+    window.addEventListener(SERVER_NOW_EVENT, onServerNow);
     const first = window.setTimeout(tick, 0);
     const timer = window.setInterval(tick, 1000);
     return () => {
+      window.removeEventListener(SERVER_NOW_EVENT, onServerNow);
       window.clearTimeout(first);
       window.clearInterval(timer);
     };
-  }, [until]);
+  }, [holdExpiresAt, serverNow]);
 
-  const over = now !== null && now >= until;
-  const time = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' }).format(
-    until,
-  );
+  const over = left === 0;
 
   return (
     <div
@@ -107,21 +118,20 @@ export function Countdown({ holdExpiresAt }: { holdExpiresAt: string }) {
       <Hourglass aria-hidden="true" className="size-5 shrink-0 text-primary" />
       {over ? (
         <p className="text-sm leading-snug">
-          <span className="font-medium">O prazo terminou às {time}.</span> Se você já pagou, envie o
-          comprovante: a recepção confere.
+          <span className="font-medium">O prazo terminou às {deadlineLabel}.</span> Se você já
+          pagou, envie o comprovante: a recepção confere.
         </p>
       ) : (
         <p className="flex flex-1 items-baseline justify-between gap-3 text-sm">
           <span>
-            Quartos separados até <span className="font-medium tabular-nums">{time}</span>
+            Quartos separados até <span className="font-medium tabular-nums">{deadlineLabel}</span>
           </span>
           <span
             role="timer"
-            aria-label={`Tempo para pagar, até ${time}`}
+            aria-label={`Tempo para pagar, até ${deadlineLabel}`}
             className="text-xl font-semibold tabular-nums"
-            suppressHydrationWarning
           >
-            {now === null ? '--:--' : remaining(until, now)}
+            {left === null ? '--:--' : formatRemaining(left)}
           </span>
         </p>
       )}

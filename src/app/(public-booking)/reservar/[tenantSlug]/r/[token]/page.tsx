@@ -12,12 +12,23 @@ import {
   type PublicReservationView,
 } from '@/modules/booking/public-reservation-view';
 
-import { nightsLabel, peopleLabel, stayDate, whatsappLink } from '../../_lib/format';
+import {
+  holdUntilLabel,
+  nightsLabel,
+  peopleLabel,
+  stayDate,
+  whatsappLink,
+} from '../../_lib/format';
 import { PublicHeader } from '../../public-header';
 import { Countdown, CopyButton, StatusPoller } from './status-poller';
 
 /** Memoizado por request: `generateMetadata` e a página leem a reserva uma vez. */
 const loadView = cache(getPublicReservationView);
+
+/** Hora do servidor nesta renderização: a contagem regressiva corrige o relógio do navegador. */
+function renderedAt(): string {
+  return new Date().toISOString();
+}
 
 const PIX_KEY_TYPES: Record<NonNullable<PublicReservationView['pix']>['keyType'], string> = {
   CPF: 'CPF',
@@ -120,7 +131,8 @@ export default async function PublicReservationPage({
           status={view.status}
         />
 
-        <header className="flex flex-col gap-3">
+        {/* `aria-live`: quando o polling traz o novo status, o leitor de tela anuncia. */}
+        <header aria-live="polite" className="flex flex-col gap-3">
           <p
             className={cn(
               'inline-flex w-fit items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium',
@@ -159,7 +171,13 @@ export default async function PublicReservationPage({
                     {formatBRL(view.depositAmount)}
                   </p>
                 </div>
-                {view.holdExpiresAt ? <Countdown holdExpiresAt={view.holdExpiresAt} /> : null}
+                {view.holdExpiresAt ? (
+                  <Countdown
+                    holdExpiresAt={view.holdExpiresAt}
+                    serverNow={renderedAt()}
+                    deadlineLabel={holdUntilLabel(view.holdExpiresAt, view.hotel.timezone)}
+                  />
+                ) : null}
                 <div className="flex flex-col gap-3 border-t border-border pt-5">
                   <p className="text-sm text-muted-foreground">
                     Chave Pix ({PIX_KEY_TYPES[view.pix.keyType]})

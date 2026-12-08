@@ -114,8 +114,13 @@ test('celular: busca, carrinho, reserva, Pix e a confirmação da recepção', a
   await expect(page.getByRole('button', { name: 'Copiar chave Pix' })).toBeVisible();
   await expect(page.getByRole('timer')).toContainText(/\d{1,2}:\d{2}/);
   await expect(page.getByText('j***@g***.com')).toBeVisible();
-  // Página com token: fora dos buscadores.
+  // Página com token: fora dos buscadores e de qualquer cache compartilhado.
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
+  const pageResponse = await page.request.get(guestUrl);
+  expect(pageResponse.headers()['cache-control']).toMatch(/no-store|private/);
+  const statusResponse = await page.request.get(`${guestUrl}/status`);
+  expect(statusResponse.status()).toBe(200);
+  expect(statusResponse.headers()['cache-control']).toMatch(/no-store|private/);
   await expectMobileFriendly(page);
 
   // A recepção, logada em outro contexto, confirma o sinal pela ficha.
@@ -147,6 +152,44 @@ test('celular: busca, carrinho, reserva, Pix e a confirmação da recepção', a
     'href',
     /^https:\/\/wa\.me\/5511999990000/,
   );
+});
+
+test.describe('navegador em outro fuso (UTC)', () => {
+  test.use({ timezoneId: 'UTC' });
+
+  test('a hora do prazo sai no fuso do hotel, sem erro de hidratação', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto(`/reservar/${SLUG}?de=${addDays(today, 30)}&ate=${addDays(today, 31)}`);
+    await page
+      .getByRole('article', { name: 'Standard' })
+      .getByRole('button', { name: /Adicionar/ })
+      .click();
+    const form = page.getByRole('form', { name: 'Seus dados' });
+    await form.getByLabel('Nome completo').fill('Rui Prado');
+    await form.getByLabel('WhatsApp').fill('(21) 99876-5432');
+    await form.getByLabel('E-mail').fill('rui@example.com');
+    await form.getByRole('checkbox').check();
+    await form.getByRole('button', { name: 'Reservar e pagar o sinal' }).click();
+    await page.waitForURL(new RegExp(`/reservar/${SLUG}/r/[A-Za-z0-9_-]{43}$`));
+
+    const { holdExpiresAt } = (await (await page.request.get(`${page.url()}/status`)).json()) as {
+      holdExpiresAt: string;
+    };
+    const saoPaulo = new Intl.DateTimeFormat('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'America/Sao_Paulo',
+    }).format(new Date(holdExpiresAt));
+    await expect(page.getByRole('timer')).toHaveAccessibleName(`Tempo para pagar, até ${saoPaulo}`);
+    await expect(page.getByRole('timer')).toHaveText(/^(29|30):\d{2}$/);
+    // Produção: o React minifica (#418 texto diferente, #423/#425 recuperação).
+    expect(errors.filter((e) => /hydrat|#418|#423|#425/i.test(e))).toEqual([]);
+  });
 });
 
 test('token de outra reserva ou inexistente: 404', async ({ page }) => {

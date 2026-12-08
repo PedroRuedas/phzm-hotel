@@ -1,16 +1,20 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { cache } from 'react';
 
-import { getPublicBookingPage } from '@/modules/booking/public-reservation-view';
+import { getPublicBookingPage } from '@/modules/booking/public-search';
 
 import { BookingFlow } from './booking-flow';
 import { PublicHeader } from './public-header';
+
+/** Memoizado por request: `generateMetadata` e a página consultam o banco uma vez. */
+const loadPage = cache((slug: string) => getPublicBookingPage(slug));
 
 export async function generateMetadata({
   params,
 }: PageProps<'/reservar/[tenantSlug]'>): Promise<Metadata> {
   const { tenantSlug } = await params;
-  const hotel = await getPublicBookingPage(tenantSlug);
+  const hotel = await loadPage(tenantSlug);
   if (!hotel) return { title: 'Página não encontrada' };
   const name = hotel.brand?.displayName ?? hotel.name;
   return {
@@ -29,7 +33,7 @@ export default async function PublicBookingPage({
   searchParams,
 }: PageProps<'/reservar/[tenantSlug]'>) {
   const { tenantSlug } = await params;
-  const hotel = await getPublicBookingPage(tenantSlug);
+  const hotel = await loadPage(tenantSlug);
   if (!hotel) notFound();
   const query = await searchParams;
   const one = (key: string) => {
@@ -53,6 +57,7 @@ export default async function PublicBookingPage({
           today={hotel.today}
           deposit={{ type: settings.depositType, value: settings.depositValue }}
           holdMinutes={settings.siteHoldMinutes}
+          whatsappContact={settings.whatsappContact}
           initial={{
             checkIn: one('de'),
             checkOut: one('ate'),

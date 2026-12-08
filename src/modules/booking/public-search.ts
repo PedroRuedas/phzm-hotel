@@ -62,6 +62,14 @@ export async function enforceLimit(key: string, limit: number, windowSeconds: nu
   if (!allowed) throw new RateLimitedError(retryAfterSeconds);
 }
 
+/**
+ * Limite de consultas públicas por IP: 60 por minuto, na chave `booking:search:ip:<ip>`.
+ * A busca e o polling da página da reserva dividem a mesma cota.
+ */
+export async function enforceSearchLimit(ip: string): Promise<void> {
+  await enforceLimit(`booking:search:ip:${ip}`, SEARCH_LIMIT, SEARCH_WINDOW);
+}
+
 function toPublic(s: SettingsView): PublicSettings {
   return {
     depositType: s.depositType,
@@ -104,6 +112,23 @@ export async function resolvePublicHotel(slug: string): Promise<PublicHotel | nu
       settings: toPublic(settings),
     };
   });
+}
+
+/**
+ * Hotel da página de reservas e o "hoje" no fuso dele (mínimo dos campos de data). Só para
+ * a interface: a busca e a reserva conferem as datas de novo no servidor.
+ */
+export async function getPublicBookingPage(
+  slug: string,
+  deps: { now?: () => Date } = {},
+): Promise<(PublicHotel & { today: LocalDate }) | null> {
+  const hotel = await resolvePublicHotel(slug);
+  if (!hotel) return null;
+  const tenant = await withTenant(hotel.tenantId, (tx) =>
+    tx.tenant.findUniqueOrThrow({ where: { id: hotel.tenantId }, select: { timezone: true } }),
+  );
+  const now = (deps.now ?? (() => new Date()))();
+  return { ...hotel, today: todayIn(tenant.timezone, now) };
 }
 
 /** Mesmo erro de um hotel inexistente: a página responde 404. */
@@ -187,8 +212,9 @@ export async function searchAvailability(
   ip: string,
   deps: { now?: () => Date } = {},
 ): Promise<SearchResult> {
-  await enforceLimit(`booking:search:ip:${ip}`, SEARCH_LIMIT, SEARCH_WINDOW);
+  // Zod antes do limite: entrada inválida não gasta a cota do IP.
   const input = searchInput.parse(rawInput);
+  await enforceSearchLimit(ip);
   const { tenantId } = await requirePublicHotel(slug);
   const now = (deps.now ?? (() => new Date()))();
   const { checkIn, checkOut, adults, children } = input;

@@ -1,10 +1,20 @@
 import { randomUUID } from 'node:crypto';
 
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+let requestHeaders = new Headers();
+vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
+
+import {
+  createReservationAction,
+  searchAction,
+} from '@/app/(public-booking)/reservar/[tenantSlug]/actions';
+import { GET as statusRoute } from '@/app/(public-booking)/reservar/[tenantSlug]/r/[token]/status/route';
 
 import type { LocalDate } from '@/lib/dates';
 import { createPublicReservation } from '@/modules/booking/public-booking';
+import { getPublicBookingPage, searchAvailability } from '@/modules/booking/public-search';
 import {
   getPublicReservationStatus,
   getPublicReservationView,
@@ -148,13 +158,35 @@ describe('getPublicReservationView', () => {
       holderName: 'Pousada Teste',
     });
     expect(view!.policy).toEqual({ kind: 'FLEXIBLE', freeUntilDays: 1, refundPctAfter: 0 });
-    expect(view!.hotel).toMatchObject({ whatsappContact: '+5511999990000', brand: null });
+    expect(view!.hotel).toMatchObject({
+      whatsappContact: '+5511999990000',
+      brand: null,
+      timezone: 'America/Sao_Paulo',
+    });
     expect(view!.hotel.name).toMatch(/^Hotel view-pending/);
     // Nada de dado completo do hóspede nem do banco na view pública.
     const json = JSON.stringify(view);
     expect(json).not.toContain('joana.lima@gmail.com');
     expect(json).not.toContain('+5511987654321');
     expect(json).not.toContain(h.tenantId);
+    // Nem os ids internos da reserva, do hóspede, das estadias e dos quartos.
+    const { rows } = await owner.query<{
+      id: string;
+      guest_id: string;
+      stay_id: string;
+      room_id: string;
+    }>(
+      `select r.id, r.guest_id, s.id as stay_id, s.room_id
+         from reservation r join stay s on s.reservation_id = r.id
+        where r.tenant_id = $1 and r.code = $2`,
+      [h.tenantId, code],
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      for (const id of [row.id, row.guest_id, row.stay_id, row.room_id]) {
+        expect(json).not.toContain(id);
+      }
+    }
   });
 
   it('reserva confirmada: sem os dados Pix', async () => {
@@ -218,5 +250,133 @@ describe('getPublicReservationView', () => {
     await owner.query(`update tenant set status = 'SUSPENDED' where id = $1`, [h.tenantId]);
     expect(await getPublicReservationView(h.slug, token)).toBeNull();
     expect(await getPublicReservationStatus(h.slug, token, ip())).toBeNull();
+  });
+});
+
+describe('getPublicBookingPage', () => {
+  it('hoje no fuso do hotel, pelo relógio injetado', async () => {
+    const h = await hotel('page');
+    // 01:30 UTC de 06/01 ainda é 05/01 em São Paulo.
+    const page = await getPublicBookingPage(h.slug, {
+      now: () => new Date('2034-01-06T01:30:00.000Z'),
+    });
+    expect(page?.today).toBe('2034-01-05');
+    expect(page?.tenantId).toBe(h.tenantId);
+    expect(await getPublicBookingPage('nao-existe-hotel-xyz')).toBeNull();
+  });
+});
+
+describe('searchAvailability: validação antes do limite', () => {
+  it('entrada inválida não gasta o limite de busca do IP', async () => {
+    const h = await hotel('search-parse');
+    const same = ip();
+    for (let i = 0; i < 61; i++) {
+      await expect(
+        searchAvailability(h.slug, { checkIn: '', checkOut: '', adults: 0 }, same),
+      ).rejects.toThrow();
+    }
+    const result = await searchAvailability(
+      h.slug,
+      { checkIn: CHECK_IN, checkOut: CHECK_OUT, adults: 2 },
+      same,
+      { now: () => NOW },
+    );
+    expect(result.roomTypes).toHaveLength(1);
+  });
+});
+
+describe('rota de status (polling)', () => {
+  async function call(slug: string, token: string) {
+    return statusRoute(new Request('http://localhost/x'), {
+      params: Promise.resolve({ tenantSlug: slug, token }),
+    });
+  }
+
+  it('200 com status, prazo e a hora do servidor; 404 para token alheio; sempre no-store', async () => {
+    const a = await hotel('route-a');
+    const b = await hotel('route-b');
+    const { token } = await reserve(a);
+    const { token: tokenB } = await reserve(b);
+    requestHeaders = new Headers({ 'x-real-ip': ip() });
+
+    const before = Date.now();
+    const ok = await call(a.slug, token);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('cache-control')).toContain('no-store');
+    const body = (await ok.json()) as { status: string; holdExpiresAt: string; serverNow: string };
+    expect(body.status).toBe('PENDING');
+    expect(body.holdExpiresAt).toBe(new Date(NOW.getTime() + 30 * 60_000).toISOString());
+    expect(Date.parse(body.serverNow)).toBeGreaterThanOrEqual(before - 1000);
+    expect(Date.parse(body.serverNow)).toBeLessThanOrEqual(Date.now() + 1000);
+
+    const crossed = await call(a.slug, tokenB);
+    expect(crossed.status).toBe(404);
+    expect(crossed.headers.get('cache-control')).toContain('no-store');
+  });
+
+  it('acima do limite da busca: 429 com Retry-After e no-store', async () => {
+    const a = await hotel('route-429');
+    const { token } = await reserve(a);
+    requestHeaders = new Headers({ 'x-forwarded-for': `1.2.3.4, ${ip()}` });
+    for (let i = 0; i < 60; i++) expect((await call(a.slug, token)).status).toBe(200);
+    const limited = await call(a.slug, token);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(limited.headers.get('cache-control')).toContain('no-store');
+  });
+});
+
+describe('actions públicas', () => {
+  it('busca: datas vazias e pessoas inválidas dão mensagens em português', async () => {
+    const h = await hotel('act-search');
+    requestHeaders = new Headers({ 'x-real-ip': ip() });
+    const empty = await searchAction(h.slug, { checkIn: '', checkOut: '', adults: 2 });
+    expect(empty).toEqual({
+      ok: false,
+      error: 'Escolha a data de entrada.',
+      fieldErrors: { checkIn: 'Escolha a data de entrada.', checkOut: 'Escolha a data de saída.' },
+    });
+    const people = await searchAction(h.slug, {
+      checkIn: CHECK_IN,
+      checkOut: CHECK_OUT,
+      adults: 0,
+    });
+    expect(people).toEqual({ ok: false, error: 'Confira as datas e o número de pessoas.' });
+  });
+
+  it('reserva: entrada que não é objeto é recusada em português', async () => {
+    const h = await hotel('act-guard');
+    requestHeaders = new Headers({ 'x-real-ip': ip() });
+    for (const bad of [null, 'x', 42, { guest: null }]) {
+      const out = await createReservationAction(h.slug, bad as never);
+      expect(out.ok).toBe(false);
+      expect(out.error).toBe('Confira os dados e tente de novo.');
+    }
+  });
+
+  it('reserva: todos os erros dos dados do hóspede aparecem de uma vez', async () => {
+    const h = await hotel('act-fields');
+    requestHeaders = new Headers({ 'x-real-ip': ip() });
+    const out = await createReservationAction(h.slug, {
+      guest: { name: '  ', phone: '123', email: 'nao-e-email' },
+      items: [
+        {
+          roomTypeId: h.roomTypeId,
+          ratePlanId: h.planId,
+          checkIn: CHECK_IN,
+          checkOut: CHECK_OUT,
+          adults: 2,
+          children: 0,
+        },
+      ],
+      consent: false as unknown as true,
+    });
+    expect(out.ok).toBe(false);
+    expect(Object.keys(out.fieldErrors ?? {}).sort()).toEqual([
+      'consent',
+      'email',
+      'name',
+      'phone',
+    ]);
   });
 });

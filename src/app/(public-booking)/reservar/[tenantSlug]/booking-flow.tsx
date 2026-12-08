@@ -5,6 +5,7 @@ import {
   CalendarDays,
   Check,
   Lock,
+  MessageCircle,
   Plus,
   Search,
   ShieldCheck,
@@ -12,6 +13,7 @@ import {
   TriangleAlert,
   Users,
 } from 'lucide-react';
+import { unstable_rethrow } from 'next/navigation';
 import { type FormEvent, useEffect, useId, useRef, useState, useTransition } from 'react';
 
 import { describePolicy } from '@/app/(app)/[tenantSlug]/reservas/_lib/policy-text';
@@ -31,13 +33,12 @@ import type { SearchPlan, SearchResult, SearchRoomType } from '@/modules/booking
 import { MAX_PUBLIC_STAYS } from '@/modules/reservations/limits';
 import { type DepositPolicy, depositFor } from '@/modules/settings/deposit';
 
-import { nightsLabel, peopleLabel, stayDate } from './_lib/format';
-import {
-  type BookingField,
-  createReservationAction,
-  searchAction,
-  type SearchActionResult,
-} from './actions';
+import type { BookingField } from './_lib/errors';
+import { nightsLabel, peopleLabel, stayDate, whatsappLink } from './_lib/format';
+import { createReservationAction, searchAction, type SearchActionResult } from './actions';
+
+/** A chamada à action nem chegou ao servidor (ou a resposta não voltou). */
+const OFFLINE = 'Sem conexão. Tente de novo.';
 
 interface CartItem {
   key: string;
@@ -102,12 +103,14 @@ export function BookingFlow({
   today,
   deposit,
   holdMinutes,
+  whatsappContact,
   initial,
 }: {
   tenantSlug: string;
   today: LocalDate;
   deposit: DepositPolicy;
   holdMinutes: number;
+  whatsappContact: string | null;
   initial: Partial<Record<keyof Query, string | undefined>>;
 }) {
   const [query, setQuery] = useState<Query>(() => initialQuery(today, initial));
@@ -120,12 +123,17 @@ export function BookingFlow({
 
   function runSearch(q: Query, focusResults: boolean) {
     startSearch(async () => {
-      const outcome = await searchAction(tenantSlug, {
-        checkIn: q.checkIn,
-        checkOut: q.checkOut,
-        adults: Number(q.adults),
-        children: Number(q.children),
-      });
+      let outcome: SearchActionResult;
+      try {
+        outcome = await searchAction(tenantSlug, {
+          checkIn: q.checkIn,
+          checkOut: q.checkOut,
+          adults: Number(q.adults),
+          children: Number(q.children),
+        });
+      } catch {
+        outcome = { ok: false, error: OFFLINE };
+      }
       setSearch(outcome);
       if (focusResults && outcome.ok) {
         requestAnimationFrame(() => resultsRef.current?.focus());
@@ -206,6 +214,7 @@ export function BookingFlow({
             <Results
               result={result}
               headingRef={resultsRef}
+              whatsappContact={whatsappContact}
               cart={cart}
               cartFull={cartFull}
               justAdded={justAdded}
@@ -353,6 +362,7 @@ function Welcome() {
 function Results({
   result,
   headingRef,
+  whatsappContact,
   cart,
   cartFull,
   justAdded,
@@ -360,6 +370,7 @@ function Results({
 }: {
   result: SearchResult;
   headingRef: React.Ref<HTMLHeadingElement>;
+  whatsappContact: string | null;
   cart: CartItem[];
   cartFull: boolean;
   justAdded: string | null;
@@ -389,10 +400,27 @@ function Results({
         </p>
       </header>
       {result.roomTypes.length === 0 ? (
-        <p className="rounded-2xl bg-muted px-5 py-6 text-base leading-relaxed text-muted-foreground">
-          Tente outras datas ou menos pessoas por quarto. Se preferir, fale com o hotel pelo
-          WhatsApp.
-        </p>
+        <div className="flex flex-col gap-4 rounded-2xl bg-muted px-5 py-6">
+          <p className="text-base leading-relaxed text-muted-foreground">
+            Tente outras datas ou menos pessoas por quarto.
+            {whatsappContact ? ' Se preferir, fale com o hotel pelo WhatsApp.' : ''}
+          </p>
+          {whatsappContact ? (
+            <Button asChild variant="outline" className="w-full sm:w-fit">
+              <a
+                href={whatsappLink(
+                  whatsappContact,
+                  `Olá! Procurei quarto de ${stayDate(result.checkIn)} a ${stayDate(result.checkOut)} pelo site e não encontrei. Vocês têm algo?`,
+                )}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <MessageCircle aria-hidden="true" />
+                Falar com o hotel pelo WhatsApp
+              </a>
+            </Button>
+          ) : null}
+        </div>
       ) : (
         <ul className="flex flex-col gap-5">
           {result.roomTypes.map((type) => {
@@ -684,20 +712,29 @@ function GuestForm({
     const text = (name: string) => String(form.get(name) ?? '').trim();
     const consent = form.get('consent') === 'on';
     startTransition(async () => {
-      const outcome = await createReservationAction(tenantSlug, {
-        guest: { name: text('name'), phone: text('phone'), email: text('email') },
-        items: cart.map((i) => ({
-          roomTypeId: i.roomTypeId,
-          ratePlanId: i.ratePlanId,
-          ...(i.roomId ? { roomId: i.roomId } : {}),
-          checkIn: i.checkIn,
-          checkOut: i.checkOut,
-          adults: i.adults,
-          children: i.children,
-        })),
-        // `literal(true)` no servidor: sem o aceite, a recusa volta no campo.
-        consent: consent as true,
-      });
+      let outcome: Awaited<ReturnType<typeof createReservationAction>> | undefined;
+      try {
+        outcome = await createReservationAction(tenantSlug, {
+          guest: { name: text('name'), phone: text('phone'), email: text('email') },
+          items: cart.map((i) => ({
+            roomTypeId: i.roomTypeId,
+            ratePlanId: i.ratePlanId,
+            ...(i.roomId ? { roomId: i.roomId } : {}),
+            checkIn: i.checkIn,
+            checkOut: i.checkOut,
+            adults: i.adults,
+            children: i.children,
+          })),
+          // `literal(true)` no servidor: sem o aceite, a recusa volta no campo.
+          consent: consent as true,
+        });
+      } catch (error) {
+        // O redirect para a página de pagamento é do Next: não é falha.
+        unstable_rethrow(error);
+        setFieldErrors({});
+        setError(OFFLINE);
+        return;
+      }
       // Só volta quando não criou (em sucesso, o servidor redireciona).
       if (outcome) {
         setFieldErrors(outcome.fieldErrors ?? {});

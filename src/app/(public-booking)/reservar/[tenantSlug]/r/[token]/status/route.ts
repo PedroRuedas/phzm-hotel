@@ -5,7 +5,8 @@ import { RateLimitedError } from '@/server/security/rate-limit';
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
 /**
- * Status da reserva para o polling da página de pagamento: só `status` e `holdExpiresAt`.
+ * Status da reserva para o polling da página de pagamento: só `status`, `holdExpiresAt` e a
+ * hora do servidor (`serverNow`).
  * Mesmo limite da busca (60 por IP por minuto); token alheio ou inexistente → 404.
  */
 export async function GET(
@@ -16,7 +17,8 @@ export async function GET(
   try {
     const status = await getPublicReservationStatus(tenantSlug, token, await publicClientIp());
     if (!status) return Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE });
-    return Response.json(status, { headers: NO_STORE });
+    // `serverNow`: a contagem regressiva corrige o relógio do navegador a cada consulta.
+    return Response.json({ ...status, serverNow: new Date().toISOString() }, { headers: NO_STORE });
   } catch (error) {
     if (error instanceof RateLimitedError) {
       return Response.json(
