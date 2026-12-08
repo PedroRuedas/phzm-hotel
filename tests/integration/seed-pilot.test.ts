@@ -97,6 +97,9 @@ describe('seedPilot', () => {
     expect(sampleRows[0]!.status).toBe('PENDING');
     expect(sampleRows[0]!.public_token).toBeTruthy();
     expect(sampleRows[0]!.hold).toBeInstanceOf(Date);
+    // Prazo longo: o worker não expira a reserva de exemplo assim que roda.
+    const sixDays = Date.now() + 6 * 24 * 3600 * 1000;
+    expect(sampleRows[0]!.hold!.getTime()).toBeGreaterThan(sixDays);
     const reservationCount = async () =>
       (
         await owner.query<{ n: number }>(
@@ -109,7 +112,7 @@ describe('seedPilot', () => {
     const second = await seedPilot(owner, options);
     expect(second).toMatchObject({ created: false, brandChanged: false });
     expect(await brandAudits()).toBe(1);
-    expect((await sample()).rows).toHaveLength(1);
+    expect((await sample()).rows).toEqual(sampleRows);
     expect(await reservationCount()).toBe(before);
   });
 });

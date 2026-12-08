@@ -81,10 +81,13 @@ export async function seedPilot(
   return { ...result, brandChanged: true };
 }
 
+/** Prazo do sinal da reserva de exemplo do piloto: 7 dias. */
+const SAMPLE_HOLD_MS = 7 * 24 * 3600 * 1000;
+
 /**
  * Liga a página pública com a chave Pix de teste (sobrescreve o que houver, é só dado de
  * desenvolvimento) e cria UMA reserva PENDING de exemplo pelo caminho do site, com token e
- * prazo (hold). O hóspede de exemplo marca que ela já existe: rodar de novo não duplica.
+ * prazo (hold) de 7 dias. O hóspede de exemplo marca que ela já existe: rodar de novo não duplica.
  */
 async function seedPilotBooking(ownerDb: OwnerDb, slug: string, options: SeedDemoOptions) {
   const log = options.log ?? (() => {});
@@ -130,5 +133,12 @@ async function seedPilotBooking(ownerDb: OwnerDb, slug: string, options: SeedDem
     `seed:${slug}`,
     { now: () => now },
   );
-  log(`Reserva de exemplo ${code} (PENDING, pelo site) criada.`);
+  // Só no seed: prazo de 7 dias em vez do `siteHoldMinutes`, para o worker não expirar a
+  // reserva de exemplo assim que roda (a página do hóspede e a fila "aguardando sinal" ficam
+  // com algo para mostrar). Pela conexão owner, que é a do seed.
+  await ownerDb.query(
+    `update reservation set hold_expires_at = $3 where tenant_id = $1 and code = $2`,
+    [tenant.id, code, new Date(now.getTime() + SAMPLE_HOLD_MS)],
+  );
+  log(`Reserva de exemplo ${code} (PENDING, pelo site, prazo de 7 dias) criada.`);
 }
