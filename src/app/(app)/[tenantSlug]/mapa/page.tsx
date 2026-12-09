@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { forbidden } from 'next/navigation';
 
+import { getHotelFloorPlan } from '@/brands/floor-plan-registry';
 import { getMapView } from '@/modules/reservations/map-view';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
@@ -47,6 +48,7 @@ export default async function MapPage({ params, searchParams }: PageProps<'/[ten
         <MapBoard
           tenantSlug={tenantSlug}
           view={view}
+          floorPlan={getHotelFloorPlan(ctx.tenant.brandKey ?? tenantSlug) ?? null}
           canWrite={can(ctx.role, 'reservations.write')}
         />
       )}

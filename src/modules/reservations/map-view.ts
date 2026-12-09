@@ -35,6 +35,7 @@ export interface MapRoom {
   name: string;
   roomTypeId: string;
   roomTypeName: string;
+  floor: string | null;
   housekeepingStatus: HousekeepingStatus;
 }
 
@@ -89,6 +90,7 @@ export async function loadMapView(
       id: true,
       name: true,
       roomTypeId: true,
+      floor: true,
       housekeepingStatus: true,
       roomType: { select: { name: true } },
     },
@@ -178,6 +180,7 @@ export async function loadMapView(
       name: r.name,
       roomTypeId: r.roomTypeId,
       roomTypeName: r.roomType.name,
+      floor: r.floor,
       housekeepingStatus: r.housekeepingStatus,
     })),
     bars,
