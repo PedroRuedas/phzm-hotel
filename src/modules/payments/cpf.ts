@@ -1,4 +1,4 @@
-/** Só os dígitos (sem máscara nem espaços). */
+/** Só os dígitos (sem máscara nem espaços). Não valida: chame `isValidCpf` antes de confiar no resultado. */
 export function normalizeCpf(raw: string): string {
   return raw.replace(/\D/g, '');
 }
@@ -18,7 +18,10 @@ export function isValidCpf(raw: string): boolean {
   return checkDigit(d, 9) === Number(d[9]) && checkDigit(d, 10) === Number(d[10]);
 }
 
-/** `52998224725` vira `***.982.247-**`: o CPF nunca aparece inteiro na tela. */
+/**
+ * `52998224725` vira `***.982.247-**`: o CPF nunca aparece inteiro na tela. Espera 11 dígitos já
+ * validados (`isValidCpf` + `normalizeCpf`); com outra entrada o resultado não faz sentido.
+ */
 export function maskCpf(digits: string): string {
   return `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`;
 }

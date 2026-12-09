@@ -104,28 +104,51 @@ describe('Mercado Pago: isolamento por hotel', () => {
   it('payment: refund_of_payment_id só aponta para pagamento do mesmo hotel', async () => {
     const a = await hotel();
     const b = await hotel();
-    const guest = randomUUID();
-    await owner.query(`insert into guest (id, tenant_id, name) values ($1, $2, 'H')`, [guest, b]);
-    const res = randomUUID();
-    await owner.query(
-      `insert into reservation (id, tenant_id, code, guest_id, channel, status, total, deposit_amount, policy_snapshot)
-       values ($1, $2, 'ABCDEF', $3, 'DIRECT', 'PENDING', 1000, 0, '{}'::jsonb)`,
-      [res, b, guest],
-    );
-    const pay = randomUUID();
+    async function reservationOf(tenantId: string): Promise<string> {
+      const guest = randomUUID();
+      await owner.query(`insert into guest (id, tenant_id, name) values ($1, $2, 'H')`, [
+        guest,
+        tenantId,
+      ]);
+      const res = randomUUID();
+      await owner.query(
+        `insert into reservation (id, tenant_id, code, guest_id, channel, status, total, deposit_amount, policy_snapshot)
+         values ($1, $2, 'ABCDEF', $3, 'DIRECT', 'PENDING', 1000, 0, '{}'::jsonb)`,
+        [res, tenantId, guest],
+      );
+      return res;
+    }
+    const resA = await reservationOf(a);
+    const resB = await reservationOf(b);
+    const payB = randomUUID();
     await owner.query(
       `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status)
        values ($1, $2, $3, 'DEPOSIT', 'PIX_MP', 500, 'APPROVED')`,
-      [pay, b, res],
+      [payB, b, resB],
     );
+    // A reserva é do hotel A (a FK da reserva passa); só a FK do pagamento original falha.
     await expect(
       owner.query(
         `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status, refund_of_payment_id)
          values ($1, $2, $3, 'REFUND', 'PIX_MP', 500, 'PENDING', $4)`,
-        [randomUUID(), a, res, pay],
+        [randomUUID(), a, resA, payB],
       ),
-    ).rejects.toMatchObject({ code: '23503' });
-    await owner.query('delete from payment where tenant_id = $1', [b]);
+    ).rejects.toMatchObject({
+      code: '23503',
+      constraint: 'payment_tenant_id_refund_of_payment_id_fkey',
+    });
+    // Do mesmo hotel, a mesma ligação é aceita.
+    const payA = randomUUID();
+    await owner.query(
+      `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status)
+       values ($1, $2, $3, 'DEPOSIT', 'PIX_MP', 500, 'APPROVED')`,
+      [payA, a, resA],
+    );
+    await owner.query(
+      `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status, refund_of_payment_id)
+       values ($1, $2, $3, 'REFUND', 'PIX_MP', 500, 'PENDING', $4)`,
+      [randomUUID(), a, resA, payA],
+    );
   });
 });
 
