@@ -172,6 +172,9 @@ model Tenant {
   payments       Payment[]
   refundRequests RefundRequest[]
   settings       TenantSettings?
+  mpConnection   MpConnection?
+  oauthStates    OAuthState[]
+  webhookEvents  WebhookEvent[]
 
   @@map("tenant")
 }
@@ -463,6 +466,8 @@ model Guest {
   /// Versão do texto de consentimento aceito e quando (reserva direta).
   consentVersion String?   @map("consent_version")
   consentAt      DateTime? @map("consent_at") @db.Timestamptz(3)
+  /// CPF (11 dígitos) cifrado com PAYMENTS_ENCRYPTION_KEY; nunca sai em claro nem em log.
+  cpfEnc         String?   @map("cpf_enc")
 
   tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   reservations Reservation[]
@@ -609,15 +614,95 @@ model Payment {
   expiresAt         DateTime?     @map("expires_at") @db.Timestamptz(3)
   confirmedByUserId String?       @map("confirmed_by_user_id")
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Pix copia-e-cola e QR (base64) devolvidos pelo Mercado Pago.
+  qrCode            String?       @map("qr_code")
+  qrCodeBase64      String?       @map("qr_code_base64")
+  /// Último `status` bruto do Mercado Pago (diagnóstico; a verdade local é `status`).
+  providerStatus    String?       @map("provider_status")
+  /// Conta (mp_user_id) do hotel que recebeu; detecta pagamento de outra conta.
+  providerAccountId String?       @map("provider_account_id")
+  providerRefundId  String?       @map("provider_refund_id")
+  /// Pagamento aprovado no MP sem correspondência local confiável (alerta).
+  orphan            Boolean       @default(false)
+  /// Para linhas kind=REFUND: o pagamento original.
+  refundOfPaymentId String?       @map("refund_of_payment_id") @db.Uuid
+  lastSyncedAt      DateTime?     @map("last_synced_at") @db.Timestamptz(3)
 
   tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+  refundOf    Payment?    @relation("PaymentRefunds", fields: [tenantId, refundOfPaymentId], references: [tenantId, id], onDelete: Restrict)
+  refunds     Payment[]   @relation("PaymentRefunds")
 
   /// Único por hotel, não global: um unique global deixaria um hotel descobrir (pelo
   /// 23505) que um id do provedor existe em outro.
   @@unique([tenantId, providerPaymentId])
+  @@unique([tenantId, id])
   @@index([tenantId, reservationId])
   @@map("payment")
+}
+
+enum MpConnectionStatus {
+  CONNECTED
+  NEEDS_RECONNECT
+  DISCONNECTED
+
+  @@map("mp_connection_status")
+}
+
+/// Conta do Mercado Pago do hotel (OAuth). Um por hotel. Tokens cifrados (AES-256-GCM).
+model MpConnection {
+  tenantId          String             @id @map("tenant_id") @db.Uuid
+  mpUserId          String             @map("mp_user_id")
+  nickname          String?
+  publicKey         String?            @map("public_key")
+  liveMode          Boolean            @map("live_mode")
+  accessTokenEnc    String             @map("access_token_enc")
+  refreshTokenEnc   String?            @map("refresh_token_enc")
+  expiresAt         DateTime           @map("expires_at") @db.Timestamptz(3)
+  status            MpConnectionStatus
+  connectedByUserId String             @map("connected_by_user_id")
+  connectedAt       DateTime           @default(now()) @map("connected_at") @db.Timestamptz(3)
+  lastError         String?            @map("last_error")
+  updatedAt         DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@map("mp_connection")
+}
+
+/// `state` do OAuth (PKCE) de uso único. O callback o lê antes de saber o hotel, então a
+/// leitura passa por `consume_oauth_state` (SECURITY DEFINER), não por RLS.
+model OAuthState {
+  state        String    @id
+  tenantId     String    @map("tenant_id") @db.Uuid
+  userId       String    @map("user_id")
+  codeVerifier String    @map("code_verifier")
+  expiresAt    DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt       DateTime? @map("used_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@map("oauth_state")
+}
+
+/// Notificação recebida do Mercado Pago (caixa de saída para o worker). Não confiável:
+/// só guarda o aviso; o status vem de GET /v1/payments/{id}.
+model WebhookEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  provider    String    @default("mercadopago")
+  requestId   String    @map("request_id")
+  dataId      String    @map("data_id")
+  topic       String
+  receivedAt  DateTime  @default(now()) @map("received_at") @db.Timestamptz(3)
+  processedAt DateTime? @map("processed_at") @db.Timestamptz(3)
+  attempts    Int       @default(0)
+  lastError   String?   @map("last_error")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, provider, requestId, dataId])
+  @@map("webhook_event")
 }
 
 enum RefundRequestStatus {

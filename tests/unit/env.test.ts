@@ -57,3 +57,42 @@ describe('variáveis opcionais em branco', () => {
     expect(env.SIGNUP_LIMIT_PER_HOUR).toBe(5);
   });
 });
+
+describe('Mercado Pago', () => {
+  const KEY = Buffer.alloc(32, 7).toString('base64');
+
+  it('sem MP_CLIENT_ID não exige a chave de cifra', () => {
+    expect(parseEnv(BASE).PAYMENTS_ENCRYPTION_KEY).toBeUndefined();
+  });
+
+  it('com MP_CLIENT_ID exige PAYMENTS_ENCRYPTION_KEY', () => {
+    expect(() => parseEnv({ ...BASE, MP_CLIENT_ID: '123' })).toThrow(ZodError);
+    expect(() => parseEnv({ ...BASE, MP_CLIENT_ID: '123', PAYMENTS_ENCRYPTION_KEY: '' })).toThrow(
+      ZodError,
+    );
+  });
+
+  it('a chave precisa ter 32 bytes em base64', () => {
+    const short = Buffer.alloc(16, 1).toString('base64');
+    expect(() =>
+      parseEnv({ ...BASE, MP_CLIENT_ID: '123', PAYMENTS_ENCRYPTION_KEY: short }),
+    ).toThrow(ZodError);
+  });
+
+  it('aceita o conjunto completo e as opcionais', () => {
+    const env = parseEnv({
+      ...BASE,
+      MP_CLIENT_ID: '123',
+      MP_CLIENT_SECRET: 's',
+      MP_WEBHOOK_SECRET: 'w',
+      MP_TEST_ACCESS_TOKEN: 't',
+      PAYMENTS_ENCRYPTION_KEY: KEY,
+    });
+    expect(env.MP_CLIENT_ID).toBe('123');
+    expect(env.MP_TEST_ACCESS_TOKEN).toBe('t');
+  });
+
+  it('MP_CLIENT_ID em branco conta como ausente', () => {
+    expect(parseEnv({ ...BASE, MP_CLIENT_ID: '' }).MP_CLIENT_ID).toBeUndefined();
+  });
+});
