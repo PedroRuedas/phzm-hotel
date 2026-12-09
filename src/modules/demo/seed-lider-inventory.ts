@@ -100,9 +100,6 @@ export async function pruneLegacyLiderInventory(
     await tx.stay.deleteMany({ where: { tenantId, reservationId: { in: reservations } } });
     await tx.block.deleteMany({ where: { tenantId, roomId: { in: rooms } } });
     await tx.refundRequest.deleteMany({ where: { tenantId, reservationId: { in: reservations } } });
-    await tx.payment.deleteMany({
-      where: { tenantId, reservationId: { in: reservations }, refundOfPaymentId: { not: null } },
-    });
     await tx.payment.deleteMany({ where: { tenantId, reservationId: { in: reservations } } });
     await tx.reservation.deleteMany({ where: { tenantId, id: { in: reservations } } });
     await tx.priceRule.deleteMany({ where: { tenantId, roomTypeId: { in: typeIds } } });
