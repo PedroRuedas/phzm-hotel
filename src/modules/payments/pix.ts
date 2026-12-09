@@ -92,12 +92,46 @@ function splitName(name: string): { firstName: string; lastName: string } {
 
 type OpenPix = { id: string; amount: number; qrCode: string | null };
 
+/**
+ * Pix do MP aberto e reaproveitável. Um `PENDING` que o MP já diz `approved` (valor
+ * divergente, à espera do hotel) não conta: o QR de um Pix pago nunca volta para a tela.
+ */
 function findOpenPix(tx: TenantTx, tenantId: string, reservationId: string) {
   return tx.payment.findFirst({
-    where: { tenantId, reservationId, kind: 'DEPOSIT', method: 'PIX_MP', status: 'PENDING' },
+    where: {
+      tenantId,
+      reservationId,
+      kind: 'DEPOSIT',
+      method: 'PIX_MP',
+      status: 'PENDING',
+      OR: [{ providerStatus: null }, { providerStatus: { not: 'approved' } }],
+    },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: { id: true, amount: true, qrCode: true },
   });
+}
+
+/**
+ * O hóspede já pagou um Pix desta reserva que ficou `PENDING` (o MP diz `approved`, mas o
+ * valor não bate): não se cria outro Pix, para ninguém pagar duas vezes. O hotel resolve.
+ */
+async function hasPaidPixInReview(
+  tx: TenantTx,
+  tenantId: string,
+  reservationId: string,
+): Promise<boolean> {
+  const row = await tx.payment.findFirst({
+    where: {
+      tenantId,
+      reservationId,
+      kind: 'DEPOSIT',
+      method: 'PIX_MP',
+      status: 'PENDING',
+      providerStatus: 'approved',
+    },
+    select: { id: true },
+  });
+  return row !== null;
 }
 
 /**
@@ -138,7 +172,8 @@ async function closeUnstored(
  * tem QR; um PENDING sem QR (criação interrompida) é retomado com a mesma chave de
  * idempotência, então o MP devolve o mesmo Pix. Sem `payer`, usa o CPF guardado (cifrado) e o
  * e-mail do hóspede. Recusas: `NO_MP` (conta não conectada), `NEEDS_PAYER` (falta CPF ou
- * e-mail), `NOT_PAYABLE` (reserva fora de `PENDING` ou sem sinal) e `MP_FAILED`.
+ * e-mail), `NOT_PAYABLE` (reserva fora de `PENDING`, sem sinal ou com um Pix já pago à espera
+ * do hotel) e `MP_FAILED`.
  */
 export async function ensurePixForReservation(
   tenantId: string,
@@ -162,11 +197,15 @@ export async function ensurePixForReservation(
       },
     });
     if (!reservation) return null;
-    return { reservation, open: await findOpenPix(tx, tenantId, reservationId) };
+    return {
+      reservation,
+      open: await findOpenPix(tx, tenantId, reservationId),
+      inReview: await hasPaidPixInReview(tx, tenantId, reservationId),
+    };
   });
   if (!state) throw new NotFoundError();
   const { reservation } = state;
-  if (reservation.status !== 'PENDING' || reservation.depositAmount <= 0) {
+  if (reservation.status !== 'PENDING' || reservation.depositAmount <= 0 || state.inReview) {
     return { ok: false, reason: 'NOT_PAYABLE' };
   }
   if (state.open?.qrCode) return { ok: true, paymentId: state.open.id };
@@ -182,6 +221,7 @@ export async function ensurePixForReservation(
     async (tx): Promise<{ payment: OpenPix; ready: boolean } | null> => {
       const locked = await lockReservation(tx, tenantId, reservationId);
       if (locked.status !== 'PENDING') return null;
+      if (await hasPaidPixInReview(tx, tenantId, reservationId)) return null;
       const open = await findOpenPix(tx, tenantId, reservationId);
       if (open) return { payment: open, ready: Boolean(open.qrCode) };
       const payment = await tx.payment.create({

@@ -73,20 +73,24 @@ export default async function PublicReservationPage({
   const qr = pending && pixState === 'READY' && mpPix ? mpPix : null;
   // Chave manual: no hotel sem MP, ou como alternativa quando o MP falhou. Com QR na tela
   // (ou pedindo o CPF), não: o hóspede não paga duas vezes.
-  const manual = pending && !qr && pixState !== 'NEEDS_PAYER' ? view.pix : null;
+  const manual =
+    pending && !qr && pixState !== 'NEEDS_PAYER' && pixState !== 'IN_REVIEW' ? view.pix : null;
   const payable = Boolean(qr || manual || (pending && pixState));
   const lead = qr
     ? 'Seus quartos estão separados. Pague o sinal com o Pix abaixo: assim que o pagamento cair, a reserva se confirma sozinha nesta página.'
     : state.lead;
   const whatsapp = view.hotel.whatsappContact;
   const unavailable = pending && pixState === 'UNAVAILABLE';
+  const inReview = pending && pixState === 'IN_REVIEW';
   const message = unavailable
     ? `Olá! Fiz a reserva ${view.code} pelo site e não consegui gerar o Pix do sinal de ${formatBRL(view.depositAmount)}. Como posso pagar?`
-    : pending && manual
-      ? `Olá! Fiz a reserva ${view.code} pelo site e paguei o sinal de ${formatBRL(view.depositAmount)} por Pix. Segue o comprovante.`
-      : view.status === 'EXPIRED'
-        ? `Olá! O prazo da minha reserva ${view.code} acabou. Podemos ver o sinal?`
-        : `Olá! Tenho uma dúvida sobre a minha reserva ${view.code}.`;
+    : inReview
+      ? `Olá! Paguei o Pix do sinal da reserva ${view.code} pelo site. Vocês podem conferir o pagamento?`
+      : pending && manual
+        ? `Olá! Fiz a reserva ${view.code} pelo site e paguei o sinal de ${formatBRL(view.depositAmount)} por Pix. Segue o comprovante.`
+        : view.status === 'EXPIRED'
+          ? `Olá! O prazo da minha reserva ${view.code} acabou. Podemos ver o sinal?`
+          : `Olá! Tenho uma dúvida sobre a minha reserva ${view.code}.`;
 
   return (
     <>
@@ -181,6 +185,23 @@ export default async function PublicReservationPage({
                       <span className="font-medium">Não conseguimos gerar o Pix agora.</span> Fale
                       com o hotel para combinar o pagamento. Seus quartos continuam separados até o
                       fim do prazo.
+                    </span>
+                  </p>
+                ) : null}
+
+                {inReview ? (
+                  <p
+                    data-testid="pix-in-review"
+                    className="flex items-start gap-2 border-t border-border pt-5 text-[0.9375rem] leading-relaxed"
+                  >
+                    <CircleAlert
+                      aria-hidden="true"
+                      className="mt-0.5 size-5 shrink-0 text-primary"
+                    />
+                    <span>
+                      <span className="font-medium">Recebemos o seu Pix.</span> O valor pago precisa
+                      de uma conferência do hotel antes de confirmar a reserva. Não pague de novo:
+                      se precisar, fale com o hotel.
                     </span>
                   </p>
                 ) : null}

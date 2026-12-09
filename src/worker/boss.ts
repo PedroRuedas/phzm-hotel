@@ -2,6 +2,7 @@ import { PgBoss } from 'pg-boss';
 
 import { runExpireReservations } from './jobs/expire-reservations';
 import { runHeartbeat } from './jobs/heartbeat';
+import { runPaymentsSweep } from './jobs/payments-sweep';
 import { runPurgeRateLimit } from './jobs/purge-rate-limit';
 import { runRefreshMpTokens } from './jobs/refresh-mp-tokens';
 
@@ -11,6 +12,7 @@ export const QUEUES = {
   purgeRateLimit: 'system.purge-rate-limit',
   expireReservations: 'reservations.expire',
   refreshMpTokens: 'payments.refresh-tokens',
+  paymentsSweep: 'payments.sweep',
 } as const;
 
 /** Dependências injetadas nos handlers (relógio, e nas próximas fases, clientes externos). */
@@ -64,4 +66,10 @@ export async function registerJobs(
     await runRefreshMpTokens(deps);
   });
   await boss.schedule(QUEUES.refreshMpTokens, '0 4 * * *');
+
+  await boss.createQueue(QUEUES.paymentsSweep);
+  await boss.work(QUEUES.paymentsSweep, workOptions, async () => {
+    await runPaymentsSweep(deps);
+  });
+  await boss.schedule(QUEUES.paymentsSweep, '* * * * *');
 }

@@ -14,6 +14,8 @@ import type { HotelBrand } from '@/brands/types';
 import { fromDbDate, type LocalDate, diffDays } from '@/lib/dates';
 import { getMpAccess } from '@/modules/payments/mp-access';
 import { paymentModeOf, type PaymentMode } from '@/modules/payments/pix';
+import { syncStalePixForReservation } from '@/modules/payments/pix-poll';
+import type { SyncDeps } from '@/modules/payments/sync';
 import { CancellationPolicy } from '@/modules/rates/policy';
 import { getSettings, type SettingsView } from '@/modules/settings/settings';
 import { withTenant } from '@/server/db/tenant';
@@ -59,8 +61,10 @@ export interface PublicReservationView {
    * - `FAILED`: o MP não gerou o Pix: "Tentar de novo".
    * - `UNAVAILABLE`: sem QR aberto e o hotel não tem como receber agora (conta do MP caiu e
    *   não há chave manual): o hóspede fala com o hotel para combinar o pagamento.
+   * - `IN_REVIEW`: o MP diz que um Pix desta reserva foi pago, mas o valor não bateu e o hotel
+   *   precisa conferir: sem QR, sem chave e sem "Tentar de novo" (ninguém paga duas vezes).
    */
-  pixState: 'READY' | 'NEEDS_PAYER' | 'FAILED' | 'UNAVAILABLE' | null;
+  pixState: 'READY' | 'NEEDS_PAYER' | 'FAILED' | 'UNAVAILABLE' | 'IN_REVIEW' | null;
   /** QR (PNG em base64) e copia-e-cola do Pix aberto, com o vencimento (ISO 8601). */
   mpPix: { qrCode: string; qrCodeBase64: string | null; expiresAt: string | null } | null;
   /** O cadastro não tem e-mail: o formulário do pagador pede. */
@@ -98,6 +102,7 @@ export function maskEmail(email: string): string {
 
 type PixRow = {
   status: string;
+  providerStatus: string | null;
   qrCode: string | null;
   qrCodeBase64: string | null;
   expiresAt: Date | null;
@@ -114,6 +119,10 @@ function mpPixState(
   open: (PixRow & { qrCode: string }) | null;
 } {
   if (!pending) return { pixState: null, open: null };
+  // Pix já pago no MP que ficou PENDING (valor divergente): o QR dele nunca volta para a tela.
+  if (rows.some((p) => p.status === 'PENDING' && p.providerStatus === 'approved')) {
+    return { pixState: 'IN_REVIEW', open: null };
+  }
   const open = rows.find((p): p is PixRow & { qrCode: string } =>
     Boolean(p.status === 'PENDING' && p.qrCode),
   );
@@ -157,7 +166,13 @@ export async function getPublicReservationView(
         payments: {
           where: { method: 'PIX_MP', kind: 'DEPOSIT' },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          select: { status: true, qrCode: true, qrCodeBase64: true, expiresAt: true },
+          select: {
+            status: true,
+            providerStatus: true,
+            qrCode: true,
+            qrCodeBase64: true,
+            expiresAt: true,
+          },
         },
         stays: {
           orderBy: [{ checkIn: 'asc' }, { id: 'asc' }],
@@ -220,7 +235,11 @@ export async function getPublicReservationView(
         : null,
       needsEmail: !reservation.guest.email,
       pix:
-        pending && pixState !== 'READY' && settings.pixKey && settings.pixKeyType
+        pending &&
+        pixState !== 'READY' &&
+        pixState !== 'IN_REVIEW' &&
+        settings.pixKey &&
+        settings.pixKeyType
           ? {
               key: settings.pixKey,
               keyType: settings.pixKeyType,
@@ -242,27 +261,49 @@ export async function getPublicReservationView(
  * Só o status e o prazo, para o polling da página de pagamento. Consome o MESMO limite da
  * busca (`enforceSearchLimit`): um IP não ganha uma segunda cota consultando a reserva.
  * `RateLimitedError` acima dele; token alheio ou inexistente → null.
+ *
+ * Reserva `PENDING` com Pix do MP aberto: antes de responder, confere o Pix no MP (no máximo
+ * a cada 10 s, `syncStalePixForReservation`), para a tela ver a confirmação na mesma
+ * consulta. Uma falha nessa conferência nunca derruba a resposta: vale o estado atual.
  */
 export async function getPublicReservationStatus(
   slug: string,
   token: string,
   ip: string,
+  deps: SyncDeps = {},
 ): Promise<{ status: PublicReservationStatus; holdExpiresAt: string | null } | null> {
   await enforceSearchLimit(ip);
   if (!TOKEN_FORMAT.test(token)) return null;
   const tenantId = await tenantIdBySlug(slug);
   if (!tenantId) return null;
-  const row = await withTenant(tenantId, async (tx) => {
-    const tenant = await tx.tenant.findUniqueOrThrow({
-      where: { id: tenantId },
-      select: { status: true },
+  const read = () =>
+    withTenant(tenantId, async (tx) => {
+      const tenant = await tx.tenant.findUniqueOrThrow({
+        where: { id: tenantId },
+        select: { status: true },
+      });
+      if (!isPublicStatus(tenant.status)) return null;
+      return tx.reservation.findFirst({
+        where: { tenantId, publicToken: token },
+        select: { id: true, status: true, holdExpiresAt: true },
+      });
     });
-    if (!isPublicStatus(tenant.status)) return null;
-    return tx.reservation.findFirst({
-      where: { tenantId, publicToken: token },
-      select: { status: true, holdExpiresAt: true },
-    });
-  });
+  let row = await read();
   if (!row) return null;
+  if (row.status === 'PENDING') {
+    let synced = false;
+    try {
+      synced = await syncStalePixForReservation(tenantId, row.id, deps);
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'payments.poll_sync_failed',
+          tenantId,
+          code: error instanceof Error ? error.name : 'unknown',
+        }),
+      );
+    }
+    if (synced) row = (await read()) ?? row;
+  }
   return { status: row.status, holdExpiresAt: row.holdExpiresAt?.toISOString() ?? null };
 }
