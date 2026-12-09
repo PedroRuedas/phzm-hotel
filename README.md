@@ -255,9 +255,11 @@ Passos a completar na Fase 6. Plano:
 
 ## Fases do roadmap
 
+A `main` é a versão oficial: todo trabalho parte dela e volta para ela. O fluxo está em `AGENTS.md`.
+
 1. **Fundação**: repositório, auth, multi-tenant com RLS, convites, permissões, auditoria, worker, CI.
 2. **Quartos, tarifas e mapa**: tipos de quarto, tarifas, reservas, mapa e reserva de balcão.
-3. **Motor direto e Pix**: página pública, carrinho, Mercado Pago, expiração e cancelamento. 3A (reserva direta com Pix manual, expiração, reembolso, check-in/out) pronta; 3B (Mercado Pago) pendente.
+3. **Motor direto e Pix**: página pública, carrinho, Mercado Pago, expiração e cancelamento. 3A (reserva direta com Pix manual, expiração, reembolso, check-in/out) pronta, com a vitrine pública 3D e o painel redesenhado (PR #1); 3B (Mercado Pago) é a próxima, com spec e plano em `docs/superpowers/`.
 4. **iCal, WhatsApp e jobs**: sincronização de calendários, mensagens e lembretes.
 5. **Check-in/out, governança e dashboard**: ficha, FNRH, folio, governança, exportação LGPD.
 6. **Assinatura, landing e onboarding**: planos e cobrança, landing, onboarding e deploy de produção.

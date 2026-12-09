@@ -7,3 +7,36 @@ This version has breaking changes — APIs, conventions, and file structure may 
 This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
 
 <!-- END:nextjs-agent-rules -->
+
+## Fluxo de trabalho: a `main` é a fonte da verdade
+
+Este repositório tem duas pessoas (Pedro e Mantovani), cada uma com o seu agente (Claude Code, Codex).
+A `main` no GitHub (`origin/main`) é a única versão oficial. Tudo o que está pronto entra nela, e
+todo trabalho novo parte dela.
+
+1. **Antes de começar qualquer tarefa:** `git fetch origin` e crie a branch a partir de
+   `origin/main` atualizada (`git switch -c <tipo>/<assunto> origin/main`). Nunca parta de uma branch
+   de fase antiga nem de uma cópia local desatualizada.
+2. **Commit a cada alteração que funciona**, com mensagem em português no formato
+   `tipo(escopo): descrição` (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`). Nada de `.env`
+   ou segredos no commit.
+3. **Antes de levar para a `main`**, rode e deixe passar: `pnpm format:check`, `pnpm lint`,
+   `pnpm typecheck`, `pnpm test`, `pnpm build` e `npx playwright test`. Se mudou o
+   `prisma/schema.prisma`, crie a migração e rode `pnpm db:drift`.
+4. **Integração:** abra um PR para a `main`, ou faça merge/push direto se a outra pessoa
+   combinou. Antes, traga a `main` para a sua branch (`git merge origin/main`), resolva os conflitos
+   e rode a verificação de novo.
+5. **Depois do merge**, a próxima tarefa começa de novo no passo 1.
+
+### Onde o projeto está (atualize ao fechar cada fase)
+
+- Prontas na `main`: Fase 1 (fundação), Fase 2 (quartos, tarifas e mapa), marca por hotel,
+  Fase 3A (reserva direta com Pix manual e telas de carregamento) e o PR #1: vitrine pública 3D
+  (WebGL), painel redesenhado e as correções P0.
+- **Próxima: Fase 3B (Mercado Pago).** Spec em
+  `docs/superpowers/specs/2026-12-08-fase-3b-mercado-pago-design.md` e plano em
+  `docs/superpowers/plans/2026-12-08-fase-3b-mercado-pago.md`. O topo do plano lista os
+  arquivos que o PR #1 mudou.
+- Depois: Fases 4, 5 e 6 (ver "Fases do roadmap" no `README.md` e a spec geral
+  `docs/superpowers/specs/2026-12-01-phzm-hotel-design.md`). Cada fase nova ganha spec e plano em
+  `docs/superpowers/` antes do código.
