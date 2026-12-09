@@ -60,7 +60,7 @@ export function RoomDetailPanel({
 }) {
   if (!selected) {
     return (
-      <aside className="hidden self-start rounded-2xl border border-dashed border-border bg-card p-6 lg:block">
+      <aside className="hidden self-start rounded-xl border border-border/80 bg-background p-5 lg:sticky lg:top-4 lg:block">
         <h3 className="font-heading text-xl font-semibold">Detalhes do apartamento</h3>
         <p className="mt-2 text-sm text-muted-foreground">
           Selecione um quarto no mapa para ver categoria, diárias e valor da estadia.
@@ -75,8 +75,18 @@ export function RoomDetailPanel({
   const location = `${floor} · ${wing}`;
   const details = (
     <div className="grid gap-4 text-sm">
-      <p className="flex flex-wrap items-center gap-2 font-semibold">
-        <StatusIcon aria-hidden="true" className="size-4" /> {roomStatus(room)} · {category.name}
+      <p className="flex items-start gap-2 font-medium">
+        <StatusIcon
+          aria-hidden="true"
+          className={
+            bookable
+              ? 'mt-0.5 size-4 shrink-0 text-success'
+              : 'mt-0.5 size-4 shrink-0 text-muted-foreground'
+          }
+        />
+        <span>
+          {roomStatus(room)} · {category.name}
+        </span>
       </p>
       {note && <p className="rounded-lg bg-accent p-3 text-accent-foreground">{note}</p>}
       <p className="flex items-center gap-2 text-muted-foreground">
@@ -107,12 +117,16 @@ export function RoomDetailPanel({
       </div>
       {bookable ? (
         inCart ? (
-          <Button variant="outline" className="h-11" onClick={onShowCart}>
+          <Button
+            variant="outline"
+            className="h-11 motion-reduce:transition-none"
+            onClick={onShowCart}
+          >
             Ver sua reserva <ArrowRight aria-hidden="true" />
           </Button>
         ) : onChoose ? (
           <Button
-            className="h-auto min-h-11 whitespace-normal"
+            className="h-auto min-h-11 whitespace-normal motion-reduce:transition-none"
             disabled={cartFull}
             onClick={onChoose}
           >
@@ -122,7 +136,7 @@ export function RoomDetailPanel({
       ) : (
         <Button
           variant="outline"
-          className="h-auto min-h-11 whitespace-normal"
+          className="h-auto min-h-11 whitespace-normal motion-reduce:transition-none"
           disabled={!next}
           onClick={next}
         >
@@ -150,10 +164,12 @@ export function RoomDetailPanel({
   return desktop ? (
     <aside
       aria-label={title}
-      className="self-start rounded-2xl border border-border bg-card p-5 text-card-foreground"
+      className="self-start rounded-xl border border-border/80 bg-card p-5 text-card-foreground lg:sticky lg:top-4"
     >
-      <h3 className="font-heading text-2xl font-semibold">{title}</h3>
-      <p className="mt-1 mb-4 text-sm text-muted-foreground">{location}</p>
+      <div className="mb-4 border-b border-border/80 pb-3">
+        <p className="mb-1 text-xs tracking-wider text-muted-foreground uppercase">{location}</p>
+        <h3 className="font-heading text-2xl font-semibold tabular-nums">{title}</h3>
+      </div>
       {details}
     </aside>
   ) : (

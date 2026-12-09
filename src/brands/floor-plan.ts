@@ -20,6 +20,14 @@ export interface FloorDefinition {
   label: string;
   landmark?: string;
   wings: readonly WingDefinition[];
+  /** Prancha de duas alas com circulação central. Cada coluna equivale a um módulo. */
+  architecture?: {
+    level: string;
+    columns: number;
+    stairColumn: number;
+    stairLabel: string;
+    reception?: string;
+  };
 }
 
 export interface CategoryDefinition {
