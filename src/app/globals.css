@@ -231,6 +231,15 @@
     @apply bg-background text-foreground;
   }
   /*
+   * A lista aberta de um <select> nativo usa as cores do sistema (fundo claro). Nas marcas
+   * escuras o texto herdado ficava claro sobre claro: as opções seguem as cores do tema.
+   */
+  select option,
+  select optgroup {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+  }
+  /*
    * Números tabulares em dados (datas, valores, quartos, contagens): use .tabular-nums
    * no elemento de dado. Não vai no body: no Inter, o tnum também alarga o hífen
    * ("E-mail", "check-out", slugs).
