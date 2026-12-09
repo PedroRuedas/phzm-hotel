@@ -13,6 +13,7 @@ import { addDays, seedOwner, seedRooms, todayInSaoPaulo } from './support/map-se
  */
 const SLUG = 'pousada-qr-mar';
 const SLUG_LINK = 'pousada-link-mar';
+const SLUG_ONLY_MP = 'pousada-so-mp';
 const PIX_KEY = 'reservas@pousadaqrmar.com.br';
 
 let db: pg.Client;
@@ -31,7 +32,7 @@ async function connectMp(tenantId: string) {
   );
 }
 
-async function seedHotel(slug: string, hotelName: string, email: string) {
+async function seedHotel(slug: string, hotelName: string, email: string, pixKey = true) {
   const { tenantId } = await seedOwner(db, {
     slug,
     hotelName,
@@ -43,19 +44,27 @@ async function seedHotel(slug: string, hotelName: string, email: string) {
   await db.query(
     `insert into tenant_settings (tenant_id, public_booking_enabled, pix_key, pix_key_type,
                                   pix_holder_name, whatsapp_contact, updated_at)
-     values ($1, true, $2, 'EMAIL', 'Pousada Ltda', '+5511999990000', now())`,
-    [tenantId, PIX_KEY],
+     values ($1, true, $2, $3, 'Pousada Ltda', '+5511999990000', now())`,
+    [tenantId, pixKey ? PIX_KEY : null, pixKey ? 'EMAIL' : null],
   );
   return tenantId;
 }
 
 let linkTenantId: string;
+let onlyMpTenantId: string;
 
 test.beforeAll(async () => {
   db = new pg.Client(e2eOwnerUrl());
   await db.connect();
   await connectMp(await seedHotel(SLUG, 'Pousada QR do Mar', 'clara@pousadaqrmar.com.br'));
   linkTenantId = await seedHotel(SLUG_LINK, 'Pousada Link do Mar', 'clara@pousadalinkmar.com.br');
+  onlyMpTenantId = await seedHotel(
+    SLUG_ONLY_MP,
+    'Pousada Só MP',
+    'clara@pousadasomp.com.br',
+    false,
+  );
+  await connectMp(onlyMpTenantId);
 });
 
 test.afterAll(async () => {
@@ -153,5 +162,38 @@ test('link sem Pix ainda: a tela pede o CPF e então mostra o QR', async ({ page
   await expect(page.getByRole('img', { name: 'QR code do Pix do sinal' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Copiar código Pix' })).toBeVisible();
   await expect(payer).toHaveCount(0);
+  await expectMobileFriendly(page);
+});
+
+test('hotel só do MP com a conta caída e sem QR aberto: a página manda falar com o hotel', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const form = await addStandardAndFill(page, SLUG_ONLY_MP, 24);
+  await form.getByLabel('CPF').fill('529.982.247-25');
+  await form.getByRole('button', { name: 'Reservar e pagar o sinal' }).click();
+  await page.waitForURL(new RegExp(`/reservar/${SLUG_ONLY_MP}/r/[A-Za-z0-9_-]{43}$`));
+  await expect(page.getByRole('img', { name: 'QR code do Pix do sinal' })).toBeVisible();
+
+  // O Pix venceu e a conta do MP precisa ser reconectada; o hotel não tem chave manual.
+  await db.query(
+    `update payment set status = 'EXPIRED' where tenant_id = $1 and method = 'PIX_MP'`,
+    [onlyMpTenantId],
+  );
+  await db.query(`update mp_connection set status = 'NEEDS_RECONNECT' where tenant_id = $1`, [
+    onlyMpTenantId,
+  ]);
+  await page.reload();
+  await expect(page.getByTestId('pix-unavailable')).toContainText(
+    'Não conseguimos gerar o Pix agora. Fale com o hotel para combinar o pagamento.',
+  );
+  await expect(page.getByRole('button', { name: 'Tentar de novo' })).toHaveCount(0);
+  await expect(page.getByTestId('pix-key')).toHaveCount(0);
+  await expect(page.getByRole('img', { name: 'QR code do Pix do sinal' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Falar com o hotel pelo WhatsApp' })).toHaveAttribute(
+    'href',
+    /^https:\/\/wa\.me\/5511999990000/,
+  );
   await expectMobileFriendly(page);
 });

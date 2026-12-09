@@ -105,14 +105,33 @@ export async function submitPayerAndCreatePix(
     return { ok: false, reason: 'NO_MP' };
   const cpf = normalizeCpf(input.cpf);
 
-  await withTenant(found.tenantId, async (tx) => {
+  const hasOpenQr = await withTenant(found.tenantId, async (tx) => {
+    // Já existe um Pix aberto com QR: o pagador dele é o que vale, nada a regravar.
+    const open = await tx.payment.findFirst({
+      where: {
+        tenantId: found.tenantId,
+        reservationId: found.reservationId,
+        method: 'PIX_MP',
+        status: 'PENDING',
+        qrCode: { not: null },
+      },
+      select: { id: true },
+    });
+    if (open) return true;
     // O CPF mais recente vale; o e-mail do cadastro não é trocado, só preenchido se faltava.
     await tx.guest.updateMany({
       where: { tenantId: found.tenantId, id: found.guestId },
       data: { cpfEnc: sealSecret(cpf), ...(found.guestEmail ? {} : { email }) },
     });
+    return false;
   });
-  return ensurePixForReservation(found.tenantId, found.reservationId, { cpf, email }, deps);
+  // Com QR aberto, `ensurePixForReservation` só devolve o Pix existente.
+  return ensurePixForReservation(
+    found.tenantId,
+    found.reservationId,
+    hasOpenQr ? undefined : { cpf, email },
+    deps,
+  );
 }
 
 /** "Tentar de novo": mesmo limite e as mesmas recusas, com o pagador já guardado. */

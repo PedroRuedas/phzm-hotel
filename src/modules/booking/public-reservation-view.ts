@@ -57,8 +57,10 @@ export interface PublicReservationView {
    *   hóspede não pagar duas vezes;
    * - `NEEDS_PAYER`: ainda sem Pix e sem CPF (ou e-mail) guardado: a página pede;
    * - `FAILED`: o MP não gerou o Pix: "Tentar de novo".
+   * - `UNAVAILABLE`: sem QR aberto e o hotel não tem como receber agora (conta do MP caiu e
+   *   não há chave manual): o hóspede fala com o hotel para combinar o pagamento.
    */
-  pixState: 'READY' | 'NEEDS_PAYER' | 'FAILED' | null;
+  pixState: 'READY' | 'NEEDS_PAYER' | 'FAILED' | 'UNAVAILABLE' | null;
   /** QR (PNG em base64) e copia-e-cola do Pix aberto, com o vencimento (ISO 8601). */
   mpPix: { qrCode: string; qrCodeBase64: string | null; expiresAt: string | null } | null;
   /** O cadastro não tem e-mail: o formulário do pagador pede. */
@@ -117,6 +119,8 @@ function mpPixState(
   );
   // QR emitido continua valendo mesmo que a conexão tenha caído (decisão 7 da spec).
   if (open) return { pixState: 'READY', open };
+  // Nem MP nem chave: nada para pagar na página, mas o hóspede precisa saber o que fazer.
+  if (mode === 'NONE') return { pixState: 'UNAVAILABLE', open: null };
   if (mode !== 'MP') return { pixState: null, open: null };
   // Com pagador guardado, o Pix já devia existir: o MP falhou (ou a criação parou no meio),
   // e "Tentar de novo" resolve. Sem pagador, a página pede o CPF.

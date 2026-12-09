@@ -383,6 +383,77 @@ describe('reserva pelo site num hotel do MP', () => {
     expect(view!.pix?.key).toBe('pix@pousada.com');
   });
 
+  it('hotel só do MP (sem chave) depois de um 401: UNAVAILABLE, sem chave e sem "Tentar de novo"', async () => {
+    const h = await hotel('so-mp-401', { pixKey: false });
+    mp.failNext('UNAUTHORIZED');
+    const { token } = await book(h);
+    expect(await connectionStatus(h.tenantId)).toBe('NEEDS_RECONNECT');
+    const view = await getPublicReservationView(h.slug, token);
+    expect(view).toMatchObject({
+      status: 'PENDING',
+      paymentMode: 'NONE',
+      pixState: 'UNAVAILABLE',
+      mpPix: null,
+      pix: null,
+    });
+  });
+
+  it('reserva que deixou de esperar o sinal enquanto o MP respondia: cancela no MP e não grava o QR', async () => {
+    const h = await hotel('fechou-no-meio');
+    mp.failNext('UNAVAILABLE');
+    const { token } = await book(h);
+    const r = await reservationOf(h, token);
+    // O MP responde depois que a recepção cancelou a reserva.
+    const slow: FakeMp = Object.create(mp) as FakeMp;
+    slow.createPix = async (accessToken, i) => {
+      const created = await mp.createPix(accessToken, i);
+      await owner.query(`update reservation set status = 'CANCELLED' where id = $1`, [r.id]);
+      return created;
+    };
+    const result = await ensurePixForReservation(h.tenantId, r.id, undefined, {
+      now: () => NOW,
+      mp: slow,
+    });
+    expect(result).toEqual({ ok: false, reason: 'NOT_PAYABLE' });
+    const latest = (await paymentsOf(r.id)).at(-1)!;
+    expect(latest).toMatchObject({ qr_code: null, provider_payment_id: null });
+    const cancelled = mp.callsTo('cancelPayment');
+    expect(cancelled).toHaveLength(1);
+    expect(mp.payments.get(cancelled[0]!.args[0] as string)?.status).toBe('cancelled');
+  });
+
+  it('duas retomadas do mesmo Pix gravam e auditam uma vez só', async () => {
+    const h = await hotel('retoma-dupla');
+    const { token } = await book(h);
+    const r = await reservationOf(h, token);
+    const p = (await paymentsOf(r.id))[0]!;
+    await owner.query(
+      'update payment set qr_code = null, qr_code_base64 = null, provider_payment_id = null where id = $1',
+      [p.id],
+    );
+    const auditsOf = async () =>
+      Number(
+        (
+          await owner.query(
+            `select count(*) n from audit_log where tenant_id = $1 and action = 'payment.pix_created' and entity_id = $2`,
+            [h.tenantId, p.id],
+          )
+        ).rows[0].n,
+      );
+    const before = await auditsOf();
+    const results = await Promise.all([
+      ensurePixForReservation(h.tenantId, r.id, undefined, { now: () => NOW }),
+      ensurePixForReservation(h.tenantId, r.id, undefined, { now: () => NOW }),
+    ]);
+    expect(results).toEqual([
+      { ok: true, paymentId: p.id },
+      { ok: true, paymentId: p.id },
+    ]);
+    expect(await auditsOf()).toBe(before + 1);
+    expect(mp.callsTo('cancelPayment')).toHaveLength(0);
+    expect((await paymentsOf(r.id))[0]!.provider_payment_id).toBe(p.provider_payment_id);
+  });
+
   it('QR já emitido continua na tela mesmo se a conexão precisar ser refeita depois', async () => {
     const h = await hotel('qr-fica');
     const { token } = await book(h);
@@ -573,6 +644,27 @@ describe('submitPayerAndCreatePix (tela do token, sem Pix ainda)', () => {
       RateLimitedError,
     );
     expect(mp.calls).toHaveLength(0);
+  });
+
+  it('com um Pix aberto (QR), o CPF guardado não é regravado', async () => {
+    const h = await hotel('payer-qr-aberto');
+    const { token } = await book(h);
+    const r = await reservationOf(h, token);
+    const p = (await paymentsOf(r.id))[0]!;
+    const sealed = async () =>
+      (
+        await owner.query<{ cpf_enc: string }>('select cpf_enc from guest where id = $1', [
+          r.guest_id,
+        ])
+      ).rows[0]!.cpf_enc;
+    const before = await sealed();
+    const result = await submitPayerAndCreatePix(h.slug, token, { cpf: '111.444.777-35' }, ip(), {
+      now: () => NOW,
+    });
+    expect(result).toEqual({ ok: true, paymentId: p.id });
+    expect(await sealed()).toBe(before);
+    expect(openSecret(before)).toBe(CPF_DIGITS);
+    expect(mp.callsTo('createPix')).toHaveLength(1);
   });
 
   it('a view de uma reserva nunca traz o QR de outra', async () => {

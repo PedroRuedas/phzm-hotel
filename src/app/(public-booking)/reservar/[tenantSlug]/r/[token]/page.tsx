@@ -79,8 +79,10 @@ export default async function PublicReservationPage({
     ? 'Seus quartos estão separados. Pague o sinal com o Pix abaixo: assim que o pagamento cair, a reserva se confirma sozinha nesta página.'
     : state.lead;
   const whatsapp = view.hotel.whatsappContact;
-  const message =
-    pending && manual
+  const unavailable = pending && pixState === 'UNAVAILABLE';
+  const message = unavailable
+    ? `Olá! Fiz a reserva ${view.code} pelo site e não consegui gerar o Pix do sinal de ${formatBRL(view.depositAmount)}. Como posso pagar?`
+    : pending && manual
       ? `Olá! Fiz a reserva ${view.code} pelo site e paguei o sinal de ${formatBRL(view.depositAmount)} por Pix. Segue o comprovante.`
       : view.status === 'EXPIRED'
         ? `Olá! O prazo da minha reserva ${view.code} acabou. Podemos ver o sinal?`
@@ -166,6 +168,23 @@ export default async function PublicReservationPage({
                   </div>
                 ) : null}
 
+                {pending && pixState === 'UNAVAILABLE' ? (
+                  <p
+                    data-testid="pix-unavailable"
+                    className="flex items-start gap-2 border-t border-border pt-5 text-[0.9375rem] leading-relaxed"
+                  >
+                    <CircleAlert
+                      aria-hidden="true"
+                      className="mt-0.5 size-5 shrink-0 text-primary"
+                    />
+                    <span>
+                      <span className="font-medium">Não conseguimos gerar o Pix agora.</span> Fale
+                      com o hotel para combinar o pagamento. Seus quartos continuam separados até o
+                      fim do prazo.
+                    </span>
+                  </p>
+                ) : null}
+
                 {manual ? (
                   <>
                     <div className="flex flex-col gap-3 border-t border-border pt-5">
@@ -208,7 +227,7 @@ export default async function PublicReservationPage({
             ) : null}
 
             {whatsapp ? (
-              <Button asChild size="lg" variant={pending ? 'outline' : 'default'}>
+              <Button asChild size="lg" variant={pending && !unavailable ? 'outline' : 'default'}>
                 <a href={whatsappLink(whatsapp, message)} target="_blank" rel="noreferrer">
                   <MessageCircle aria-hidden="true" />
                   {pending && manual

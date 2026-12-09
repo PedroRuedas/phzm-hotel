@@ -207,11 +207,14 @@ export async function ensurePixForReservation(
     return { ok: false, reason: 'MP_FAILED' };
   }
 
-  // 3. Grava o que o MP devolveu, se o pagamento ainda está aberto.
-  const stored = await withTenant(tenantId, async (tx) => {
-    await lockReservation(tx, tenantId, reservationId);
+  // 3. Grava o que o MP devolveu, se a reserva ainda espera o sinal e o pagamento continua
+  // aberto e sem Pix gravado (outra retomada com a mesma chave pode ter gravado antes: o MP
+  // devolveu o mesmo Pix, e só a primeira gravação conta e audita).
+  const stored = await withTenant(tenantId, async (tx): Promise<'stored' | 'same' | 'closed'> => {
+    const locked = await lockReservation(tx, tenantId, reservationId);
+    if (locked.status !== 'PENDING') return 'closed';
     const { count } = await tx.payment.updateMany({
-      where: { id: paymentId, tenantId, status: 'PENDING' },
+      where: { id: paymentId, tenantId, status: 'PENDING', providerPaymentId: null },
       data: {
         providerPaymentId: created.id,
         qrCode: created.qrCode,
@@ -220,7 +223,13 @@ export async function ensurePixForReservation(
         expiresAt: created.dateOfExpiration ?? expiresAt,
       },
     });
-    if (count === 0) return false;
+    if (count === 0) {
+      const row = await tx.payment.findFirst({
+        where: { id: paymentId, tenantId },
+        select: { status: true, providerPaymentId: true },
+      });
+      return row?.status === 'PENDING' && row.providerPaymentId === created.id ? 'same' : 'closed';
+    }
     await recordAudit(tx, {
       actorUserId: null,
       action: 'payment.pix_created',
@@ -228,11 +237,12 @@ export async function ensurePixForReservation(
       entityId: paymentId,
       metadata: { reservationId, amount: intent.payment.amount },
     });
-    return true;
+    return 'stored';
   });
-  if (!stored) {
-    // Encerrado enquanto o MP respondia (sinal confirmado à mão, reserva cancelada): o Pix
-    // novo não pode ficar pagável. Melhor esforço; a varredura cuida do resto.
+  if (stored === 'closed') {
+    // Encerrado enquanto o MP respondia (reserva confirmada à mão, cancelada ou vencida, ou o
+    // pagamento fechado): o Pix novo não pode ficar pagável. Cancela no MP (melhor esforço;
+    // a varredura cuida do resto) e não grava o QR.
     await mp.cancelPayment(access.accessToken, created.id).catch(() => undefined);
     return { ok: false, reason: 'NOT_PAYABLE' };
   }
