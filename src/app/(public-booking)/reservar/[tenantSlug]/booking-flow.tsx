@@ -14,7 +14,15 @@ import {
   Users,
 } from 'lucide-react';
 import { unstable_rethrow, useRouter } from 'next/navigation';
-import { type FormEvent, useEffect, useId, useRef, useState, useTransition } from 'react';
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useTransition,
+} from 'react';
 
 import { describePolicy } from '@/app/(app)/[tenantSlug]/reservas/_lib/policy-text';
 import { policyLabel } from '@/app/(app)/[tenantSlug]/tarifas/labels';
@@ -34,9 +42,11 @@ import type { SearchPlan, SearchResult, SearchRoomType } from '@/modules/booking
 import { MAX_PUBLIC_STAYS } from '@/modules/reservations/limits';
 import { type DepositPolicy, depositFor } from '@/modules/settings/deposit';
 
+import { RoomChoiceContext, type RoomChoiceApi } from './_components/room-choice-context';
 import type { BookingField } from './_lib/errors';
 import { nightsLabel, peopleLabel, stayDate, whatsappLink } from './_lib/format';
 import { ADULT_OPTIONS, CHILD_OPTIONS, normalizeGuestSelection } from './_lib/guest-options';
+import { chooseRoomFromSearch } from './_lib/room-choice';
 import { createReservationAction, searchAction, type SearchActionResult } from './actions';
 import { PixPageSkeleton, SearchResultsSkeleton } from './public-skeletons';
 
@@ -85,7 +95,8 @@ function initialQuery(
 /**
  * Fluxo do hóspede numa página só: datas e pessoas → quartos com preço → carrinho (até 5
  * quartos, cada um com as datas da busca em que entrou) → dados e consentimento → criar.
- * O preço mostrado é só vitrine: o servidor recalcula tudo ao criar.
+ * O preço mostrado é só vitrine: o servidor recalcula tudo ao criar. `children` (a planta do
+ * hotel) enxerga o carrinho pelo `RoomChoiceContext` e escolhe apartamentos para ele.
  */
 export function BookingFlow({
   tenantSlug,
@@ -94,6 +105,7 @@ export function BookingFlow({
   holdMinutes,
   whatsappContact,
   initial,
+  children,
 }: {
   tenantSlug: string;
   today: LocalDate;
@@ -101,6 +113,7 @@ export function BookingFlow({
   holdMinutes: number;
   whatsappContact: string | null;
   initial: Partial<Record<keyof Query, string | undefined>>;
+  children?: ReactNode;
 }) {
   const router = useRouter();
   const [query, setQuery] = useState<Query>(() => initialQuery(today, initial));
@@ -111,6 +124,10 @@ export function BookingFlow({
   const [cart, setCart] = useState<CartItem[]>([]);
   const [justAdded, setJustAdded] = useState<string | null>(null);
   const resultsRef = useRef<HTMLHeadingElement>(null);
+  const cartHeadingRef = useRef<HTMLHeadingElement>(null);
+  const searchFormRef = useRef<HTMLFormElement>(null);
+  // Aviso da planta quando o hóspede escolhe um apartamento antes de buscar.
+  const [searchHint, setSearchHint] = useState<string | null>(null);
   const autoSearched = useRef(false);
 
   function runSearch(q: Query, focusResults: boolean) {
@@ -127,6 +144,7 @@ export function BookingFlow({
         outcome = { ok: false, error: OFFLINE };
       }
       setSearch(outcome);
+      if (outcome.ok) setSearchHint(null);
       if (focusResults && outcome.ok) {
         const { checkIn, checkOut, adults, children } = outcome.result;
         const dates = new URLSearchParams({
@@ -196,61 +214,101 @@ export function BookingFlow({
   const cartDeposit = depositFor(cartTotal, deposit);
   const cartFull = cart.length >= MAX_PUBLIC_STAYS;
 
+  function showCart() {
+    requestAnimationFrame(() => cartHeadingRef.current?.focus());
+  }
+
+  const roomChoice: RoomChoiceApi = {
+    cart,
+    cartFull,
+    showCart,
+    chooseRoom(roomId, stay) {
+      const choice = chooseRoomFromSearch({
+        result,
+        searching,
+        stay,
+        cart,
+        maxStays: MAX_PUBLIC_STAYS,
+        roomId,
+      });
+      if (!choice.ok) {
+        if (choice.reason === 'no-search') {
+          setSearchHint(choice.message);
+          requestAnimationFrame(() =>
+            searchFormRef.current
+              ?.querySelector<HTMLInputElement>('input[name="checkIn"]')
+              ?.focus(),
+          );
+        }
+        return choice;
+      }
+      addToCart(choice.type, choice.plan, result!, choice.unit);
+      showCart();
+      return { ok: true };
+    },
+  };
+
   return (
-    <div className="flex flex-col gap-10">
-      <SearchForm
-        today={today}
-        query={query}
-        setQuery={setQuery}
-        setCheckIn={setCheckIn}
-        onSubmit={onSearch}
-        searching={searching}
-        outcome={search}
-      />
+    <RoomChoiceContext.Provider value={roomChoice}>
+      <div className="flex flex-col gap-10">
+        <SearchForm
+          formRef={searchFormRef}
+          hint={searchHint}
+          today={today}
+          query={query}
+          setQuery={setQuery}
+          setCheckIn={setCheckIn}
+          onSubmit={onSearch}
+          searching={searching}
+          outcome={search}
+        />
 
-      <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
-        <div className="flex min-w-0 flex-col gap-6">
-          {showSearchSkeleton ? (
-            <SearchResultsSkeleton />
-          ) : result ? (
-            <Results
-              result={result}
-              headingRef={resultsRef}
-              whatsappContact={whatsappContact}
-              cart={cart}
-              cartFull={cartFull}
-              justAdded={justAdded}
-              onAdd={addToCart}
-            />
-          ) : (
-            <Welcome />
-          )}
-        </div>
+        <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
+          <div className="flex min-w-0 flex-col gap-6">
+            {showSearchSkeleton ? (
+              <SearchResultsSkeleton />
+            ) : result ? (
+              <Results
+                result={result}
+                headingRef={resultsRef}
+                whatsappContact={whatsappContact}
+                cart={cart}
+                cartFull={cartFull}
+                justAdded={justAdded}
+                onAdd={addToCart}
+              />
+            ) : (
+              <Welcome />
+            )}
+          </div>
 
-        <aside className="flex flex-col gap-6 lg:sticky lg:top-6">
-          <Cart
-            cart={cart}
-            total={cartTotal}
-            deposit={cartDeposit}
-            holdMinutes={holdMinutes}
-            onRemove={(key) => setCart((c) => c.filter((i) => i.key !== key))}
-          />
-          {cart.length > 0 ? (
-            <GuestForm
-              tenantSlug={tenantSlug}
+          <aside className="flex flex-col gap-6 lg:sticky lg:top-6">
+            <Cart
+              headingRef={cartHeadingRef}
               cart={cart}
+              total={cartTotal}
               deposit={cartDeposit}
               holdMinutes={holdMinutes}
-              onStale={() => {
-                if (query.checkIn && query.checkOut) runSearch(query, false);
-              }}
+              onRemove={(key) => setCart((c) => c.filter((i) => i.key !== key))}
             />
-          ) : null}
-        </aside>
-      </div>
+            {cart.length > 0 ? (
+              <GuestForm
+                tenantSlug={tenantSlug}
+                cart={cart}
+                deposit={cartDeposit}
+                holdMinutes={holdMinutes}
+                onStale={() => {
+                  if (query.checkIn && query.checkOut) runSearch(query, false);
+                }}
+              />
+            ) : null}
+          </aside>
+        </div>
 
-      {cart.length > 0 ? <MobileCartBar count={cart.length} total={cartTotal} /> : null}
-    </div>
+        {cart.length > 0 ? <MobileCartBar count={cart.length} total={cartTotal} /> : null}
+      </div>
+      {children}
+    </RoomChoiceContext.Provider>
   );
 }
 
@@ -269,6 +327,8 @@ function useDelayed(active: boolean, ms: number): boolean {
 }
 
 function SearchForm({
+  formRef,
+  hint,
   today,
   query,
   setQuery,
@@ -277,6 +337,8 @@ function SearchForm({
   searching,
   outcome,
 }: {
+  formRef: React.Ref<HTMLFormElement>;
+  hint: string | null;
   today: LocalDate;
   query: Query;
   setQuery: (update: (q: Query) => Query) => void;
@@ -292,6 +354,7 @@ function SearchForm({
 
   return (
     <form
+      ref={formRef}
       role="search"
       aria-label="Buscar quartos"
       onSubmit={onSubmit}
@@ -355,6 +418,9 @@ function SearchForm({
         </SubmitButton>
       </div>
       <p className="-mt-1 text-sm text-muted-foreground">Pessoas por quarto.</p>
+      <p role="status" className="text-sm font-medium empty:hidden">
+        {hint}
+      </p>
       {failure && !hasFieldError ? <FormAlert>{failure.error}</FormAlert> : null}
     </form>
   );
@@ -616,12 +682,14 @@ function RoomTypeCard({
 }
 
 function Cart({
+  headingRef,
   cart,
   total,
   deposit,
   holdMinutes,
   onRemove,
 }: {
+  headingRef: React.Ref<HTMLHeadingElement>;
   cart: CartItem[];
   total: number;
   deposit: number;
@@ -634,7 +702,12 @@ function Cart({
       aria-labelledby="sua-reserva-titulo"
       className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 sm:p-6"
     >
-      <h2 id="sua-reserva-titulo" className="font-heading text-xl font-semibold tracking-tight">
+      <h2
+        id="sua-reserva-titulo"
+        ref={headingRef}
+        tabIndex={-1}
+        className="scroll-mt-6 font-heading text-xl font-semibold tracking-tight outline-none"
+      >
         Sua reserva
       </h2>
       {cart.length === 0 ? (

@@ -516,6 +516,22 @@ describe('createPublicReservation', () => {
     expect(await counts(h.tenantId)).toEqual(before);
   });
 
+  it('guestPicksUnit: unidade de outro tipo é recusada, sem gravar nada', async () => {
+    const h = await hotel('outro-tipo');
+    await room(h, h.suite.id, 'U1', 0);
+    const s1 = await room(h, h.standard.id, 'S1', 0);
+    const before = await counts(h.tenantId);
+    await expect(
+      createPublicReservation(
+        h.slug,
+        input([item(h.suite.id, h.suite.planId, { roomId: s1 })]),
+        ip(),
+        { now: () => NOW },
+      ),
+    ).rejects.toBeInstanceOf(RoomUnavailableError);
+    expect(await counts(h.tenantId)).toEqual(before);
+  });
+
   it('tipo sem guestPicksUnit ignora o roomId e pega o primeiro livre', async () => {
     const h = await hotel('ignora');
     const s1 = await room(h, h.standard.id, 'S1', 0);

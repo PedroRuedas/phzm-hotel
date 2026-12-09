@@ -65,6 +65,14 @@ it('projeta somente inventário público via phzm_web e respeita a janela e o is
     available: false,
     total: 31000,
   });
+  // A planta leva o id do quarto (do próprio hotel) para pôr o apartamento certo no carrinho.
+  const ids = await owner.query<{ id: string; name: string }>(
+    'select r.id, r.name from room r join tenant t on t.id = r.tenant_id where t.slug = $1',
+    [PILOT.slug],
+  );
+  expect(new Map(view.rooms.map((room) => [room.number, room.roomId]))).toEqual(
+    new Map(ids.rows.map((row) => [row.name, row.id])),
+  );
   expect(view.categories.map(({ prices }) => prices)).toEqual([
     [18000, 23000, 31000],
     [20000, 26000, 33000],

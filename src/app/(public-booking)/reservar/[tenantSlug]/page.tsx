@@ -76,15 +76,17 @@ export default async function PublicBookingPage({
           holdMinutes={settings.siteHoldMinutes}
           whatsappContact={settings.whatsappContact}
           initial={initial}
-        />
-        <Suspense>
-          <HotelModel
-            tenantSlug={tenantSlug}
-            checkIn={initial.checkIn}
-            checkOut={initial.checkOut}
-            guests={Number(adults) + Number(children)}
-          />
-        </Suspense>
+        >
+          {/* A planta fica dentro do fluxo: "Escolher apartamento" põe a unidade no carrinho. */}
+          <Suspense>
+            <HotelModel
+              tenantSlug={tenantSlug}
+              checkIn={initial.checkIn}
+              checkOut={initial.checkOut}
+              guests={Number(adults) + Number(children)}
+            />
+          </Suspense>
+        </BookingFlow>
       </main>
     </>
   );
