@@ -1,3 +1,4 @@
+import { hotelLiderFloorPlan } from '@/brands/hotel-lider/floor-plan';
 import { addDays, todayIn } from '@/lib/dates';
 import { createPublicReservation } from '@/modules/booking/public-booking';
 import { updateTenantSettings } from '@/modules/settings/settings';
@@ -7,7 +8,7 @@ import { getPublicBrand } from '@/modules/tenants/public-brand';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 
 import { type SeedDemoOptions, type SeedDemoResult, seedDemo, signIn } from './seed-demo';
-import { seedLiderInventory } from './seed-lider-inventory';
+import { pruneLegacyLiderInventory, seedLiderInventory } from './seed-lider-inventory';
 
 export const PILOT = {
   slug: 'hotel-lider',
@@ -79,6 +80,10 @@ export async function seedPilot(
         hotelName: demo.hotelName,
         ownerName: demo.ownerName ?? PILOT.ownerName,
       }));
+    const removed = await pruneLegacyLiderInventory(hotel.tenantId, hotel.userId!);
+    if (removed.length > 0) {
+      demo.log?.(`Tipos antigos da demo removidos do Hotel Líder: ${removed.join(', ')}.`);
+    }
     const seeded = await seedLiderInventory(hotel.tenantId, hotel.userId!, demo.now ?? new Date());
     if (seeded) demo.log?.('Inventário do Hotel Líder preparado com 48 apartamentos.');
     result = { created: !existing, slug: demo.slug, email: demo.email };
@@ -98,7 +103,8 @@ const SAMPLE_HOLD_MS = 7 * 24 * 3600 * 1000;
 /**
  * Liga a página pública com a chave Pix de teste (sobrescreve o que houver, é só dado de
  * desenvolvimento) e cria UMA reserva PENDING de exemplo pelo caminho do site, com token e
- * prazo (hold) de 7 dias. O hóspede de exemplo marca que ela já existe: rodar de novo não duplica.
+ * prazo (hold) de 7 dias. Uma reserva do hóspede de exemplo marca que ela já existe: rodar de
+ * novo não duplica. No Hotel Líder ela vai para uma categoria da planta (a 1ª).
  */
 async function seedPilotBooking(ownerDb: OwnerDb, slug: string, options: SeedDemoOptions) {
   const log = options.log ?? (() => {});
@@ -107,7 +113,9 @@ async function seedPilotBooking(ownerDb: OwnerDb, slug: string, options: SeedDem
 
   const { rows } = await ownerDb.query<{ id: string; has: boolean }>(
     `select o.id,
-            exists (select 1 from guest g where g.tenant_id = o.id and g.email = $2) as has
+            exists (select 1 from reservation r
+                    join guest g on g.id = r.guest_id and g.tenant_id = r.tenant_id
+                    where r.tenant_id = o.id and g.email = $2) as has
      from organization o where o.slug = $1`,
     [slug, PILOT_SAMPLE_GUEST_EMAIL],
   );
@@ -119,7 +127,14 @@ async function seedPilotBooking(ownerDb: OwnerDb, slug: string, options: SeedDem
   const checkIn = addDays(todayIn(PILOT_TIMEZONE, now), 30);
   const plan = await withTenant(tenant.id, (tx) =>
     tx.ratePlan.findFirst({
-      where: { tenantId: tenant.id, active: true, publicVisible: true },
+      where: {
+        tenantId: tenant.id,
+        active: true,
+        publicVisible: true,
+        ...(slug === PILOT.slug && {
+          roomType: { name: hotelLiderFloorPlan.categories[0]!.name },
+        }),
+      },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { id: true, roomTypeId: true },
     }),
