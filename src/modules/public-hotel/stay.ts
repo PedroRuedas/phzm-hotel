@@ -19,3 +19,8 @@ export function parsePublicDate(value: string | undefined): LocalDate | undefine
     return undefined;
   }
 }
+
+/** Pessoas por quarto que a vitrine precifica: 2 ou 3; qualquer outro número vira 1. */
+export function publicGuests(guests: number | undefined): GuestCount {
+  return guests === 2 || guests === 3 ? guests : 1;
+}

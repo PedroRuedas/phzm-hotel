@@ -17,8 +17,10 @@ import { unstable_rethrow, useRouter } from 'next/navigation';
 import {
   type FormEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   useTransition,
@@ -184,7 +186,8 @@ export function BookingFlow({
     });
   }
 
-  function addToCart(
+  // Só usa setters: estável, para o valor do contexto da planta não mudar à toa.
+  const addToCart = useCallback(function addToCart(
     type: SearchRoomType,
     plan: SearchPlan,
     result: SearchResult,
@@ -207,46 +210,49 @@ export function BookingFlow({
     };
     setCart((c) => [...c, item]);
     setJustAdded(type.roomTypeId);
-  }
+  }, []);
 
   const result = search?.ok ? search.result : null;
   const cartTotal = cart.reduce((sum, i) => sum + i.total, 0);
   const cartDeposit = depositFor(cartTotal, deposit);
   const cartFull = cart.length >= MAX_PUBLIC_STAYS;
 
-  function showCart() {
+  const showCart = useCallback(() => {
     requestAnimationFrame(() => cartHeadingRef.current?.focus());
-  }
+  }, []);
 
-  const roomChoice: RoomChoiceApi = {
-    cart,
-    cartFull,
-    showCart,
-    chooseRoom(roomId, stay) {
-      const choice = chooseRoomFromSearch({
-        result,
-        searching,
-        stay,
-        cart,
-        maxStays: MAX_PUBLIC_STAYS,
-        roomId,
-      });
-      if (!choice.ok) {
-        if (choice.reason === 'no-search') {
-          setSearchHint(choice.message);
-          requestAnimationFrame(() =>
-            searchFormRef.current
-              ?.querySelector<HTMLInputElement>('input[name="checkIn"]')
-              ?.focus(),
-          );
+  const roomChoice = useMemo<RoomChoiceApi>(
+    () => ({
+      cart,
+      cartFull,
+      showCart,
+      chooseRoom(room, stay) {
+        const choice = chooseRoomFromSearch({
+          result,
+          searching,
+          stay,
+          cart,
+          maxStays: MAX_PUBLIC_STAYS,
+          room,
+        });
+        if (!choice.ok) {
+          if (choice.reason === 'no-search') {
+            setSearchHint(choice.message);
+            requestAnimationFrame(() =>
+              searchFormRef.current
+                ?.querySelector<HTMLInputElement>('input[name="checkIn"]')
+                ?.focus(),
+            );
+          }
+          return choice;
         }
-        return choice;
-      }
-      addToCart(choice.type, choice.plan, result!, choice.unit);
-      showCart();
-      return { ok: true };
-    },
-  };
+        addToCart(choice.type, choice.plan, result!, choice.unit);
+        showCart();
+        return { ok: true };
+      },
+    }),
+    [cart, cartFull, result, searching, addToCart, showCart],
+  );
 
   return (
     <RoomChoiceContext.Provider value={roomChoice}>

@@ -73,6 +73,23 @@ it('projeta somente inventário público via phzm_web e respeita a janela e o is
   expect(new Map(view.rooms.map((room) => [room.number, room.roomId]))).toEqual(
     new Map(ids.rows.map((row) => [row.name, row.id])),
   );
+  const types = await owner.query<{ id: string; name: string; picks: boolean }>(
+    `select rt.id, rt.name, rt.guest_picks_unit as picks
+     from room_type rt join tenant t on t.id = rt.tenant_id where t.slug = $1`,
+    [PILOT.slug],
+  );
+  expect(
+    view.categories.map(({ name, roomTypeId, guestPicksUnit }) => ({
+      name,
+      roomTypeId,
+      guestPicksUnit,
+    })),
+  ).toEqual(
+    expect.arrayContaining(
+      types.rows.map((t) => ({ name: t.name, roomTypeId: t.id, guestPicksUnit: t.picks })),
+    ),
+  );
+  expect(view.categories.every((c) => c.guestPicksUnit)).toBe(true);
   expect(view.categories.map(({ prices }) => prices)).toEqual([
     [18000, 23000, 31000],
     [20000, 26000, 33000],

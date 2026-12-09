@@ -12,7 +12,7 @@ import { isSlugFormat } from '@/modules/tenants/slug';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
-import { LAST_CHECK_IN, parsePublicDate, type PublicStay } from './stay';
+import { LAST_CHECK_IN, parsePublicDate, publicGuests, type PublicStay } from './stay';
 
 export interface PublicStayQuery {
   checkIn?: string | undefined;
@@ -21,7 +21,11 @@ export interface PublicStayQuery {
 }
 
 export interface PublicRoomCategory {
+  /** Id do tipo (do próprio hotel): a planta acha o tipo na busca do hóspede. */
+  roomTypeId: string;
   name: string;
+  /** O hóspede escolhe a unidade; senão, o hotel define o número na chegada. */
+  guestPicksUnit: boolean;
   filterLabel: string;
   description: string | null;
   amenities: readonly string[];
@@ -66,7 +70,7 @@ function normalizeStay(query: PublicStayQuery, today: LocalDate): PublicStay {
   const checkIn = start && start <= LAST_CHECK_IN ? start : today;
   const end = parsePublicDate(query.checkOut);
   const checkOut = end && end > checkIn ? end : addDays(checkIn, 1);
-  const guests = query.guests === 2 || query.guests === 3 ? query.guests : 1;
+  const guests = publicGuests(query.guests);
   return { today, checkIn, checkOut, guests, nights: diffDays(checkIn, checkOut) };
 }
 
@@ -96,7 +100,9 @@ export async function getPublicHotelView(tenantSlug: string, query: PublicStayQu
       where: { tenantId, rooms: { some: activeRooms } },
       orderBy: { name: 'asc' },
       select: {
+        id: true,
         name: true,
+        guestPicksUnit: true,
         description: true,
         maxOccupancy: true,
         baseOccupancy: true,
@@ -156,7 +162,9 @@ export async function getPublicHotelView(tenantSlug: string, query: PublicStayQu
       }
 
       return {
+        roomTypeId: type.id,
         name: type.name,
+        guestPicksUnit: type.guestPicksUnit,
         filterLabel: category?.filterLabel ?? type.name,
         description: type.description ?? category?.description ?? null,
         amenities: category?.amenities ?? [],

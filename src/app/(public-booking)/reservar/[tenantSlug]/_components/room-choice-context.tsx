@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from 'react';
 
-import type { CartRoom, RoomChoiceReason, StayDates } from '../_lib/room-choice';
+import type { CartRoom, MapStay, RoomChoiceReason } from '../_lib/room-choice';
 
 export type RoomChoiceOutcome =
   { ok: true } | { ok: false; reason: RoomChoiceReason; message: string };
@@ -12,10 +12,11 @@ export interface RoomChoiceApi {
   cart: readonly CartRoom[];
   cartFull: boolean;
   /**
-   * Põe o apartamento no carrinho com a busca atual, como o seletor de unidade da lista, e
-   * leva o foco ao carrinho. Sem busca, leva o foco às datas. Devolve a recusa em pt-BR.
+   * Põe o apartamento no carrinho com a busca atual, como o seletor de unidade da lista (ou
+   * só o tipo, quando o hotel define o número), e leva o foco ao carrinho. Sem busca, leva o
+   * foco às datas. Devolve a recusa em pt-BR.
    */
-  chooseRoom: (roomId: string, stay: StayDates) => RoomChoiceOutcome;
+  chooseRoom: (room: { roomId: string; roomTypeId: string }, stay: MapStay) => RoomChoiceOutcome;
   /** Leva o foco (e a rolagem) ao carrinho. */
   showCart: () => void;
 }

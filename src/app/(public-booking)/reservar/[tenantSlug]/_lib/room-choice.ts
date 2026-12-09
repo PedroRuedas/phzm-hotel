@@ -1,7 +1,9 @@
 import type { SearchPlan, SearchResult, SearchRoomType } from '@/modules/booking/public-search';
+import { publicGuests } from '@/modules/public-hotel/stay';
 
 /** O que o carrinho precisa contar para a planta: unidade e datas de cada item. */
 export interface CartRoom {
+  roomTypeId: string;
   roomId?: string | undefined;
   checkIn: string;
   checkOut: string;
@@ -12,15 +14,21 @@ export interface StayDates {
   checkOut: string;
 }
 
+/** A busca que o mapa mostra: datas e pessoas por quarto. */
+export interface MapStay extends StayDates {
+  guests: number;
+}
+
 export type RoomChoiceReason =
-  'no-search' | 'searching' | 'other-dates' | 'in-cart' | 'cart-full' | 'taken' | 'min-stay';
+  'no-search' | 'searching' | 'other-search' | 'in-cart' | 'cart-full' | 'taken' | 'min-stay';
 
 export type RoomChoice =
   | {
       ok: true;
       type: SearchRoomType;
       plan: SearchPlan;
-      unit: { roomId: string; name: string };
+      /** Ausente nos tipos em que o hotel define o número do apartamento. */
+      unit?: { roomId: string; name: string };
     }
   | { ok: false; reason: RoomChoiceReason; message: string };
 
@@ -38,50 +46,65 @@ function refuse(reason: RoomChoiceReason, message: string): RoomChoice {
 }
 
 /**
- * O apartamento escolhido na planta, achado na busca atual do hóspede: o tipo que tem a
- * unidade livre (só tipos em que o hóspede escolhe a unidade), a tarifa padrão (a primeira
- * pública) e as datas da busca. Recusa, com a frase para o hóspede, o que não daria a
- * reserva daquele apartamento naquelas datas.
+ * O apartamento escolhido na planta, achado na busca atual do hóspede, com a tarifa padrão
+ * (a primeira pública) e as datas e pessoas da busca. Nos tipos em que o hóspede escolhe a
+ * unidade, a unidade precisa estar livre na busca e vai junto; nos outros, entra o TIPO e o
+ * hotel define o número na chegada. Recusa, com a frase para o hóspede, o que não daria a
+ * reserva pedida.
  */
 export function chooseRoomFromSearch(args: {
   result: SearchResult | null;
   searching: boolean;
-  stay: StayDates;
+  stay: MapStay;
   cart: readonly CartRoom[];
   maxStays: number;
-  roomId: string;
+  room: { roomId: string; roomTypeId: string };
 }): RoomChoice {
-  const { result, searching, stay, cart, maxStays, roomId } = args;
-  if (!result) {
-    return searching
-      ? refuse('searching', 'Estamos buscando os quartos livres. Tente de novo em instantes.')
-      : refuse(
-          'no-search',
-          'Escolha as datas e o número de pessoas aqui para reservar o apartamento do mapa.',
-        );
+  const { result, searching, stay, cart, maxStays, room } = args;
+  if (searching) {
+    return refuse('searching', 'Estamos buscando os quartos livres. Tente de novo em instantes.');
   }
-  if (result.checkIn !== stay.checkIn || result.checkOut !== stay.checkOut) {
+  if (!result) {
     return refuse(
-      'other-dates',
-      'O mapa ainda mostra outras datas. Aguarde ele atualizar com a sua busca e tente de novo.',
+      'no-search',
+      'Escolha as datas e o número de pessoas aqui para reservar o apartamento do mapa.',
     );
   }
-  if (roomIdsInCart(cart, result).has(roomId)) {
+  if (
+    result.checkIn !== stay.checkIn ||
+    result.checkOut !== stay.checkOut ||
+    publicGuests(result.adults + result.children) !== stay.guests
+  ) {
+    return refuse(
+      'other-search',
+      'O mapa ainda mostra outra busca. Aguarde ele atualizar com a sua busca e tente de novo.',
+    );
+  }
+  if (roomIdsInCart(cart, result).has(room.roomId)) {
     return refuse('in-cart', 'Este apartamento já está na sua reserva.');
   }
   if (cart.length >= maxStays) return refuse('cart-full', `Até ${maxStays} quartos por reserva.`);
-  for (const type of result.roomTypes) {
-    const unit = type.guestPicksUnit ? type.units?.find((u) => u.roomId === roomId) : undefined;
-    if (!unit) continue;
-    const plan = type.plans[0];
-    if (!plan) break;
-    if (plan.minStayViolated) {
-      return refuse('min-stay', `Estadia mínima de ${plan.minStay} noites nessas datas.`);
-    }
-    return { ok: true, type, plan, unit };
-  }
-  return refuse(
+  const taken = refuse(
     'taken',
     'Este apartamento não está mais livre para essas datas. Escolha outro no mapa ou na lista acima.',
   );
+  const type = result.roomTypes.find((t) => t.roomTypeId === room.roomTypeId);
+  if (!type) return taken;
+  const unit = type.guestPicksUnit ? type.units?.find((u) => u.roomId === room.roomId) : undefined;
+  if (type.guestPicksUnit && !unit) return taken;
+  if (!type.guestPicksUnit) {
+    const inCart = cart.filter((i) => i.roomTypeId === type.roomTypeId && overlaps(i, result));
+    if (inCart.length >= type.available) {
+      return refuse(
+        'taken',
+        'Todos os quartos livres deste tipo já estão na sua reserva. Escolha outro tipo no mapa ou na lista acima.',
+      );
+    }
+  }
+  const plan = type.plans[0];
+  if (!plan) return taken;
+  if (plan.minStayViolated) {
+    return refuse('min-stay', `Estadia mínima de ${plan.minStay} noites nessas datas.`);
+  }
+  return unit ? { ok: true, type, plan, unit } : { ok: true, type, plan };
 }

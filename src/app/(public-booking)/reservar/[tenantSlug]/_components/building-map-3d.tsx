@@ -170,7 +170,10 @@ export function BuildingMap3D({
   }
   function choose() {
     if (!selected || !booking) return;
-    const outcome = booking.chooseRoom(selected.room.roomId, stay);
+    const outcome = booking.chooseRoom(
+      { roomId: selected.room.roomId, roomTypeId: selected.category.roomTypeId },
+      stay,
+    );
     setNotice(outcome.ok ? undefined : { key: noticeKey!, message: outcome.message });
     if (outcome.ok || outcome.reason === 'no-search') closeSheetKeepingFocus();
   }
