@@ -24,7 +24,8 @@
     "db:setup": "tsx scripts/db-setup-cli.ts",
     "db:seed": "tsx scripts/seed-demo.ts",
     "db:seed:pilot": "tsx scripts/seed-pilot.ts",
-    "brand:set": "tsx scripts/brand-set.ts"
+    "brand:set": "tsx scripts/brand-set.ts",
+    "mp:smoke": "tsx scripts/mp-smoke.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "6.3.1",
