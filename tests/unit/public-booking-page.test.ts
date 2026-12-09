@@ -13,8 +13,9 @@ vi.mock('@/modules/public-hotel/public-hotel', () => ({
 vi.mock('@/app/(public-booking)/reservar/[tenantSlug]/_components/building-map-3d', () => ({
   BuildingMap3D: () => null,
 }));
+// A planta é renderizada dentro do fluxo (que compartilha o carrinho com ela).
 vi.mock('@/app/(public-booking)/reservar/[tenantSlug]/booking-flow', () => ({
-  BookingFlow: () => null,
+  BookingFlow: ({ children }: { children?: React.ReactNode }) => children,
 }));
 vi.mock('@/app/(public-booking)/reservar/[tenantSlug]/public-header', () => ({
   PublicHeader: () => null,

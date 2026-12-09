@@ -11,6 +11,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { formatBRL } from '@/lib/money';
+import { MAX_PUBLIC_STAYS } from '@/modules/reservations/limits';
 import type { PublicRoom, PublicRoomCategory } from '@/modules/public-hotel/public-hotel';
 import type { PublicStay } from '@/modules/public-hotel/stay';
 
@@ -33,19 +34,28 @@ export function RoomDetailPanel({
   selected,
   desktop,
   stay,
-  marked,
+  inCart,
+  cartFull,
+  notice,
   next,
   onClose,
-  onMark,
+  onChoose,
+  onShowCart,
   returnFocus,
 }: {
   selected: LocatedRoom | undefined;
   desktop: boolean;
   stay: PublicStay;
-  marked: boolean;
+  /** O apartamento já está no carrinho, nestas datas. */
+  inCart: boolean;
+  cartFull: boolean;
+  /** Por que a última escolha não entrou no carrinho. */
+  notice: string | undefined;
   next: (() => void) | undefined;
   onClose: () => void;
-  onMark: () => void;
+  /** Põe o apartamento no carrinho; sem carrinho na página, não há botão. */
+  onChoose: (() => void) | undefined;
+  onShowCart: (() => void) | undefined;
   returnFocus: () => void;
 }) {
   if (!selected) {
@@ -96,15 +106,15 @@ export function RoomDetailPanel({
         </strong>
       </div>
       {bookable ? (
-        <Button className="h-11" aria-pressed={marked} onClick={onMark}>
-          {marked ? (
-            <>
-              <Check aria-hidden="true" /> Apartamento escolhido
-            </>
-          ) : (
-            'Escolher apartamento'
-          )}
-        </Button>
+        inCart ? (
+          <Button variant="outline" className="h-11" onClick={onShowCart}>
+            Ver sua reserva <ArrowRight aria-hidden="true" />
+          </Button>
+        ) : onChoose ? (
+          <Button className="h-11" disabled={cartFull} onClick={onChoose}>
+            Escolher apartamento
+          </Button>
+        ) : null
       ) : (
         <Button
           variant="outline"
@@ -116,7 +126,15 @@ export function RoomDetailPanel({
         </Button>
       )}
       <p role="status" className="text-muted-foreground empty:hidden">
-        {marked && bookable && 'Apartamento selecionado para sua consulta.'}
+        {bookable && inCart && (
+          <>
+            <Check aria-hidden="true" className="mr-1.5 inline size-4 align-[-0.125em]" />
+            Apartamento escolhido: está na sua reserva.
+          </>
+        )}
+        {bookable &&
+          !inCart &&
+          (cartFull ? `Até ${MAX_PUBLIC_STAYS} quartos por reserva.` : notice)}
         {!bookable && !next && 'Nenhum outro apartamento livre neste andar para a busca atual.'}
       </p>
     </div>

@@ -34,6 +34,8 @@ export interface PublicRoomCategory {
 }
 
 export interface PublicRoom {
+  /** Id do quarto (do próprio hotel): a planta põe esta unidade no carrinho. */
+  roomId: string;
   number: string;
   category: string;
   available: boolean;
@@ -104,6 +106,7 @@ export async function getPublicHotelView(tenantSlug: string, query: PublicStayQu
           where: activeRooms,
           orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
           select: {
+            id: true,
             name: true,
             floor: true,
             _count: {
@@ -140,7 +143,15 @@ export async function getPublicHotelView(tenantSlug: string, query: PublicStayQu
       for (const room of type.rooms) {
         const available = room._count.occupancies === 0;
         if (available && perNight !== null) availableCount++;
-        rooms.push({ number: room.name, category: type.name, available, prices, perNight, total });
+        rooms.push({
+          roomId: room.id,
+          number: room.name,
+          category: type.name,
+          available,
+          prices,
+          perNight,
+          total,
+        });
         positions.push({ number: room.name, floor: room.floor });
       }
 

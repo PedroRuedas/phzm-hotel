@@ -11,9 +11,11 @@ import type { PublicRoom, PublicRoomCategory } from '@/modules/public-hotel/publ
 import type { PublicStay } from '@/modules/public-hotel/stay';
 
 import { stayDate } from '../_lib/format';
+import { roomIdsInCart } from '../_lib/room-choice';
 
 import styles from './building-map-3d.module.css';
 import { RoomDetailPanel, roomStatus, type LocatedRoom } from './room-detail-panel';
+import { useRoomChoice } from './room-choice-context';
 
 const BuildingScene3D = dynamic(
   () => import('./building-scene-3d').then((module) => module.BuildingScene3D),
@@ -71,10 +73,13 @@ export function BuildingMap3D({
   const [mode, setMode] = useState<'3d' | '2d'>('3d');
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [selection, setSelection] = useState<string>();
-  const [choice, setChoice] = useState<{ number: string; stay: string }>();
-  const stayKey = `${stay.checkIn}/${stay.checkOut}/${stay.guests}`;
-  const marked = choice?.stay === stayKey ? choice.number : undefined;
+  const booking = useRoomChoice();
+  // Recusa da última escolha, presa ao apartamento e às datas em que aconteceu.
+  const [notice, setNotice] = useState<{ key: string; message: string }>();
+  const inCart = roomIdsInCart(booking?.cart ?? [], stay);
   const trigger = useRef<HTMLButtonElement | null>(null);
+  // A planta passou o foco ao carrinho ou à busca: fechar a gaveta não o devolve ao quarto.
+  const keepFocus = useRef(false);
   const roomButtons = useRef(new Map<string, HTMLButtonElement>());
   const modeButton = useRef<HTMLButtonElement>(null);
   const activeFloor = floorChoice ?? (desktop ? null : (floors[0]?.id ?? null));
@@ -117,7 +122,7 @@ export function BuildingMap3D({
     const entry = visibleRooms.get(position.number);
     if (!entry) return null;
     const { room, category, floor, wing } = entry;
-    const pressed = selection === room.number || (room.available && marked === room.number);
+    const pressed = selection === room.number || inCart.has(room.roomId);
     const available = room.available && room.perNight !== null;
     const StatusIcon = available ? CheckCircle2 : CircleX;
     const price =
@@ -153,6 +158,21 @@ export function BuildingMap3D({
         </span>
       </button>
     );
+  }
+
+  const sheet = !(desktop || is3d);
+  const noticeKey = selected && `${selected.room.roomId}/${stay.checkIn}/${stay.checkOut}`;
+  // A gaveta do celular prende o foco: fecha para o carrinho (ou a busca) recebê-lo.
+  function closeSheetKeepingFocus() {
+    if (!sheet) return;
+    keepFocus.current = true;
+    setSelection(undefined);
+  }
+  function choose() {
+    if (!selected || !booking) return;
+    const outcome = booking.chooseRoom(selected.room.roomId, stay);
+    setNotice(outcome.ok ? undefined : { key: noticeKey!, message: outcome.message });
+    if (outcome.ok || outcome.reason === 'no-search') closeSheetKeepingFocus();
   }
 
   return (
@@ -316,7 +336,9 @@ export function BuildingMap3D({
             selected={selected}
             desktop={desktop || is3d}
             stay={stay}
-            marked={selected !== undefined && marked === selected.room.number}
+            inCart={selected !== undefined && inCart.has(selected.room.roomId)}
+            cartFull={booking?.cartFull ?? false}
+            notice={notice && notice.key === noticeKey ? notice.message : undefined}
             next={
               next
                 ? () => {
@@ -330,17 +352,22 @@ export function BuildingMap3D({
                 : undefined
             }
             onClose={() => setSelection(undefined)}
-            onMark={() => {
-              if (!selected) return;
-              setChoice(
-                marked === selected.room.number
-                  ? undefined
-                  : { number: selected.room.number, stay: stayKey },
-              );
-            }}
-            returnFocus={() =>
-              (trigger.current?.isConnected ? trigger.current : modeButton.current)?.focus()
+            onChoose={booking ? choose : undefined}
+            onShowCart={
+              booking
+                ? () => {
+                    closeSheetKeepingFocus();
+                    booking.showCart();
+                  }
+                : undefined
             }
+            returnFocus={() => {
+              if (keepFocus.current) {
+                keepFocus.current = false;
+                return;
+              }
+              (trigger.current?.isConnected ? trigger.current : modeButton.current)?.focus();
+            }}
           />
         </div>
       </div>
