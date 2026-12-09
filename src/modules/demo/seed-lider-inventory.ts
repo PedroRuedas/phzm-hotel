@@ -7,6 +7,100 @@ import { bookDeskReservation } from '@/modules/reservations/desk';
 import { withTenant } from '@/server/db/tenant';
 
 const INVENTORY_SEEDED = 'pilot.inventory_seeded';
+const LEGACY_REMOVED = 'pilot.legacy_inventory_removed';
+
+export class LegacyInventoryInUseError extends Error {
+  constructor(codes: string[]) {
+    super(
+      `As reservas ${codes.join(', ')} têm estadias nos tipos antigos e nos do Hotel Líder. ` +
+        'Nada foi apagado: resolva essas reservas no painel e rode o seed de novo.',
+    );
+    this.name = 'LegacyInventoryInUseError';
+  }
+}
+
+/**
+ * Deixa o Hotel Líder só com as categorias da planta (`hotelLiderFloorPlan.categories`).
+ * Bancos semeados por uma versão antiga do seed têm também os tipos da demo ("Standard",
+ * "Suíte Vista Mar"): eles saem com quartos, tarifas, regras de preço e a demo pendurada
+ * nesses quartos (reservas com todas as estadias neles, bloqueios, ocupações, pagamentos e
+ * pedidos de reembolso). Reserva que mistura quartos antigos e do Líder: recusa sem apagar
+ * nada. Também liga `guestPicksUnit` nas categorias do Líder. Idempotente; só para o seed.
+ * Devolve os nomes dos tipos removidos.
+ */
+export async function pruneLegacyLiderInventory(tenantId: string, userId: string) {
+  const names = hotelLiderFloorPlan.categories.map((c) => c.name);
+  return withTenant(tenantId, async (tx) => {
+    await tx.$queryRaw`select pg_advisory_xact_lock(hashtextextended(${tenantId}, 0))::text`;
+    await tx.roomType.updateMany({
+      where: { tenantId, name: { in: names }, guestPicksUnit: false },
+      data: { guestPicksUnit: true },
+    });
+    const types = await tx.roomType.findMany({
+      where: { tenantId, name: { notIn: names } },
+      select: { id: true, name: true },
+    });
+    if (types.length === 0) return [];
+    const typeIds = types.map((t) => t.id);
+    const rooms = (
+      await tx.room.findMany({
+        where: { tenantId, roomTypeId: { in: typeIds } },
+        select: { id: true },
+      })
+    ).map((r) => r.id);
+    const plans = (
+      await tx.ratePlan.findMany({
+        where: { tenantId, roomTypeId: { in: typeIds } },
+        select: { id: true },
+      })
+    ).map((p) => p.id);
+
+    // Reservas com alguma estadia num quarto ou tarifa antiga; todas as estadias delas
+    // precisam ser antigas, senão apagar deixaria a reserva pela metade.
+    const touched = await tx.reservation.findMany({
+      where: {
+        tenantId,
+        stays: { some: { OR: [{ roomId: { in: rooms } }, { ratePlanId: { in: plans } }] } },
+      },
+      select: {
+        id: true,
+        code: true,
+        stays: { select: { roomId: true, ratePlanId: true } },
+      },
+    });
+    const mixed = touched.filter((r) =>
+      r.stays.some((s) => !rooms.includes(s.roomId) || !plans.includes(s.ratePlanId)),
+    );
+    if (mixed.length > 0) throw new LegacyInventoryInUseError(mixed.map((r) => r.code).sort());
+    const reservations = touched.map((r) => r.id);
+
+    // Ordem das FKs (todas ON DELETE RESTRICT): ocupação → estadia/bloqueio → pagamentos e
+    // pedidos de reembolso → reserva → regras, tarifas e quartos → tipo.
+    await tx.roomOccupancy.deleteMany({ where: { tenantId, roomId: { in: rooms } } });
+    await tx.stay.deleteMany({ where: { tenantId, reservationId: { in: reservations } } });
+    await tx.block.deleteMany({ where: { tenantId, roomId: { in: rooms } } });
+    await tx.refundRequest.deleteMany({ where: { tenantId, reservationId: { in: reservations } } });
+    await tx.payment.deleteMany({
+      where: { tenantId, reservationId: { in: reservations }, refundOfPaymentId: { not: null } },
+    });
+    await tx.payment.deleteMany({ where: { tenantId, reservationId: { in: reservations } } });
+    await tx.reservation.deleteMany({ where: { tenantId, id: { in: reservations } } });
+    await tx.priceRule.deleteMany({ where: { tenantId, roomTypeId: { in: typeIds } } });
+    await tx.ratePlan.deleteMany({ where: { tenantId, id: { in: plans } } });
+    await tx.room.deleteMany({ where: { tenantId, id: { in: rooms } } });
+    await tx.roomType.deleteMany({ where: { tenantId, id: { in: typeIds } } });
+
+    const removedRoomTypes = types.map((t) => t.name).sort();
+    await recordAudit(tx, {
+      actorUserId: userId,
+      action: LEGACY_REMOVED,
+      entity: 'tenant',
+      entityId: tenantId,
+      metadata: { removedRoomTypes, rooms: rooms.length, reservations: reservations.length },
+    });
+    return removedRoomTypes;
+  });
+}
 
 export async function seedLiderInventory(tenantId: string, userId: string, now: Date) {
   return withTenant(tenantId, async (tx) => {
@@ -36,6 +130,8 @@ export async function seedLiderInventory(tenantId: string, userId: string, now: 
           maxOccupancy: 3,
           basePrice: category.prices[0],
           extraAdultPrice: category.prices[1] - category.prices[0],
+          // A unidade escolhida na planta 3D é a unidade reservada.
+          guestPicksUnit: true,
         },
         select: { id: true },
       });

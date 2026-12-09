@@ -4,10 +4,17 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { hotelLider } from '@/brands/hotel-lider/brand';
-import { seedPilot } from '@/modules/demo/seed-pilot';
+import { hotelLiderFloorPlan } from '@/brands/hotel-lider/floor-plan';
+import { addDays, todayIn } from '@/lib/dates';
+import { createPublicReservation } from '@/modules/booking/public-booking';
+import { seedDemo } from '@/modules/demo/seed-demo';
+import { seedLiderInventory } from '@/modules/demo/seed-lider-inventory';
+import { PILOT, PILOT_SAMPLE_GUEST_EMAIL, seedPilot } from '@/modules/demo/seed-pilot';
+import { bookDeskReservation } from '@/modules/reservations/desk';
 import { getPublicBrand } from '@/modules/tenants/public-brand';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
+import { withTenant } from '@/server/db/tenant';
 
 import { ownerUrl } from '../setup/db';
 import { deleteTenantBySlugAsOwner } from '../setup/factories';
@@ -163,5 +170,180 @@ describe('seedPilot com slug de outro dono', () => {
     expect(audits.rows[0]!.n).toBe(0);
     const users = await owner.query('select 1 from "user" where email = $1', [pilotEmail]);
     expect(users.rowCount).toBe(0);
+  });
+});
+
+describe('seedPilot no slug canônico com o inventário antigo da demo', () => {
+  const liderNames = hotelLiderFloorPlan.categories.map((c) => c.name).sort();
+  const ofTenant = '(select id from organization where slug = $1)';
+
+  afterAll(async () => {
+    await deleteTenantBySlugAsOwner(owner, PILOT.slug);
+    const ofUser = '(select id from "user" where email = $1)';
+    await owner.query(`delete from session where user_id in ${ofUser}`, [PILOT.email]);
+    await owner.query(`delete from account where user_id in ${ofUser}`, [PILOT.email]);
+    await owner.query('delete from "user" where email = $1', [PILOT.email]);
+  });
+
+  const roomTypes = async () =>
+    (
+      await owner.query<{ name: string; picks: boolean }>(
+        `select name, guest_picks_unit as picks from room_type
+         where tenant_id = ${ofTenant} order by name`,
+        [PILOT.slug],
+      )
+    ).rows;
+  const counts = async () =>
+    (
+      await owner.query(
+        `select
+           (select count(*)::int from room_type where tenant_id = t.id) as types,
+           (select count(*)::int from room where tenant_id = t.id) as rooms,
+           (select count(*)::int from rate_plan where tenant_id = t.id) as plans,
+           (select count(*)::int from reservation where tenant_id = t.id) as reservations,
+           (select count(*)::int from block where tenant_id = t.id) as blocks,
+           (select count(*)::int from room_occupancy where tenant_id = t.id) as occupancies,
+           (select count(*)::int from audit_log where tenant_id = t.id) as audits
+         from tenant t where t.id = ${ofTenant}`,
+        [PILOT.slug],
+      )
+    ).rows[0];
+  const sampleStays = async () =>
+    (
+      await owner.query<{ status: string; type: string }>(
+        `select r.status, rt.name as type
+         from reservation r
+         join guest g on g.id = r.guest_id and g.tenant_id = r.tenant_id
+         join stay s on s.reservation_id = r.id and s.tenant_id = r.tenant_id
+         join room rm on rm.id = s.room_id and rm.tenant_id = s.tenant_id
+         join room_type rt on rt.id = rm.room_type_id and rt.tenant_id = rm.tenant_id
+         where r.tenant_id = ${ofTenant} and g.email = $2`,
+        [PILOT.slug, PILOT_SAMPLE_GUEST_EMAIL],
+      )
+    ).rows;
+
+  it('remove os tipos antigos e a demo deles, recria a reserva de exemplo no Líder e é idempotente', async () => {
+    const now = new Date();
+    // Como um banco semeado pela versão antiga: a demo no slug canônico e a reserva de
+    // exemplo do site no tipo mais antigo ("Standard").
+    await seedDemo({ ...PILOT, password });
+    const { rows: tenantRows } = await owner.query<{ id: string; userId: string }>(
+      `select o.id, m.user_id as "userId" from organization o
+       join member m on m.organization_id = o.id and m.role = 'owner' where o.slug = $1`,
+      [PILOT.slug],
+    );
+    const tenant = tenantRows[0]!;
+    const planOf = async (type: string) =>
+      (
+        await owner.query<{ id: string; roomTypeId: string }>(
+          `select p.id, p.room_type_id as "roomTypeId" from rate_plan p
+           join room_type t on t.id = p.room_type_id where p.tenant_id = $1 and t.name = $2`,
+          [tenant.id, type],
+        )
+      ).rows[0]!;
+    const standard = await planOf('Standard');
+    const checkIn = addDays(todayIn('America/Sao_Paulo', now), 40);
+    await createPublicReservation(
+      PILOT.slug,
+      {
+        guest: {
+          name: 'Hóspede Exemplo',
+          phone: '+5511900000000',
+          email: PILOT_SAMPLE_GUEST_EMAIL,
+        },
+        items: [
+          {
+            roomTypeId: standard.roomTypeId,
+            ratePlanId: standard.id,
+            checkIn,
+            checkOut: addDays(checkIn, 2),
+            adults: 2,
+          },
+        ],
+        consent: true,
+      },
+      `seed-test:${suffix}`,
+    );
+    expect(await sampleStays()).toEqual([{ status: 'PENDING', type: 'Standard' }]);
+
+    // Uma reserva com estadias no tipo antigo E no Líder: a limpeza recusa sem apagar nada.
+    await seedLiderInventory(tenant.id, tenant.userId, now);
+    const roomOf = async (name: string) =>
+      (
+        await owner.query<{ id: string }>(
+          'select id from room where tenant_id = $1 and name = $2',
+          [tenant.id, name],
+        )
+      ).rows[0]!.id;
+    const luxo = await planOf(hotelLiderFloorPlan.categories[1]!.name);
+    const mixedIn = addDays(checkIn, 10);
+    const stay = (roomId: string, ratePlanId: string) => ({
+      roomId,
+      ratePlanId,
+      checkIn: mixedIn,
+      checkOut: addDays(mixedIn, 2),
+      adults: 2,
+    });
+    const mixed = await withTenant(tenant.id, async (tx) =>
+      bookDeskReservation(tx, {
+        tenantId: tenant.id,
+        userId: tenant.userId,
+        code: 'MIX001',
+        now,
+        input: {
+          guest: { name: 'Hóspede Misto' },
+          stays: [stay(await roomOf('101'), standard.id), stay(await roomOf('68'), luxo.id)],
+        },
+      }),
+    );
+    const beforeRefusal = await counts();
+    await expect(seedPilot(owner, { ...PILOT, password })).rejects.toThrow(/MIX001/);
+    expect(await counts()).toEqual(beforeRefusal);
+    for (const sql of [
+      'delete from room_occupancy where tenant_id = $1 and stay_id in (select id from stay where tenant_id = $1 and reservation_id = $2)',
+      'delete from stay where tenant_id = $1 and reservation_id = $2',
+      'delete from reservation where tenant_id = $1 and id = $2',
+    ]) {
+      await owner.query(sql, [tenant.id, mixed.reservationId]);
+    }
+
+    const logs: string[] = [];
+    const log = (message: string) => logs.push(message);
+    await seedPilot(owner, { ...PILOT, password, log });
+    expect(await roomTypes()).toEqual(liderNames.map((name) => ({ name, picks: true })));
+    const legacyLeft = await owner.query(
+      `select 1 from room where tenant_id = $1 and name in ('101','102','103','201','202','203')`,
+      [tenant.id],
+    );
+    expect(legacyLeft.rowCount).toBe(0);
+    // A demo antiga (5 reservas do balcão) e a reserva de exemplo no "Standard" sumiram; a
+    // de exemplo foi recriada num tipo do Líder.
+    const stays = await sampleStays();
+    expect(stays).toHaveLength(1);
+    expect(stays[0]!.status).toBe('PENDING');
+    expect(liderNames).toContain(stays[0]!.type);
+    const names = await owner.query<{ name: string }>(
+      `select g.name from reservation r join guest g on g.id = r.guest_id and g.tenant_id = r.tenant_id
+       where r.tenant_id = $1`,
+      [tenant.id],
+    );
+    expect(names.rows.map((r) => r.name).sort()).toEqual(
+      ['Hóspede de exemplo HLP001', 'Hóspede de exemplo HLP002', 'Hóspede Exemplo'].sort(),
+    );
+    const reconciled = await owner.query<{ metadata: { removedRoomTypes: string[] } }>(
+      `select metadata from audit_log where tenant_id = $1 and action = 'pilot.legacy_inventory_removed'`,
+      [tenant.id],
+    );
+    expect(reconciled.rows).toHaveLength(1);
+    expect(reconciled.rows[0]!.metadata.removedRoomTypes.sort()).toEqual(
+      ['Standard', 'Suíte Vista Mar'].sort(),
+    );
+    expect(logs.some((m) => /Standard/.test(m) && /Suíte Vista Mar/.test(m))).toBe(true);
+
+    const settled = await counts();
+    const again: string[] = [];
+    await seedPilot(owner, { ...PILOT, password, log: (m) => again.push(m) });
+    expect(await counts()).toEqual(settled);
+    expect(again.some((m) => /Standard/.test(m))).toBe(false);
   });
 });
