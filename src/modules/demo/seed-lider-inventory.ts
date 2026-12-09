@@ -6,8 +6,20 @@ import { writeMaintenanceBlock } from '@/modules/reservations/blocks';
 import { bookDeskReservation } from '@/modules/reservations/desk';
 import { withTenant } from '@/server/db/tenant';
 
+import { isLocalDatabaseUrl } from './pilot-password';
+
 const INVENTORY_SEEDED = 'pilot.inventory_seeded';
 const LEGACY_REMOVED = 'pilot.legacy_inventory_removed';
+
+export class RemoteDatabasePruneError extends Error {
+  constructor() {
+    super(
+      'Recusado: banco fora desta máquina (DATABASE_URL não é localhost, 127.0.0.1 nem ::1). ' +
+        'A limpeza dos tipos antigos da demo do Hotel Líder só roda em banco local; nada foi apagado.',
+    );
+    this.name = 'RemoteDatabasePruneError';
+  }
+}
 
 export class LegacyInventoryInUseError extends Error {
   constructor(codes: string[]) {
@@ -25,13 +37,19 @@ export class LegacyInventoryInUseError extends Error {
  * "Suíte Vista Mar"): eles saem com quartos, tarifas, regras de preço e a demo pendurada
  * nesses quartos (reservas com todas as estadias neles, bloqueios, ocupações, pagamentos e
  * pedidos de reembolso). Reserva que mistura quartos antigos e do Líder: recusa sem apagar
- * nada. Também liga `guestPicksUnit` nas categorias do Líder. Idempotente; só para o seed.
+ * nada; banco fora desta máquina, também recusa. Também liga `guestPicksUnit` nas categorias
+ * do Líder. Idempotente; só para o seed.
  * Devolve os nomes dos tipos removidos.
  */
-export async function pruneLegacyLiderInventory(tenantId: string, userId: string) {
+export async function pruneLegacyLiderInventory(
+  tenantId: string,
+  userId: string,
+  databaseUrl: string | undefined = process.env.DATABASE_URL,
+) {
   const names = hotelLiderFloorPlan.categories.map((c) => c.name);
   return withTenant(tenantId, async (tx) => {
     await tx.$queryRaw`select pg_advisory_xact_lock(hashtextextended(${tenantId}, 0))::text`;
+    // O seed força guestPicksUnit nas categorias do Líder (a planta 3D escolhe a unidade).
     await tx.roomType.updateMany({
       where: { tenantId, name: { in: names }, guestPicksUnit: false },
       data: { guestPicksUnit: true },
@@ -41,6 +59,8 @@ export async function pruneLegacyLiderInventory(tenantId: string, userId: string
       select: { id: true, name: true },
     });
     if (types.length === 0) return [];
+    // Apagar é só para a demo no banco local, nunca num banco remoto (staging, produção).
+    if (!isLocalDatabaseUrl(databaseUrl)) throw new RemoteDatabasePruneError();
     const typeIds = types.map((t) => t.id);
     const rooms = (
       await tx.room.findMany({
