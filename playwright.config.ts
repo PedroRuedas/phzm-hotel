@@ -38,6 +38,14 @@ export default defineConfig({
       APP_URL: baseURL,
       // Todos os cadastros dos specs vêm do mesmo IP: o limite real (5/h) quebraria a suíte.
       SIGNUP_LIMIT_PER_HOUR: '1000',
+      // Mercado Pago falso em memória (vale no `next start` porque o APP_URL é local). As
+      // credenciais reais do `.env` ficam de fora: vazio conta como ausente.
+      MP_FAKE: '1',
+      MP_CLIENT_ID: '',
+      MP_CLIENT_SECRET: '',
+      MP_WEBHOOK_SECRET: '',
+      MP_TEST_ACCESS_TOKEN: '',
+      PAYMENTS_ENCRYPTION_KEY: 'ZTJlLWNoYXZlLWRlLXRlc3RlLTMyLWJ5dGVzLW9rISE=',
     },
   },
 });

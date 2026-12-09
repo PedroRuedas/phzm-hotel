@@ -88,9 +88,42 @@ describe('getMpClient', () => {
     expect(getMpClient()).toBe(getMpClient());
   });
 
-  it('MP_FAKE=1 é ignorado em produção', () => {
+  it('MP_FAKE=1 é ignorado em produção num endereço público', () => {
     vi.stubEnv('MP_FAKE', '1');
     vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('APP_URL', 'https://reservas.phzm.com.br');
+    expect(getMpClient).toThrow();
+  });
+
+  it('MP_FAKE=1 é ignorado em produção sem APP_URL', () => {
+    vi.stubEnv('MP_FAKE', '1');
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('APP_URL', '');
+    expect(getMpClient).toThrow();
+  });
+
+  it.each(['http://localhost:3100', 'http://127.0.0.1:3101', 'http://[::1]:3000'])(
+    'em produção (next start do E2E) com APP_URL local %s, MP_FAKE=1 vale',
+    (url) => {
+      vi.stubEnv('MP_FAKE', '1');
+      vi.stubEnv('NODE_ENV', 'production');
+      vi.stubEnv('APP_URL', url);
+      expect(getMpClient()).toBeInstanceOf(FakeMp);
+    },
+  );
+
+  it('um host que só começa com "localhost" não conta como local', () => {
+    vi.stubEnv('MP_FAKE', '1');
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('APP_URL', 'https://localhost.evil.example');
+    expect(getMpClient).toThrow();
+  });
+
+  it('sem MP_FAKE=1, nem localhost usa o falso', () => {
+    vi.stubEnv('MP_FAKE', '');
+    vi.stubEnv('NODE_ENV', 'test');
+    vi.stubEnv('APP_URL', 'http://localhost:3000');
+    vi.stubEnv('MP_CLIENT_ID', '');
     expect(getMpClient).toThrow();
   });
 });

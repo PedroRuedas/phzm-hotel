@@ -3,12 +3,14 @@ import { PgBoss } from 'pg-boss';
 import { runExpireReservations } from './jobs/expire-reservations';
 import { runHeartbeat } from './jobs/heartbeat';
 import { runPurgeRateLimit } from './jobs/purge-rate-limit';
+import { runRefreshMpTokens } from './jobs/refresh-mp-tokens';
 
 /** Filas do worker. As próximas fases adicionam as suas aqui. */
 export const QUEUES = {
   heartbeat: 'system.heartbeat',
   purgeRateLimit: 'system.purge-rate-limit',
   expireReservations: 'reservations.expire',
+  refreshMpTokens: 'payments.refresh-tokens',
 } as const;
 
 /** Dependências injetadas nos handlers (relógio, e nas próximas fases, clientes externos). */
@@ -56,4 +58,10 @@ export async function registerJobs(
     await runExpireReservations(deps);
   });
   await boss.schedule(QUEUES.expireReservations, '* * * * *');
+
+  await boss.createQueue(QUEUES.refreshMpTokens);
+  await boss.work(QUEUES.refreshMpTokens, workOptions, async () => {
+    await runRefreshMpTokens(deps);
+  });
+  await boss.schedule(QUEUES.refreshMpTokens, '0 4 * * *');
 }

@@ -3,6 +3,7 @@ import {
   CalendarDays,
   KeyRound,
   LayoutGrid,
+  Landmark,
   type LucideIcon,
   Settings2,
   Sunrise,
@@ -72,6 +73,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: 'Configurações',
     segment: 'configuracoes',
     icon: Settings2,
+    action: 'settings.manage',
+    available: true,
+  },
+  {
+    // Dono e gerente veem o status; conectar e desconectar é só do dono (payments.connect).
+    key: 'pagamentos',
+    label: 'Pagamentos',
+    segment: 'configuracoes/pagamentos',
+    icon: Landmark,
     action: 'settings.manage',
     available: true,
   },

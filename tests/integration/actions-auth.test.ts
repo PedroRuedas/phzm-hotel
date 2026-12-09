@@ -82,6 +82,14 @@ const MODULES = {
     permission: 'settings.manage',
     denied: NO_SETTINGS,
   },
+  'configuracoes/pagamentos': {
+    load: () => import('@/app/(app)/[tenantSlug]/configuracoes/pagamentos/actions'),
+    shape: 'result',
+    // O gerente vê a tela (settings.manage), mas conectar e desconectar é só do dono.
+    role: 'manager',
+    permission: 'payments.connect',
+    denied: 'Só o dono do hotel pode conectar ou desconectar o Mercado Pago.',
+  },
   mapa: {
     load: () => import('@/app/(app)/[tenantSlug]/mapa/actions'),
     shape: 'result',
