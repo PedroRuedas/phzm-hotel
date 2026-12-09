@@ -101,6 +101,39 @@ function findOpenPix(tx: TenantTx, tenantId: string, reservationId: string) {
 }
 
 /**
+ * O Pix foi criado no MP, mas a reserva (ou o pagamento) fechou enquanto o MP respondia: o
+ * QR não é gravado, o pagamento local não fica `PENDING` para sempre (vira `EXPIRED`) e guarda
+ * o id do MP, para a sincronização achar uma aprovação que escape do cancelamento.
+ */
+async function closeUnstored(
+  tx: TenantTx,
+  tenantId: string,
+  reservationId: string,
+  paymentId: string,
+  created: { id: string; status: string },
+): Promise<void> {
+  const { count } = await tx.payment.updateMany({
+    where: { id: paymentId, tenantId, status: 'PENDING', providerPaymentId: null },
+    data: { status: 'EXPIRED', providerPaymentId: created.id, providerStatus: created.status },
+  });
+  if (count > 0) {
+    await recordAudit(tx, {
+      actorUserId: null,
+      action: 'payment.pix_expired',
+      entity: 'payment',
+      entityId: paymentId,
+      metadata: { reservationId, reason: 'closed_during_create' },
+    });
+    return;
+  }
+  // Já encerrado por outro caminho (ex.: `cancelOpenPix`) antes do id do MP chegar.
+  await tx.payment.updateMany({
+    where: { id: paymentId, tenantId, providerPaymentId: null, status: { not: 'PENDING' } },
+    data: { providerPaymentId: created.id },
+  });
+}
+
+/**
  * Garante um Pix do MP aberto para o sinal da reserva. Reaproveita o PIX_MP PENDING que já
  * tem QR; um PENDING sem QR (criação interrompida) é retomado com a mesma chave de
  * idempotência, então o MP devolve o mesmo Pix. Sem `payer`, usa o CPF guardado (cifrado) e o
@@ -212,7 +245,10 @@ export async function ensurePixForReservation(
   // devolveu o mesmo Pix, e só a primeira gravação conta e audita).
   const stored = await withTenant(tenantId, async (tx): Promise<'stored' | 'same' | 'closed'> => {
     const locked = await lockReservation(tx, tenantId, reservationId);
-    if (locked.status !== 'PENDING') return 'closed';
+    if (locked.status !== 'PENDING') {
+      await closeUnstored(tx, tenantId, reservationId, paymentId, created);
+      return 'closed';
+    }
     const { count } = await tx.payment.updateMany({
       where: { id: paymentId, tenantId, status: 'PENDING', providerPaymentId: null },
       data: {
@@ -228,7 +264,9 @@ export async function ensurePixForReservation(
         where: { id: paymentId, tenantId },
         select: { status: true, providerPaymentId: true },
       });
-      return row?.status === 'PENDING' && row.providerPaymentId === created.id ? 'same' : 'closed';
+      if (row?.status === 'PENDING' && row.providerPaymentId === created.id) return 'same';
+      await closeUnstored(tx, tenantId, reservationId, paymentId, created);
+      return 'closed';
     }
     await recordAudit(tx, {
       actorUserId: null,

@@ -125,3 +125,23 @@ export async function cancelOpenPix(
   }
   return { expired, kept };
 }
+
+/**
+ * A reserva deixou de esperar o Pix (sinal confirmado à mão, reserva cancelada): encerra os
+ * PIX_MP abertos dela, DEPOIS do commit da ação. Melhor esforço: a ação já aconteceu, então
+ * uma falha aqui (banco, MP) só é registrada; a varredura e a sincronização cuidam do resto.
+ */
+export async function closeOpenPix(
+  tenantId: string,
+  reservationId: string,
+  reason: string,
+  actorUserId: string | null,
+  deps: { mp?: MpClient } = {},
+): Promise<void> {
+  try {
+    await cancelOpenPix(tenantId, { reservationId, reason, actorUserId }, deps);
+  } catch (error) {
+    const code = error instanceof MpError ? error.code : 'UNEXPECTED';
+    console.error(JSON.stringify({ event: 'payments.close_open_pix_failed', tenantId, code }));
+  }
+}

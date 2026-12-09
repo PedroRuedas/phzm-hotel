@@ -415,11 +415,19 @@ describe('reserva pelo site num hotel do MP', () => {
       mp: slow,
     });
     expect(result).toEqual({ ok: false, reason: 'NOT_PAYABLE' });
-    const latest = (await paymentsOf(r.id)).at(-1)!;
-    expect(latest).toMatchObject({ qr_code: null, provider_payment_id: null });
     const cancelled = mp.callsTo('cancelPayment');
     expect(cancelled).toHaveLength(1);
-    expect(mp.payments.get(cancelled[0]!.args[0] as string)?.status).toBe('cancelled');
+    const mpId = cancelled[0]!.args[0] as string;
+    expect(mp.payments.get(mpId)?.status).toBe('cancelled');
+    // O pagamento local não fica PENDING para sempre: vira EXPIRED, sem QR, com o id do MP
+    // (uma aprovação que escape do cancelamento ainda é achada pela sincronização).
+    const latest = (await paymentsOf(r.id)).at(-1)!;
+    expect(latest).toMatchObject({
+      status: 'EXPIRED',
+      qr_code: null,
+      qr_code_base64: null,
+      provider_payment_id: mpId,
+    });
   });
 
   it('duas retomadas do mesmo Pix gravam e auditam uma vez só', async () => {

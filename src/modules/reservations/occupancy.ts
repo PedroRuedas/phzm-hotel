@@ -149,7 +149,7 @@ export interface AvailableRoom {
 // confundem. É só um contador interno, nunca entrada do usuário.
 let savepointSeq = 0;
 
-async function inSavepoint<T>(tx: TenantTx, fn: () => Promise<T>): Promise<T> {
+export async function inSavepoint<T>(tx: TenantTx, fn: () => Promise<T>): Promise<T> {
   savepointSeq = (savepointSeq + 1) % Number.MAX_SAFE_INTEGER;
   const name = `occupancy_sp_${savepointSeq}`;
   await tx.$executeRawUnsafe(`SAVEPOINT ${name}`);

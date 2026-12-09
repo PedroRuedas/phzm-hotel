@@ -7,6 +7,7 @@ import { z } from 'zod';
 
 import { fromDbDate, toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
+import { closeOpenPix } from '@/modules/payments/open-pix';
 import { quoteStay } from '@/modules/rates/quote';
 import { getPricingContext } from '@/modules/rates/rates';
 import { depositFor } from '@/modules/settings/deposit';
@@ -338,6 +339,8 @@ export async function moveStay(
  * calculado agora → `RefundChangedError`, antes de qualquer escrita (vale para os dois papéis).
  * Reserva com pago líquido acima de zero também exige `expectedRefund`, mesmo com reembolso 0:
  * o mapa (que não manda o valor) encaminha para a ficha.
+ *
+ * Depois do commit, encerra o Pix do MP ainda aberto da reserva (`closeOpenPix`).
  */
 export async function cancelReservation(
   headers: Headers,
@@ -353,7 +356,7 @@ export async function cancelReservation(
   const { reservationId, reason, byHotel, refundMethod, expectedRefund } =
     cancelInput.parse(rawInput);
   const now = (options.now ?? (() => new Date()))();
-  return mapped(() =>
+  const result = await mapped(() =>
     withTenant(tenantId, async (tx) => {
       // FOR UPDATE: dois cancelamentos simultâneos se enfileiram; o segundo lê CANCELLED.
       const reservation = await lockReservation(tx, tenantId, reservationId);
@@ -460,4 +463,7 @@ export async function cancelReservation(
       return { refundAmount: refund.amount, refund: outcome };
     }),
   );
+  // Depois do commit: o Pix do MP ainda aberto não pode mais ser pago (melhor esforço).
+  await closeOpenPix(tenantId, reservationId, 'reservation_cancelled', userId);
+  return result;
 }
