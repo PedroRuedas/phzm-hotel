@@ -49,12 +49,24 @@ const result: SearchResult = {
     type({}),
   ],
 };
-const stay = { checkIn: '2035-03-10', checkOut: '2035-03-12' } as const;
+const stay = { checkIn: '2035-03-10', checkOut: '2035-03-12', guests: 2 } as const;
 const base = { result, searching: false, stay, cart: [], maxStays: 5 };
+const luxo = (roomId: string) => ({ roomId, roomTypeId: 'luxo' });
+const item = (
+  roomTypeId: string,
+  roomId?: string,
+  checkIn = '2035-03-10',
+  checkOut = '2035-03-12',
+) => ({
+  roomTypeId,
+  ...(roomId ? { roomId } : {}),
+  checkIn,
+  checkOut,
+});
 
 describe('apartamento escolhido na planta → item do carrinho', () => {
   it('acha o tipo, a tarifa padrão (a primeira) e a unidade do apartamento na busca atual', () => {
-    expect(chooseRoomFromSearch({ ...base, roomId: 'r48' })).toEqual({
+    expect(chooseRoomFromSearch({ ...base, room: luxo('r48') })).toEqual({
       ok: true,
       type: result.roomTypes[1],
       plan: result.roomTypes[1]!.plans[0],
@@ -63,46 +75,60 @@ describe('apartamento escolhido na planta → item do carrinho', () => {
   });
 
   it('sem busca feita: pede as datas e as pessoas (o aviso sai na busca)', () => {
-    const outcome = chooseRoomFromSearch({ ...base, result: null, roomId: 'r48' });
+    const outcome = chooseRoomFromSearch({ ...base, result: null, room: luxo('r48') });
     expect(outcome).toMatchObject({ ok: false, reason: 'no-search' });
     expect(!outcome.ok && outcome.message).toMatch(/datas e o número de pessoas/);
   });
 
-  it('busca em andamento: pede para aguardar', () => {
-    const outcome = chooseRoomFromSearch({ ...base, result: null, searching: true, roomId: 'r48' });
-    expect(outcome).toMatchObject({ ok: false, reason: 'searching' });
+  it('busca em andamento, com ou sem resultado anterior: pede para aguardar', () => {
+    for (const current of [null, result]) {
+      const outcome = chooseRoomFromSearch({
+        ...base,
+        result: current,
+        searching: true,
+        room: luxo('r48'),
+      });
+      expect(outcome).toMatchObject({ ok: false, reason: 'searching' });
+    }
   });
 
-  it('mapa com outras datas que a busca: não adiciona', () => {
-    const outcome = chooseRoomFromSearch({
-      ...base,
-      stay: { checkIn: '2035-03-11', checkOut: '2035-03-12' },
-      roomId: 'r48',
-    });
-    expect(outcome).toMatchObject({ ok: false, reason: 'other-dates' });
+  it('mapa com outras datas ou outro número de pessoas que a busca: não adiciona', () => {
+    for (const other of [
+      { ...stay, checkIn: '2035-03-11' },
+      { ...stay, guests: 3 },
+    ]) {
+      const outcome = chooseRoomFromSearch({ ...base, stay: other, room: luxo('r48') });
+      expect(outcome).toMatchObject({ ok: false, reason: 'other-search' });
+    }
+    // O mapa mostra de 1 a 3 pessoas (4 ou mais aparecem como 1, como na vitrine).
+    const four = { ...result, adults: 4 };
+    expect(
+      chooseRoomFromSearch({
+        ...base,
+        result: four,
+        stay: { ...stay, guests: 1 },
+        room: luxo('r48'),
+      }),
+    ).toMatchObject({ ok: true });
   });
 
   it('apartamento que não está livre na busca (ocupado nesse meio-tempo): avisa', () => {
-    const outcome = chooseRoomFromSearch({ ...base, roomId: 'r68' });
+    const outcome = chooseRoomFromSearch({ ...base, room: luxo('r68') });
     expect(outcome).toMatchObject({ ok: false, reason: 'taken' });
     expect(!outcome.ok && outcome.message).toMatch(/não está mais livre/);
   });
 
   it('já no carrinho nas mesmas datas: não adiciona de novo', () => {
-    const cart = [{ roomId: 'r48', checkIn: '2035-03-11', checkOut: '2035-03-13' }];
-    expect(chooseRoomFromSearch({ ...base, cart, roomId: 'r48' })).toMatchObject({
+    const cart = [item('luxo', 'r48', '2035-03-11', '2035-03-13')];
+    expect(chooseRoomFromSearch({ ...base, cart, room: luxo('r48') })).toMatchObject({
       ok: false,
       reason: 'in-cart',
     });
   });
 
   it('carrinho cheio: recusa com o motivo de sempre', () => {
-    const cart = Array.from({ length: 5 }, (_, i) => ({
-      roomId: `x${i}`,
-      checkIn: '2035-03-10',
-      checkOut: '2035-03-12',
-    }));
-    const outcome = chooseRoomFromSearch({ ...base, cart, roomId: 'r48' });
+    const cart = Array.from({ length: 5 }, (_, i) => item('std', `x${i}`));
+    const outcome = chooseRoomFromSearch({ ...base, cart, room: luxo('r48') });
     expect(outcome).toMatchObject({ ok: false, reason: 'cart-full' });
     expect(!outcome.ok && outcome.message).toBe('Até 5 quartos por reserva.');
   });
@@ -112,27 +138,45 @@ describe('apartamento escolhido na planta → item do carrinho', () => {
       ...result,
       roomTypes: [type({ plans: [plan('p', { minStay: 3, minStayViolated: true })] })],
     };
-    const outcome = chooseRoomFromSearch({ ...base, result: minStay, roomId: 'r46' });
+    const outcome = chooseRoomFromSearch({ ...base, result: minStay, room: luxo('r46') });
     expect(outcome).toMatchObject({ ok: false, reason: 'min-stay' });
     expect(!outcome.ok && outcome.message).toBe('Estadia mínima de 3 noites nessas datas.');
   });
 
-  it('tipo em que o hotel escolhe a unidade: não promete o apartamento', () => {
+  describe('tipo em que o hotel define a unidade (guestPicksUnit=false)', () => {
     const hotelPicks = {
       ...result,
-      roomTypes: [type({ guestPicksUnit: false, units: undefined })],
+      roomTypes: [type({ guestPicksUnit: false, units: undefined, available: 2 })],
     };
-    const outcome = chooseRoomFromSearch({ ...base, result: hotelPicks, roomId: 'r46' });
-    expect(outcome).toMatchObject({ ok: false, reason: 'taken' });
+
+    it('põe o TIPO no carrinho, sem unidade', () => {
+      expect(chooseRoomFromSearch({ ...base, result: hotelPicks, room: luxo('r46') })).toEqual({
+        ok: true,
+        type: hotelPicks.roomTypes[0],
+        plan: hotelPicks.roomTypes[0]!.plans[0],
+      });
+    });
+
+    it('com todos os livres do tipo já no carrinho: avisa que acabaram', () => {
+      const cart = [item('luxo'), item('luxo')];
+      const outcome = chooseRoomFromSearch({
+        ...base,
+        result: hotelPicks,
+        cart,
+        room: luxo('r46'),
+      });
+      expect(outcome).toMatchObject({ ok: false, reason: 'taken' });
+      expect(!outcome.ok && outcome.message).toMatch(/já estão na sua reserva/);
+    });
   });
 });
 
 describe('apartamentos do carrinho marcados na planta', () => {
   it('só os com estadia que cruza as datas do mapa', () => {
     const cart = [
-      { roomId: 'r46', checkIn: '2035-03-10', checkOut: '2035-03-12' },
-      { roomId: 'r48', checkIn: '2035-03-12', checkOut: '2035-03-14' },
-      { checkIn: '2035-03-10', checkOut: '2035-03-12' },
+      item('luxo', 'r46'),
+      item('luxo', 'r48', '2035-03-12', '2035-03-14'),
+      item('std'),
     ];
     expect([...roomIdsInCart(cart, stay)]).toEqual(['r46']);
   });

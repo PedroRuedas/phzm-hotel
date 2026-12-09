@@ -111,8 +111,12 @@ export function RoomDetailPanel({
             Ver sua reserva <ArrowRight aria-hidden="true" />
           </Button>
         ) : onChoose ? (
-          <Button className="h-11" disabled={cartFull} onClick={onChoose}>
-            Escolher apartamento
+          <Button
+            className="h-auto min-h-11 whitespace-normal"
+            disabled={cartFull}
+            onClick={onChoose}
+          >
+            {category.guestPicksUnit ? 'Escolher apartamento' : 'Escolher este tipo de apartamento'}
           </Button>
         ) : null
       ) : (
@@ -124,6 +128,9 @@ export function RoomDetailPanel({
         >
           Ver próximo disponível neste andar <ArrowRight aria-hidden="true" />
         </Button>
+      )}
+      {bookable && !inCart && onChoose && !category.guestPicksUnit && (
+        <p className="text-muted-foreground">O hotel define o número do apartamento na chegada.</p>
       )}
       <p role="status" className="text-muted-foreground empty:hidden">
         {bookable && inCart && (
