@@ -18,6 +18,8 @@ export async function generateMetadata({
 
 const ERRORS: Record<string, string> = {
   negado: 'A autorização foi cancelada no Mercado Pago. Quando quiser, é só conectar de novo.',
+  sessao:
+    'Este link de conexão foi aberto por outra pessoa. Por segurança, nada foi conectado: quem é dono do hotel deve conectar de novo.',
   permissao: 'Só o dono do hotel pode conectar o Mercado Pago.',
   'mercado-pago':
     'O Mercado Pago não respondeu como esperado. Espere um pouco e tente conectar de novo.',

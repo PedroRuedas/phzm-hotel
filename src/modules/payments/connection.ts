@@ -46,7 +46,7 @@ export class TestAccountUnavailableError extends Error {
  * Falha do retorno do OAuth. `tenantSlug` é `null` quando o `state` não vale (não se sabe o
  * hotel); senão, o callback volta para a tela de Pagamentos dele com o motivo.
  */
-export type ConnectErrorReason = 'state' | 'denied' | 'forbidden' | 'mp';
+export type ConnectErrorReason = 'state' | 'session' | 'denied' | 'forbidden' | 'mp';
 
 export class ConnectError extends Error {
   constructor(
@@ -136,11 +136,19 @@ function parseRole(value: string): Role | null {
 }
 
 /**
- * Retorno do OAuth. Consome o `state` (uso único, no prazo), confere que quem iniciou ainda é
- * dono do hotel, troca o `code` e consulta a conta (fora de transação) e grava a conexão.
+ * Retorno do OAuth. Consome o `state` (uso único, no prazo), confere que a sessão do request
+ * (se houver) é de quem iniciou e que essa pessoa ainda é dona do hotel, troca o `code` e consulta a conta (fora de transação) e grava a conexão.
  */
 export async function completeConnect(
-  input: { state: string | null; code: string | null },
+  input: {
+    state: string | null;
+    code: string | null;
+    /**
+     * Usuário da sessão do request, se houver. Presente, precisa ser quem iniciou: impede
+     * que um link de retorno de outra pessoa ligue a conta dela ao navegador de quem clicou.
+     */
+    sessionUserId?: string | null;
+  },
   deps: ConnectDeps = {},
 ): Promise<{ tenantSlug: string }> {
   if (!input.state || input.state.length > 128) throw new ConnectError('state', null);
@@ -156,6 +164,9 @@ export async function completeConnect(
   );
   if (!tenant) throw new ConnectError('state', null);
   const slug = tenant.slug;
+  if (input.sessionUserId && input.sessionUserId !== consumed.user_id) {
+    throw new ConnectError('session', slug);
+  }
   if (!input.code) throw new ConnectError('denied', slug);
 
   const member = await db.member.findFirst({

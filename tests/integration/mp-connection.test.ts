@@ -668,6 +668,57 @@ describe('rotas HTTP', () => {
   });
 });
 
+describe('callback com sessão de outra pessoa (CSRF de vinculação de conta)', () => {
+  function req(path: string, headers?: Headers): Request {
+    return new Request(`http://localhost:3000${path}`, { headers });
+  }
+
+  it('state do dono A consumido com a sessão do dono B: recusa, nada gravado, MP não chamado', async () => {
+    const a = await hotel();
+    const b = await hotel();
+    const state = new URL(
+      (await startConnect(a.ownerHeaders, a.slug)).authorizeUrl,
+    ).searchParams.get('state')!;
+    const res = await callbackRoute(
+      req(`/api/mp/callback?code=abc&state=${state}`, b.ownerHeaders),
+    );
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe(
+      `http://localhost:3000/${a.slug}/configuracoes/pagamentos?erro=sessao`,
+    );
+    expect(mp.calls).toHaveLength(0);
+    expect(await connection(a.tenantId)).toBeUndefined();
+    expect(await connection(b.tenantId)).toBeUndefined();
+    // O state foi consumido: não serve para outra tentativa.
+    expect((await callbackRoute(req(`/api/mp/callback?code=abc&state=${state}`))).status).toBe(400);
+  });
+
+  it('completeConnect com sessionUserId diferente lança ConnectError("session")', async () => {
+    const a = await hotel();
+    const state = new URL(
+      (await startConnect(a.ownerHeaders, a.slug)).authorizeUrl,
+    ).searchParams.get('state')!;
+    await expect(
+      completeConnect({ state, code: 'c', sessionUserId: 'outro-usuario' }),
+    ).rejects.toMatchObject({ reason: 'session', tenantSlug: a.slug });
+    expect(mp.calls).toHaveLength(0);
+  });
+
+  it('com a sessão de quem iniciou, conecta normalmente', async () => {
+    const a = await hotel();
+    const state = new URL(
+      (await startConnect(a.ownerHeaders, a.slug)).authorizeUrl,
+    ).searchParams.get('state')!;
+    const res = await callbackRoute(
+      req(`/api/mp/callback?code=abc&state=${state}`, a.ownerHeaders),
+    );
+    expect(res.headers.get('location')).toBe(
+      `http://localhost:3000/${a.slug}/configuracoes/pagamentos?conectado=1`,
+    );
+    expect(await connection(a.tenantId)).toMatchObject({ status: 'CONNECTED' });
+  });
+});
+
 describe('oauth_state: privilégios', () => {
   it('a aplicação não lê o state nem o verificador direto (só pela função)', async () => {
     const h = await hotel();
