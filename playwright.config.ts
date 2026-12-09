@@ -1,6 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 
-import { E2E_APP_PORT, e2eAppUrl, e2eOwnerUrl } from './tests/e2e/support/db-urls';
+import {
+  E2E_APP_PORT,
+  E2E_PAYMENTS_KEY,
+  e2eAppUrl,
+  e2eOwnerUrl,
+} from './tests/e2e/support/db-urls';
 
 const baseURL = `http://localhost:${E2E_APP_PORT}`;
 
@@ -45,7 +50,7 @@ export default defineConfig({
       MP_CLIENT_SECRET: '',
       MP_WEBHOOK_SECRET: '',
       MP_TEST_ACCESS_TOKEN: '',
-      PAYMENTS_ENCRYPTION_KEY: 'ZTJlLWNoYXZlLWRlLXRlc3RlLTMyLWJ5dGVzLW9rISE=',
+      PAYMENTS_ENCRYPTION_KEY: E2E_PAYMENTS_KEY,
     },
   },
 });

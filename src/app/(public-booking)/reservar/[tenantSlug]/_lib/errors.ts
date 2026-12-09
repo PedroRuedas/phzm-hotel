@@ -9,7 +9,7 @@ import { MinStayError, ReservationConflictError } from '@/modules/reservations/s
 import { NotFoundError } from '@/server/auth/errors';
 import { RateLimitedError } from '@/server/security/rate-limit';
 
-export type BookingField = 'name' | 'phone' | 'email' | 'consent';
+export type BookingField = 'name' | 'phone' | 'email' | 'cpf' | 'consent';
 
 export interface CreateReservationFailure {
   ok: false;

@@ -14,6 +14,8 @@ import { InvalidStayError, quoteStay } from '@/modules/rates/quote';
 import { CancellationPolicy, getPricingContext } from '@/modules/rates/rates';
 import { findAvailableRooms } from '@/modules/reservations/occupancy';
 import { checkOutAfterCheckIn, localDate, notTooLong } from '@/modules/reservations/shared';
+import { getMpAccess } from '@/modules/payments/mp-access';
+import { paymentModeOf, type PaymentMode } from '@/modules/payments/pix';
 import { getSettings, type SettingsView } from '@/modules/settings/settings';
 import { isSlugFormat } from '@/modules/tenants/slug';
 import { NotFoundError } from '@/server/auth/errors';
@@ -40,6 +42,8 @@ export interface PublicHotel {
   name: string;
   brand: HotelBrand | null;
   settings: PublicSettings;
+  /** Como o hóspede paga o sinal: Pix do Mercado Pago (QR) ou a chave Pix manual. */
+  paymentMode: Exclude<PaymentMode, 'NONE'>;
 }
 
 /**
@@ -97,29 +101,36 @@ export async function tenantIdBySlug(slug: string): Promise<string | null> {
 }
 
 /**
- * Hotel que aceita reserva pelo site. Slug fora do formato, inexistente, suspenso/restrito, com a reserva pelo
- * site desligada, sem chave Pix ou sem o tipo da chave dão o mesmo `null` (não serve para
- * descobrir quais hotéis existem nem como estão configurados).
+ * Hotel que aceita reserva pelo site: reserva pelo site ligada e um jeito de receber o sinal
+ * (conta do Mercado Pago conectada ou chave Pix com o tipo). Slug fora do formato,
+ * inexistente, suspenso/restrito, com o site desligado ou sem como receber dão o mesmo `null`
+ * (não serve para descobrir quais hotéis existem nem como estão configurados).
  */
 export async function resolvePublicHotel(slug: string): Promise<PublicHotel | null> {
   const tenantId = await tenantIdBySlug(slug);
   if (!tenantId) return null;
 
-  return withTenant(tenantId, async (tx) => {
+  const found = await withTenant(tenantId, async (tx) => {
     const tenant = await tx.tenant.findUnique({
       where: { id: tenantId },
       select: { name: true, brandKey: true, status: true },
     });
     if (!tenant || !isPublicStatus(tenant.status)) return null;
     const settings = await getSettings(tx, tenantId);
-    if (!settings.publicBookingEnabled || !settings.pixKey || !settings.pixKeyType) return null;
-    return {
-      tenantId,
-      name: tenant.name,
-      brand: getBrand(tenant.brandKey),
-      settings: toPublic(settings),
-    };
+    if (!settings.publicBookingEnabled) return null;
+    return { tenant, settings };
   });
+  if (!found) return null;
+  // Fora da transação: `getMpAccess` abre a sua (e pode marcar a conexão vencida).
+  const paymentMode = paymentModeOf((await getMpAccess(tenantId)) !== null, found.settings);
+  if (paymentMode === 'NONE') return null;
+  return {
+    tenantId,
+    name: found.tenant.name,
+    brand: getBrand(found.tenant.brandKey),
+    settings: toPublic(found.settings),
+    paymentMode,
+  };
 }
 
 /**

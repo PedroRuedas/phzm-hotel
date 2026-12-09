@@ -9,8 +9,11 @@
  */
 import { randomBytes } from 'node:crypto';
 
-import { z } from 'zod';
+import { z, ZodError } from 'zod';
 
+import { isValidCpf, normalizeCpf } from '@/modules/payments/cpf';
+import type { MpClient } from '@/modules/payments/mp/client';
+import { ensurePixForReservation } from '@/modules/payments/pix';
 import { generateReservationCode } from '@/modules/reservations/code';
 import {
   type CoreStay,
@@ -32,6 +35,7 @@ import { depositFor } from '@/modules/settings/deposit';
 import { getSettings } from '@/modules/settings/settings';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 import { RateLimitedError } from '@/server/security/rate-limit';
+import { sealSecret } from '@/server/security/secrets';
 
 import { CONSENT_VERSION } from './consent';
 import { assertNotPast, enforceLimit, requirePublicHotel } from './public-search';
@@ -74,6 +78,11 @@ const publicInput = z.object({
       .trim()
       .regex(/^\+[1-9]\d{7,14}$/, { message: 'Telefone no formato internacional (+5511…).' }),
     email: z.string().trim().pipe(z.email().max(254)),
+    /**
+     * Pagador do Pix do Mercado Pago: obrigatório quando o hotel recebe pelo MP, ignorado
+     * (nem validado, nem guardado) nos outros. Aceita com ou sem máscara.
+     */
+    cpf: z.string().max(20).optional(),
   }),
   items: z.array(itemInput).min(1).max(MAX_PUBLIC_STAYS),
   consent: z.literal(true, { message: 'Aceite a política de reserva e de privacidade.' }),
@@ -82,8 +91,18 @@ const publicInput = z.object({
 export type PublicReservationInput = z.input<typeof publicInput>;
 type ParsedInput = z.output<typeof publicInput>;
 
+export const CPF_INVALID = 'CPF inválido. Confira os 11 números.';
+export const CPF_REQUIRED = 'Informe o CPF de quem vai pagar o Pix.';
+
+/** Recusa de dado do hóspede no mesmo formato do Zod (as actions já sabem mostrar). */
+export function fieldError(path: string[], message: string): ZodError {
+  return new ZodError([{ code: 'custom', path, message, input: undefined }]);
+}
+
 export interface PublicReservationDeps {
   now?: () => Date;
+  /** Mercado Pago (testes); padrão: o cliente do processo. */
+  mp?: MpClient;
   /** Token da página da reserva; padrão: 32 bytes aleatórios em base64url (43 caracteres). */
   generateToken?: () => string;
   generateCode?: () => string;
@@ -260,7 +279,16 @@ export async function createPublicReservation(
   // Erro de digitação (Zod) não gasta o limite do hóspede; o do IP vem antes de qualquer banco.
   const input = publicInput.parse(rawInput);
   await enforceLimit(`booking:create:ip:${ip}`, CREATE_LIMIT_PER_IP, HOUR);
-  const { tenantId } = await requirePublicHotel(slug);
+  const { tenantId, paymentMode } = await requirePublicHotel(slug);
+  // O CPF só vale no hotel do Mercado Pago: lá é obrigatório e válido; nos outros, some.
+  let cpf: string | null = null;
+  if (paymentMode === 'MP') {
+    const raw = input.guest.cpf?.trim() ?? '';
+    if (!raw) throw fieldError(['guest', 'cpf'], CPF_REQUIRED);
+    if (!isValidCpf(raw)) throw fieldError(['guest', 'cpf'], CPF_INVALID);
+    cpf = normalizeCpf(raw);
+  }
+  const guest = { name: input.guest.name, phone: input.guest.phone, email: input.guest.email };
   const now = deps.now ?? (() => new Date());
   // Leitura barata: recusa cedo o que a transação recusaria (plano, tipo, unidade, data,
   // estadia mínima). O limite do hotel não depende disso: só conta reservas gravadas.
@@ -269,7 +297,7 @@ export async function createPublicReservation(
   const nextToken = deps.generateToken ?? generatePublicToken;
   const nextCode = deps.generateCode ?? (() => generateReservationCode());
 
-  return withReservationCode(tenantId, nextCode, async (tx, code) => {
+  const created = await withReservationCode(tenantId, nextCode, async (tx, code) => {
     const at = now();
     await assertNotPast(
       tx,
@@ -285,7 +313,7 @@ export async function createPublicReservation(
     const created = await createReservationCore(
       tx,
       tenantId,
-      { guest: input.guest, stays },
+      { guest, stays },
       {
         channel: 'DIRECT',
         status: 'PENDING',
@@ -298,6 +326,35 @@ export async function createPublicReservation(
         actorUserId: null,
       },
     );
-    return { token, code: created.code };
+    if (cpf) {
+      // O hóspede acabou de nascer no núcleo; o CPF vai cifrado (a reserva mais recente vale).
+      await tx.guest.updateMany({
+        where: { tenantId, reservations: { some: { id: created.reservationId } } },
+        data: { cpfEnc: sealSecret(cpf) },
+      });
+    }
+    return { token, code: created.code, reservationId: created.reservationId };
   });
+
+  // Depois do commit, fora da transação: falha do Pix nunca desfaz a reserva. A página do
+  // token mostra "Tentar de novo" (e a chave manual, se houver).
+  if (cpf) {
+    try {
+      await ensurePixForReservation(
+        tenantId,
+        created.reservationId,
+        { cpf, email: guest.email },
+        { now: deps.now, mp: deps.mp },
+      );
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'payments.pix_create_error',
+          tenantId,
+          message: error instanceof Error ? error.name : 'unknown',
+        }),
+      );
+    }
+  }
+  return { token: created.token, code: created.code };
 }

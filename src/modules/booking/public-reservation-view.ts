@@ -12,6 +12,8 @@
 import { getBrand } from '@/brands/registry';
 import type { HotelBrand } from '@/brands/types';
 import { fromDbDate, type LocalDate, diffDays } from '@/lib/dates';
+import { getMpAccess } from '@/modules/payments/mp-access';
+import { paymentModeOf, type PaymentMode } from '@/modules/payments/pix';
 import { CancellationPolicy } from '@/modules/rates/policy';
 import { getSettings, type SettingsView } from '@/modules/settings/settings';
 import { withTenant } from '@/server/db/tenant';
@@ -20,6 +22,10 @@ import { enforceSearchLimit, isPublicStatus, tenantIdBySlug } from './public-sea
 
 /** O token tem 32 bytes em base64url: 43 caracteres de [A-Za-z0-9_-]. */
 const TOKEN_FORMAT = /^[A-Za-z0-9_-]{43}$/;
+
+export function isPublicTokenFormat(token: string): boolean {
+  return TOKEN_FORMAT.test(token);
+}
 
 export type PublicReservationStatus =
   'PENDING' | 'CONFIRMED' | 'CHECKED_IN' | 'CHECKED_OUT' | 'CANCELLED' | 'NO_SHOW' | 'EXPIRED';
@@ -42,7 +48,22 @@ export interface PublicReservationView {
     children: number;
   }[];
   guest: { name: string; email: string | null };
-  /** Só enquanto `PENDING`. */
+  /** Como o hotel recebe agora: Pix do Mercado Pago (QR), chave manual ou nenhum. */
+  paymentMode: PaymentMode;
+  /**
+   * Pix do Mercado Pago desta reserva, só enquanto `PENDING` (`null` fora disso e quando o
+   * hotel não recebe pelo MP e não há QR emitido):
+   * - `READY`: QR emitido e aberto (`mpPix`); vale mesmo se a conexão cair depois, para o
+   *   hóspede não pagar duas vezes;
+   * - `NEEDS_PAYER`: ainda sem Pix e sem CPF (ou e-mail) guardado: a página pede;
+   * - `FAILED`: o MP não gerou o Pix: "Tentar de novo".
+   */
+  pixState: 'READY' | 'NEEDS_PAYER' | 'FAILED' | null;
+  /** QR (PNG em base64) e copia-e-cola do Pix aberto, com o vencimento (ISO 8601). */
+  mpPix: { qrCode: string; qrCodeBase64: string | null; expiresAt: string | null } | null;
+  /** O cadastro não tem e-mail: o formulário do pagador pede. */
+  needsEmail: boolean;
+  /** Chave manual do hotel: só enquanto `PENDING` e sem QR do MP na tela. */
   pix: {
     key: string;
     keyType: NonNullable<SettingsView['pixKeyType']>;
@@ -73,6 +94,35 @@ export function maskEmail(email: string): string {
   return `${user[0]}***@${host[0] ?? ''}***${suffix}`;
 }
 
+type PixRow = {
+  status: string;
+  qrCode: string | null;
+  qrCodeBase64: string | null;
+  expiresAt: Date | null;
+};
+
+/** Estado do Pix do MP pelas linhas PIX_MP da reserva (mais recente primeiro). */
+function mpPixState(
+  pending: boolean,
+  mode: PaymentMode,
+  rows: PixRow[],
+  hasPayer: boolean,
+): {
+  pixState: PublicReservationView['pixState'];
+  open: (PixRow & { qrCode: string }) | null;
+} {
+  if (!pending) return { pixState: null, open: null };
+  const open = rows.find((p): p is PixRow & { qrCode: string } =>
+    Boolean(p.status === 'PENDING' && p.qrCode),
+  );
+  // QR emitido continua valendo mesmo que a conexão tenha caído (decisão 7 da spec).
+  if (open) return { pixState: 'READY', open };
+  if (mode !== 'MP') return { pixState: null, open: null };
+  // Com pagador guardado, o Pix já devia existir: o MP falhou (ou a criação parou no meio),
+  // e "Tentar de novo" resolve. Sem pagador, a página pede o CPF.
+  return { pixState: hasPayer ? 'FAILED' : 'NEEDS_PAYER', open: null };
+}
+
 /**
  * Reserva do site pelo token, dentro do hotel do slug. Não exige que o hotel ainda aceite
  * reservas pelo site: quem já reservou continua vendo a sua. Hotel suspenso ou restrito dá
@@ -86,6 +136,9 @@ export async function getPublicReservationView(
   const tenantId = await tenantIdBySlug(slug);
   if (!tenantId) return null;
 
+  // Fora da transação da leitura: `getMpAccess` abre a sua.
+  const mpConnected = (await getMpAccess(tenantId)) !== null;
+
   return withTenant(tenantId, async (tx) => {
     const reservation = await tx.reservation.findFirst({
       where: { tenantId, publicToken: token },
@@ -96,7 +149,12 @@ export async function getPublicReservationView(
         depositAmount: true,
         total: true,
         policySnapshot: true,
-        guest: { select: { name: true, email: true } },
+        guest: { select: { name: true, email: true, cpfEnc: true } },
+        payments: {
+          where: { method: 'PIX_MP', kind: 'DEPOSIT' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { status: true, qrCode: true, qrCodeBase64: true, expiresAt: true },
+        },
         stays: {
           orderBy: [{ checkIn: 'asc' }, { id: 'asc' }],
           select: {
@@ -117,6 +175,13 @@ export async function getPublicReservationView(
     if (!isPublicStatus(tenant.status)) return null;
     const settings = await getSettings(tx, tenantId);
     const pending = reservation.status === 'PENDING';
+    const paymentMode = paymentModeOf(mpConnected, settings);
+    const { pixState, open } = mpPixState(
+      pending,
+      paymentMode,
+      reservation.payments,
+      Boolean(reservation.guest.cpfEnc && reservation.guest.email),
+    );
 
     return {
       code: reservation.code,
@@ -140,8 +205,18 @@ export async function getPublicReservationView(
         name: reservation.guest.name,
         email: reservation.guest.email ? maskEmail(reservation.guest.email) : null,
       },
+      paymentMode,
+      pixState,
+      mpPix: open
+        ? {
+            qrCode: open.qrCode,
+            qrCodeBase64: open.qrCodeBase64,
+            expiresAt: open.expiresAt?.toISOString() ?? null,
+          }
+        : null,
+      needsEmail: !reservation.guest.email,
       pix:
-        pending && settings.pixKey && settings.pixKeyType
+        pending && pixState !== 'READY' && settings.pixKey && settings.pixKeyType
           ? {
               key: settings.pixKey,
               keyType: settings.pixKeyType,

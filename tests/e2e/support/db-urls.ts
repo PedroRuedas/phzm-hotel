@@ -8,6 +8,8 @@ export const E2E_DB = 'phzm_e2e';
 /** Mesma senha do projeto de integração: phzm_web é um papel do cluster inteiro. */
 export const E2E_APP_PASSWORD = 'phzm_web_test';
 export const E2E_APP_PORT = 3100;
+/** Chave de cifra (32 bytes em base64) do servidor do E2E; os specs selam tokens com ela. */
+export const E2E_PAYMENTS_KEY = 'ZTJlLWNoYXZlLWRlLXRlc3RlLTMyLWJ5dGVzLW9rISE=';
 
 function withDatabase(url: string, database: string): string {
   const parsed = new URL(url);
