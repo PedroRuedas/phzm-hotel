@@ -8,7 +8,7 @@ import { hotelLiderFloorPlan } from '@/brands/hotel-lider/floor-plan';
 import { addDays, todayIn } from '@/lib/dates';
 import { createPublicReservation } from '@/modules/booking/public-booking';
 import { seedDemo } from '@/modules/demo/seed-demo';
-import { seedLiderInventory } from '@/modules/demo/seed-lider-inventory';
+import { pruneLegacyLiderInventory, seedLiderInventory } from '@/modules/demo/seed-lider-inventory';
 import { PILOT, PILOT_SAMPLE_GUEST_EMAIL, seedPilot } from '@/modules/demo/seed-pilot';
 import { bookDeskReservation } from '@/modules/reservations/desk';
 import { getPublicBrand } from '@/modules/tenants/public-brand';
@@ -297,6 +297,11 @@ describe('seedPilot no slug canônico com o inventário antigo da demo', () => {
       }),
     );
     const beforeRefusal = await counts();
+    // Banco fora desta máquina: a limpeza recusa antes de apagar qualquer coisa.
+    await expect(
+      pruneLegacyLiderInventory(tenant.id, tenant.userId, 'postgres://u:p@db.example.com/phzm'),
+    ).rejects.toThrow(/fora desta máquina/);
+    expect(await counts()).toEqual(beforeRefusal);
     await expect(seedPilot(owner, { ...PILOT, password })).rejects.toThrow(/MIX001/);
     expect(await counts()).toEqual(beforeRefusal);
     for (const sql of [
