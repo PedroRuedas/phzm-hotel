@@ -18,6 +18,13 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-08-fase-3b-mercado-pago-design.md`. Read it fully, especially the section "Decisões depois do builder check", which overrides earlier text. The 3A base is `docs/superpowers/specs/2026-12-07-fase-3a-reserva-direta-design.md`.
 
+**Code base: `main` after PR #1 (3D showcase and staff panel).** This plan was written against commit `1581587` (end of 3A). PR #1 then changed files this plan touches. Start every task from the latest `origin/main`, and re-read these files before editing them:
+- `src/app/(public-booking)/reservar/[tenantSlug]/` (Task 4). `page.tsx` now renders the 3D building showcase (`_components/building-*`, `room-detail-panel.tsx`, `rate-table.tsx`), and `booking-flow.tsx` takes guest options from `_lib/guest-options.ts`. Put the CPF field and the QR display into the existing booking flow and token page. Do not rebuild the page.
+- `src/modules/public-hotel/` is new. It holds the showcase's read model (rooms, rates, floor plan). Public search, booking and pricing still live in `src/modules/booking/`. Keep `paymentMode` there (Task 4), and expose it in `public-hotel` only if the showcase needs it.
+- `src/modules/demo/seed-pilot.ts` (Task 9) now seeds the Hotel Líder inventory through `seed-lider-inventory.ts`. The showcase's floor plan is in `src/brands/hotel-lider/floor-plan.ts`. Add the MP test connection after that step, and keep the seed idempotent.
+- The staff shell (`src/app/(app)/[tenantSlug]/layout.tsx`, `_shell/app-nav.tsx`, `_shell/context-bar.tsx`, `_shell/nav-items.ts`) was redesigned. The bottom bar now always reserves a "Mais" slot. Any new settings entry for the MP connection follows the new `nav-items.ts`.
+- `painel` is now a reserved tenant slug (`src/modules/tenants/slug.ts`).
+
 ## Global Constraints
 
 - **Money:** integer cents everywhere. MP wants reais, so convert only at the client boundary: `transaction_amount = cents / 100`, and compare back with `Math.round(x * 100)`.
