@@ -1,6 +1,11 @@
 import { hotelLiderFloorPlan } from '@/brands/hotel-lider/floor-plan';
 import { addDays, todayIn } from '@/lib/dates';
 import { createPublicReservation } from '@/modules/booking/public-booking';
+import {
+  connectTestAccount,
+  type ConnectDeps,
+  getConnectionView,
+} from '@/modules/payments/connection';
 import { updateTenantSettings } from '@/modules/settings/settings';
 import { withTenant } from '@/server/db/tenant';
 import { type OwnerDb, setTenantBrand } from '@/modules/tenants/brand';
@@ -66,6 +71,7 @@ async function findPilotOwner(ownerDb: OwnerDb, slug: string, email: string) {
 export async function seedPilot(
   ownerDb: OwnerDb,
   options: SeedPilotOptions,
+  deps: Pick<ConnectDeps, 'mp'> = {},
 ): Promise<SeedDemoResult & { brandChanged: boolean }> {
   const { brandKey, ...demo } = options;
   const existing = await findPilotOwner(ownerDb, demo.slug, demo.email);
@@ -90,11 +96,20 @@ export async function seedPilot(
   } else {
     result = await seedDemo(demo);
   }
-  await seedPilotBooking(ownerDb, result.slug, demo);
+  const headers = await signIn(demo.email, demo.password);
+  await seedPilotBooking(ownerDb, result.slug, headers, demo);
   const current = await getPublicBrand(result.slug);
-  if (current?.brand.key === brandKey) return { ...result, brandChanged: false };
-  await setTenantBrand(ownerDb, { tenantSlug: result.slug, brandKey });
-  return { ...result, brandChanged: true };
+  const brandChanged = current?.brand.key !== brandKey;
+  if (brandChanged) await setTenantBrand(ownerDb, { tenantSlug: result.slug, brandKey });
+
+  if (process.env.NODE_ENV !== 'production' && process.env.MP_TEST_ACCESS_TOKEN?.trim()) {
+    const { status } = await getConnectionView(headers, result.slug);
+    if (status !== 'CONNECTED') {
+      await connectTestAccount(headers, result.slug, deps);
+      demo.log?.('Conta de teste do Mercado Pago conectada.');
+    }
+  }
+  return { ...result, brandChanged };
 }
 
 /** Prazo do sinal da reserva de exemplo do piloto: 7 dias. */
@@ -106,9 +121,13 @@ const SAMPLE_HOLD_MS = 7 * 24 * 3600 * 1000;
  * prazo (hold) de 7 dias. Uma reserva do hóspede de exemplo marca que ela já existe: rodar de
  * novo não duplica. No Hotel Líder ela vai para uma categoria da planta (a 1ª).
  */
-async function seedPilotBooking(ownerDb: OwnerDb, slug: string, options: SeedDemoOptions) {
+async function seedPilotBooking(
+  ownerDb: OwnerDb,
+  slug: string,
+  headers: Headers,
+  options: SeedDemoOptions,
+) {
   const log = options.log ?? (() => {});
-  const headers = await signIn(options.email ?? PILOT.email, options.password);
   await updateTenantSettings(headers, slug, { publicBookingEnabled: true, ...PILOT_PIX });
 
   const { rows } = await ownerDb.query<{ id: string; has: boolean }>(
