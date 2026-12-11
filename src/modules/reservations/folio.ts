@@ -14,8 +14,10 @@ import type {
   ReservationStatus,
 } from '@/generated/prisma/enums';
 import { fromDbDate, type LocalDate } from '@/lib/dates';
+import { buildPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
 import { CancellationPolicy } from '@/modules/rates/policy';
 import { NotFoundError } from '@/server/auth/errors';
+import { can } from '@/server/auth/permissions';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
@@ -116,6 +118,9 @@ export interface ReservationFolio {
   holdExpiresAt: Date | null;
   /** `PENDING` ou `EXPIRED`: a recepção pode confirmar o sinal (o serviço confere de novo). */
   canConfirmDeposit: boolean;
+  canCreatePaymentLink: boolean;
+  publicToken: string | null;
+  paymentLink: PaymentLink | null;
   /** Check-in, check-out e no-show válidos agora, pelas regras do serviço (que confere de novo). */
   lifecycle: FolioLifecycle;
 }
@@ -187,7 +192,7 @@ export async function getReservationFolio(
   rawCode: string,
   options: FolioOptions = {},
 ): Promise<ReservationFolio> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  const { tenantId, role } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
   const code = rawCode.trim().toUpperCase();
   if (!CODE.test(code)) throw new NotFoundError();
   return withTenant(tenantId, async (tx) => {
@@ -203,6 +208,7 @@ export async function getReservationFolio(
         notes: true,
         policySnapshot: true,
         depositAmount: true,
+        publicToken: true,
         holdExpiresAt: true,
         guest: { select: { name: true, phone: true, email: true } },
         stays: {
@@ -251,10 +257,12 @@ export async function getReservationFolio(
       },
     });
     if (!r) throw new NotFoundError();
-    const tenant = await tx.tenant.findFirst({
+    const tenant = await tx.tenant.findUniqueOrThrow({
       where: { id: tenantId },
-      select: { timezone: true },
+      select: { timezone: true, name: true },
     });
+    const canCreatePaymentLink = r.status === 'PENDING' && can(role, 'reservations.write');
+    const publicToken = canCreatePaymentLink ? r.publicToken || null : null;
     const policy = CancellationPolicy.safeParse(r.policySnapshot);
     const facts = await lifecycleFacts(tx, {
       tenantId,
@@ -289,7 +297,7 @@ export async function getReservationFolio(
       createdAt: r.createdAt,
       cancelledAt: r.cancelledAt,
       notes: r.notes,
-      timezone: tenant?.timezone ?? 'America/Sao_Paulo',
+      timezone: tenant.timezone,
       guest: r.guest,
       policy: policy.success ? policy.data : null,
       stays: r.stays.map((s) => ({
@@ -332,6 +340,15 @@ export async function getReservationFolio(
       depositAmount: r.depositAmount,
       holdExpiresAt: r.holdExpiresAt,
       canConfirmDeposit: r.status === 'PENDING' || r.status === 'EXPIRED',
+      canCreatePaymentLink,
+      publicToken,
+      paymentLink: publicToken
+        ? buildPaymentLink(tenantSlug, publicToken, {
+            code: r.code,
+            hotelName: tenant.name,
+            phone: r.guest.phone,
+          })
+        : null,
       lifecycle: {
         canCheckIn: checkInRefusal === null,
         canCheckOut,

@@ -2,6 +2,7 @@
 
 import type { ActionResult, ActionState } from '@/lib/action-result';
 import { formatBRL } from '@/lib/money';
+import { createPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
 import {
   approveRefund,
   refundOrphan,
@@ -11,7 +12,9 @@ import {
   type ManualRefundInput,
 } from '@/modules/reservations/refunds';
 
+import type { Guarded } from '../../_lib/member-action';
 import { FormReader } from '../../_lib/settings-action';
+import { readReservationId, runDeskAction } from '../_lib/desk-action';
 import { readApproveRefund, readRejectRefund, runRefundAction } from '../_lib/refund-action';
 
 export async function approveRefundAction(
@@ -90,4 +93,14 @@ export async function refundOrphanAction(
   return result.ok
     ? { ok: true, at: result.at, message: 'Acompanhe o estorno do Pix na ficha.' }
     : result;
+}
+
+export async function createPaymentLinkAction(
+  tenantSlug: string,
+  _prev: Guarded<PaymentLink> | null,
+  form: FormData,
+): Promise<Guarded<PaymentLink>> {
+  return runDeskAction(tenantSlug, 'reservas', (h) =>
+    createPaymentLink(h, tenantSlug, readReservationId(form)),
+  );
 }

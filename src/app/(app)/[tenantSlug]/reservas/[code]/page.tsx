@@ -19,6 +19,7 @@ import { CHANNEL, nothingOwed, owedFor, shortDate } from '../../mapa/labels';
 import { dateTimeIn, refundMethodOptions } from '../_lib/labels';
 import { describePolicy } from '../_lib/policy-text';
 import { FolioActions } from './folio-actions';
+import { PaymentLinkCard } from './payment-link-card';
 import { PaymentsSection } from './payments-section';
 import { RefundRequests } from './refund-requests';
 import { StaysSection } from './stays-section';
@@ -180,6 +181,14 @@ export default async function ReservationFolioPage({
                 : null
             }
             lifecycle={{ ...folio.lifecycle, paid: Math.max(paid, 0) }}
+          />
+        ) : null}
+        {folio.canCreatePaymentLink ? (
+          <PaymentLinkCard
+            key={folio.id}
+            tenantSlug={tenantSlug}
+            reservationId={folio.id}
+            initialLink={folio.paymentLink}
           />
         ) : null}
         {canWrite && folio.lifecycle.checkInHint ? (

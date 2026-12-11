@@ -11,7 +11,7 @@ vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { UnauthorizedError } from '@/server/auth/errors';
-import { can } from '@/server/auth/permissions';
+import { can, type Role } from '@/server/auth/permissions';
 import { db } from '@/server/db/client';
 
 import { signInHeaders } from '../setup/auth';
@@ -217,6 +217,7 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
   const { role, permission, denied } = MODULES[name];
   const shape = SHAPES[MODULES[name].shape];
   let deniedHeaders: Headers;
+  let housekeepingHeaders: Headers;
   let auditBefore: number;
 
   /** Audit do hotel e convites para o e-mail do formulário: recusa não grava nenhum. */
@@ -241,16 +242,20 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
       hotelName: `Pousada ${tag}`,
       slug,
     });
-    const email = `actions-auth-denied-${safeName}-${tag}@example.com`;
-    const res = await getAuth().api.signUpEmail({
-      body: { name: 'Sem permissão', email, password: PASSWORD },
-    });
-    await owner.query(
-      `insert into member (id, organization_id, user_id, role, created_at)
-       values (gen_random_uuid(), $1, $2, $3, now())`,
-      [tenantId, res.user.id, role],
-    );
-    deniedHeaders = await signInHeaders(email, PASSWORD);
+    async function headersFor(memberRole: Role) {
+      const email = `actions-auth-${memberRole}-${safeName}-${tag}@example.com`;
+      const res = await getAuth().api.signUpEmail({
+        body: { name: 'Sem permissão', email, password: PASSWORD },
+      });
+      await owner.query(
+        `insert into member (id, organization_id, user_id, role, created_at)
+         values (gen_random_uuid(), $1, $2, $3, now())`,
+        [tenantId, res.user.id, memberRole],
+      );
+      return signInHeaders(email, PASSWORD);
+    }
+    deniedHeaders = await headersFor(role);
+    if (name === 'reservas/[code]') housekeepingHeaders = await headersFor('housekeeping');
     auditBefore = (await writes()).audit;
   });
 
@@ -290,9 +295,23 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
     requestHeaders = deniedHeaders;
     const before = await writes();
     for (const [key, action] of await actionsOf(name)) {
+      if (name === 'reservas/[code]' && key === 'createPaymentLinkAction') continue;
       const result = await action(slug, shape.prev, plausibleForm());
       expect(shape.refusedResult(result, denied), `${key}: ${JSON.stringify(result)}`).toBe(true);
     }
     expect(await writes()).toEqual({ ...before, audit: auditBefore });
   });
+
+  if (name === 'reservas/[code]') {
+    it('createPaymentLinkAction recusa a governança sem gravar audit', async () => {
+      requestHeaders = housekeepingHeaders;
+      const actions = new Map(await actionsOf(name));
+      const action = actions.get('createPaymentLinkAction');
+      expect(action).toBeTypeOf('function');
+      const before = await writes();
+      const result = await action!(slug, shape.prev, plausibleForm());
+      expect(shape.refusedResult(result, NO_RESERVATIONS)).toBe(true);
+      expect(await writes()).toEqual(before);
+    });
+  }
 });
