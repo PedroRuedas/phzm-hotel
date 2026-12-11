@@ -15,12 +15,13 @@ import type { PaymentMethod } from '@/generated/prisma/enums';
 import { formatBRL } from '@/lib/money';
 
 import { cancelFromFolioAction } from '../actions';
-import { refundMethodOptions } from '../_lib/labels';
+import type { RefundMethodChoice } from '../_lib/labels';
 
 const FIELDS = ['reason', 'refundMethod'] as const;
 
 export interface CancelQuote {
   paid: number;
+  methods: RefundMethodChoice;
   refund: { amount: number; pct: number; free: boolean };
 }
 
@@ -47,7 +48,6 @@ export function CancelWithRefundForm({
   summary,
   quotes,
   canApprove,
-  defaultMethod,
   onDone,
 }: {
   tenantSlug: string;
@@ -56,16 +56,21 @@ export function CancelWithRefundForm({
   /** Prévias pelo hóspede e pelo hotel. */
   quotes: { guest: CancelQuote; hotel: CancelQuote };
   canApprove: boolean;
-  defaultMethod: PaymentMethod | null;
   onDone: () => void;
 }) {
   const [byHotel, setByHotel] = useState(false);
+  const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>();
   const { pending, fieldErrors, formAlert, formProps } = useActionForm(
     cancelFromFolioAction.bind(null, tenantSlug),
     { fields: FIELDS, onSuccess: onDone },
   );
   const quote = byHotel ? quotes.hotel : quotes.guest;
   const refund = quote.refund.amount;
+  const { options, defaultMethod } = quote.methods;
+  const method =
+    selectedMethod && options.some((option) => option.value === selectedMethod)
+      ? selectedMethod
+      : defaultMethod;
   // O valor mudou desde que a ficha abriu (virou o dia, entrou um pagamento): recarrega as
   // prévias do servidor; o alerta diz o valor novo e a pessoa confirma de novo.
   const router = useRouter();
@@ -124,9 +129,14 @@ export function CancelWithRefundForm({
         <SelectField
           label="Forma do estorno"
           name="refundMethod"
-          defaultValue={defaultMethod ?? 'PIX_MANUAL'}
-          options={refundMethodOptions(defaultMethod)}
-          description="O estorno fica registrado aqui; a devolução do dinheiro ao hóspede é feita por vocês."
+          value={method}
+          onChange={(event) => setSelectedMethod(event.currentTarget.value as PaymentMethod)}
+          options={options}
+          description={
+            method === 'PIX_MP'
+              ? 'Acompanhe o estorno pelo Mercado Pago na ficha.'
+              : 'O estorno fica registrado na ficha. Faça a devolução ao hóspede.'
+          }
           error={fieldErrors.refundMethod}
         />
       ) : null}

@@ -75,6 +75,7 @@ export async function cancelOpenPix(
       where: {
         tenantId,
         method: 'PIX_MP',
+        kind: { not: 'REFUND' },
         status: 'PENDING',
         ...(opts.reservationId ? { reservationId: opts.reservationId } : {}),
       },
@@ -105,7 +106,7 @@ export async function cancelOpenPix(
     const changed = await withTenant(tenantId, async (tx) => {
       await lockReservation(tx, tenantId, payment.reservationId);
       const { count } = await tx.payment.updateMany({
-        where: { id: payment.id, tenantId, status: 'PENDING' },
+        where: { id: payment.id, tenantId, kind: { not: 'REFUND' }, status: 'PENDING' },
         data: {
           status: 'EXPIRED',
           ...(outcome.providerStatus ? { providerStatus: outcome.providerStatus } : {}),

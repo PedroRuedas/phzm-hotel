@@ -173,6 +173,8 @@ function plausibleForm(): FormData {
     'reservationId',
     'blockId',
     'requestId',
+    'refundPaymentId',
+    'paymentId',
   ]) {
     form.set(key, id);
   }
@@ -200,6 +202,7 @@ function plausibleForm(): FormData {
   form.set('stays.0.adults', '2');
   form.set('stays.0.children', '0');
   form.set('method', 'CASH');
+  form.set('expectedAmount', '3000');
   form.set('code', 'ABC234');
   return form;
 }

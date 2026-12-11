@@ -626,17 +626,27 @@ model Payment {
   orphan            Boolean       @default(false)
   /// Para linhas kind=REFUND: o pagamento original.
   refundOfPaymentId String?       @map("refund_of_payment_id") @db.Uuid
+  /// Tentativa recusada que foi substituída por este estorno.
+  retryOfRefundId   String?       @map("retry_of_refund_id") @db.Uuid
+  /// Primeiro envio ao MP, que pode ter sido aceito mesmo sem resposta.
+  refundSubmittedAt DateTime?     @map("refund_submitted_at") @db.Timestamptz(3)
+  lastError         String?       @map("last_error")
+  /// Nos estornos, início da execução em curso (concorrência com a varredura).
   lastSyncedAt      DateTime?     @map("last_synced_at") @db.Timestamptz(3)
 
   tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
   refundOf    Payment?    @relation("PaymentRefunds", fields: [tenantId, refundOfPaymentId], references: [tenantId, id], onDelete: Restrict)
   refunds     Payment[]   @relation("PaymentRefunds")
+  retryOf     Payment?    @relation("RefundRetries", fields: [tenantId, retryOfRefundId], references: [tenantId, id], onDelete: Restrict)
+  replacement Payment?    @relation("RefundRetries")
 
   /// Único por hotel, não global: um unique global deixaria um hotel descobrir (pelo
   /// 23505) que um id do provedor existe em outro.
   @@unique([tenantId, providerPaymentId])
   @@unique([tenantId, id])
+  @@unique([tenantId, retryOfRefundId])
+  @@index([tenantId, refundOfPaymentId])
   @@index([tenantId, reservationId])
   @@map("payment")
 }

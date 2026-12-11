@@ -14,6 +14,7 @@ import { MpError, type MpClient, type MpTokens } from './mp/client';
 import { getMpClient } from './mp/get-client';
 
 export type MpAccessDeps = { now?: () => Date; mp?: MpClient };
+type MpAccess = { accessToken: string; mpUserId: string };
 
 /** Renova os tokens que vencem nesta janela (o MP dá 180 dias). */
 export const REFRESH_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
@@ -30,7 +31,7 @@ function reasonCode(reason: string): string {
 export async function getMpAccess(
   tenantId: string,
   deps: MpAccessDeps = {},
-): Promise<{ accessToken: string; mpUserId: string } | null> {
+): Promise<MpAccess | null> {
   const now = (deps.now ?? (() => new Date()))();
   const row = await withTenant(tenantId, (tx) =>
     tx.mpConnection.findFirst({
@@ -49,12 +50,24 @@ export async function getMpAccess(
 /**
  * A conta do hotel precisa ser conectada de novo (token recusado, vencido ou renovação
  * negada). Só sai de `CONNECTED`: uma conexão desconectada continua desconectada.
+ * Com a credencial usada na chamada, um 401 atrasado não invalida um token renovado.
  */
-export async function markNeedsReconnect(tenantId: string, reason: string): Promise<void> {
+export async function markNeedsReconnect(
+  tenantId: string,
+  reason: string,
+  rejectedAccess?: MpAccess,
+): Promise<void> {
   const code = reasonCode(reason);
   await withTenant(tenantId, async (tx) => {
+    const where = { tenantId, status: 'CONNECTED' as const, mpUserId: rejectedAccess?.mpUserId };
+    let accessTokenEnc: string | undefined;
+    if (rejectedAccess) {
+      const current = await tx.mpConnection.findFirst({ where, select: { accessTokenEnc: true } });
+      if (!current || openSecret(current.accessTokenEnc) !== rejectedAccess.accessToken) return;
+      accessTokenEnc = current.accessTokenEnc;
+    }
     const { count } = await tx.mpConnection.updateMany({
-      where: { tenantId, status: 'CONNECTED' },
+      where: { ...where, accessTokenEnc },
       data: { status: 'NEEDS_RECONNECT', lastError: code },
     });
     if (count === 0) return;

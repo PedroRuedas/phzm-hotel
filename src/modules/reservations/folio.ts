@@ -32,6 +32,7 @@ import {
   reservationBalances,
   type ReservationBalance,
 } from './payments';
+import { mpRefundableByPayment, refundableCeiling } from './refunds';
 import { CHANGEABLE, localDate } from './shared';
 
 /** Código como o `generateReservationCode` sorteia (6 caracteres), já em maiúsculas. */
@@ -64,6 +65,11 @@ export interface FolioPayment {
   status: PaymentStatus;
   amount: number;
   createdAt: Date;
+  lastError: string | null;
+  orphanRefundable: number;
+  canRefundOrphan: boolean;
+  canResolveRefund: boolean;
+  canRetryRefund: boolean;
 }
 
 export interface FolioRefundRequest {
@@ -96,6 +102,7 @@ export interface ReservationFolio {
   policy: CancellationPolicy | null;
   stays: FolioStay[];
   payments: FolioPayment[];
+  mpRefundable: number;
   /** Pedidos de reembolso da Recepção, o mais antigo primeiro. */
   refundRequests: FolioRefundRequest[];
   balance: ReservationBalance;
@@ -221,6 +228,10 @@ export async function getReservationFolio(
             status: true,
             amount: true,
             createdAt: true,
+            lastError: true,
+            orphan: true,
+            refundOfPaymentId: true,
+            retryOfRefundId: true,
           },
         },
         refundRequests: {
@@ -256,6 +267,20 @@ export async function getReservationFolio(
     });
     const canCheckOut = checkOutBlocker(facts) === null;
     const checkInRefusal = checkInBlocker(facts);
+    const sources = await mpRefundableByPayment(tx, tenantId, r.id);
+    const amounts = new Map(sources.map((source) => [source.paymentId, source.refundable]));
+    const replaced = new Set(r.payments.map((payment) => payment.retryOfRefundId));
+    const failures = r.payments.filter(
+      (payment) =>
+        payment.kind === 'REFUND' && payment.status === 'REJECTED' && !replaced.has(payment.id),
+    );
+    const failedIds = new Set(failures.map((p) => p.id));
+    const failedSources = new Set(
+      failures.filter((p) => p.method === 'PIX_MP').map((p) => p.refundOfPaymentId),
+    );
+    const ceiling = r.payments.some((payment) => payment.orphan)
+      ? await refundableCeiling(tx, tenantId, r.id)
+      : 0;
     return {
       id: r.id,
       code: r.code,
@@ -279,7 +304,27 @@ export async function getReservationFolio(
         nights: nightsOf(s.priceBreakdown),
         total: s.total,
       })),
-      payments: r.payments,
+      payments: r.payments.map((payment) => {
+        const orphanRefundable = payment.orphan
+          ? Math.min(amounts.get(payment.id) ?? 0, ceiling)
+          : 0;
+        const canResolveRefund = failedIds.has(payment.id);
+        return {
+          id: payment.id,
+          kind: payment.kind,
+          method: payment.method,
+          status: payment.status,
+          amount: payment.amount,
+          createdAt: payment.createdAt,
+          lastError: payment.lastError,
+          orphanRefundable,
+          canRefundOrphan: orphanRefundable > 0 && !failedSources.has(payment.id),
+          canResolveRefund,
+          canRetryRefund:
+            canResolveRefund && payment.method === 'PIX_MP' && payment.refundOfPaymentId !== null,
+        };
+      }),
+      mpRefundable: sources.reduce((total, source) => total + source.refundable, 0),
       refundRequests: r.refundRequests,
       balance: await reservationBalance(tx, tenantId, r.id),
       canPay: PAYABLE.includes(r.status),

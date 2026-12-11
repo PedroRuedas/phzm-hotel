@@ -3,8 +3,8 @@
  * reserva (`policySnapshot`) e do dia do cancelamento NO FUSO DO HOTEL (`todayIn`), pela
  * regra pura `refundFor`. Quando o hotel cancela, devolve 100% do pago.
  *
- * Na 3A o estorno é só registrado: um pagamento `REFUND` `APPROVED` com valor positivo (o
- * saldo já o subtrai) e a forma usada. A devolução do dinheiro é manual.
+ * O Pix do MP gera estornos pendentes com uma origem por linha. O balcão registra
+ * devoluções manuais como aprovadas.
  *
  * Quem tem `refunds.approve` (Dono, Gerente) estorna direto ao cancelar; quem só tem
  * `refunds.request` (Recepção) deixa uma solicitação `PENDING`, e o dinheiro só sai na
@@ -14,17 +14,20 @@
  */
 import { z } from 'zod';
 
+import { Prisma } from '@/generated/prisma/client';
 import type { PaymentMethod, RefundRequestStatus } from '@/generated/prisma/enums';
 import { fromDbDate, todayIn } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 import { recordAudit } from '@/modules/audit/audit';
 import { refundFor } from '@/modules/booking/refund-policy';
+import type { MpAccessDeps } from '@/modules/payments/mp-access';
+import { executeRefunds } from '@/modules/payments/refund-mp';
 import { CANCELLATION_TEMPLATES, CancellationPolicy } from '@/modules/rates/policy';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
-import { ALL_PAYMENT_METHODS, refundMethodFor } from './payment-methods';
+import { ALL_PAYMENT_METHODS, DESK_PAYMENT_METHODS, refundMethodFor } from './payment-methods';
 import { paidByReservation } from './payments';
 import { lockReservation, mapped } from './shared';
 
@@ -48,8 +51,9 @@ export class RefundExceedsPaidError extends Error {
   constructor(
     readonly amount: number,
     readonly paid: number,
+    message = 'O reembolso passa do valor pago nesta reserva. Confira os pagamentos.',
   ) {
-    super('O reembolso passa do valor pago nesta reserva. Confira os pagamentos.');
+    super(message);
     this.name = 'RefundExceedsPaidError';
   }
 }
@@ -61,20 +65,18 @@ export class RefundExceedsPaidError extends Error {
  */
 export class RefundChangedError extends Error {
   readonly code = 'REFUND_CHANGED' as const;
-  constructor(readonly amount: number) {
-    super(
-      amount === 0
-        ? 'Esta reserva não tem mais reembolso. Confira o valor na ficha e confirme de novo.'
-        : `O reembolso desta reserva é de ${formatBRL(amount)}. Confira o valor na ficha e confirme de novo.`,
-    );
+  constructor(
+    readonly amount: number,
+    message = amount === 0
+      ? 'Esta reserva não tem mais reembolso. Confira o valor na ficha e confirme de novo.'
+      : `O reembolso desta reserva é de ${formatBRL(amount)}. Confira o valor na ficha e confirme de novo.`,
+  ) {
+    super(message);
     this.name = 'RefundChangedError';
   }
 }
 
-export interface RefundOptions {
-  /** Relógio injetável: o dia do cancelamento (no fuso do hotel) e o instante da decisão. */
-  now?: () => Date;
-}
+export type RefundOptions = MpAccessDeps;
 
 export interface RefundQuote {
   /** Pago líquido (centavos): aprovados menos estornos; nunca negativo. */
@@ -128,26 +130,84 @@ export async function quoteRefund(
     cancelledOn: today,
     byHotel,
   });
-  return { paid, refund, policyUnreadable: !parsed.success };
+  const ceiling = await refundableCeiling(tx, tenantId, reservationId);
+  return {
+    paid,
+    refund: { ...refund, amount: Math.min(refund.amount, ceiling) },
+    policyUnreadable: !parsed.success,
+  };
 }
 
-/** Forma padrão do estorno desta reserva (a do maior pagamento aprovado). */
-async function defaultMethod(
+interface MpRefundablePayment {
+  paymentId: string;
+  providerPaymentId: string;
+  providerAccountId: string | null;
+  refundable: number;
+}
+
+function mpRefundableQuery(tenantId: string, filter: Prisma.Sql) {
+  return Prisma.sql`
+    select p.id as "paymentId", p.provider_payment_id as "providerPaymentId",
+           p.provider_account_id as "providerAccountId",
+           (p.amount - coalesce(used.amount, 0))::int as refundable
+      from payment p
+      left join lateral (
+        select sum(r.amount) as amount from payment r
+         where r.tenant_id = p.tenant_id and r.refund_of_payment_id = p.id
+           and r.kind = 'REFUND' and r.status in ('PENDING', 'APPROVED')
+      ) used on true
+     where p.tenant_id = ${tenantId}::uuid and p.status = 'APPROVED'
+       and p.method = 'PIX_MP' and p.kind <> 'REFUND' and p.provider_payment_id is not null
+       and p.amount > coalesce(used.amount, 0) and ${filter}`;
+}
+
+export function mpRefundableByPayment(
   tx: TenantTx,
   tenantId: string,
   reservationId: string,
-): Promise<PaymentMethod> {
-  const payments = await tx.payment.findMany({
-    where: { tenantId, reservationId, status: 'APPROVED' },
-    select: { kind: true, method: true, status: true, amount: true, createdAt: true },
-  });
-  return refundMethodFor(payments) ?? 'PIX_MANUAL';
+): Promise<MpRefundablePayment[]> {
+  return tx.$queryRaw<MpRefundablePayment[]>`
+    ${mpRefundableQuery(tenantId, Prisma.sql`p.reservation_id = ${reservationId}::uuid`)}
+    order by p.created_at desc, p.id desc`;
 }
 
-/**
- * Grava o estorno (`REFUND` `APPROVED`, valor positivo). A reserva já deve estar travada.
- * Recusa (`RefundExceedsPaidError`) se passar do pago líquido. Devolve o id e a forma.
- */
+export async function countRefundableOrphans(
+  headers: Headers,
+  tenantSlug: string,
+): Promise<number> {
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
+  const ceiling = refundCeilingQuery(Prisma.sql`
+    counted.tenant_id = p.tenant_id and counted.reservation_id = p.reservation_id`);
+  const filter = Prisma.sql`p.orphan and (${ceiling}) > 0`;
+  return withTenant(tenantId, async (tx) => {
+    const [row] = await tx.$queryRaw<{ count: number }[]>`
+      select count(*)::int from (${mpRefundableQuery(tenantId, filter)}) pix`;
+    return row?.count ?? 0;
+  });
+}
+
+function refundCeilingQuery(filter: Prisma.Sql) {
+  return Prisma.sql`
+    select greatest(0, coalesce(sum(case when counted.kind = 'REFUND'
+      then -counted.amount else counted.amount end), 0)) as amount
+      from payment counted
+     where ${filter} and (counted.status = 'APPROVED'
+       or (counted.kind = 'REFUND' and counted.status = 'PENDING'))`;
+}
+
+export async function refundableCeiling(
+  tx: TenantTx,
+  tenantId: string,
+  reservationId: string,
+): Promise<number> {
+  const [row] = await tx.$queryRaw<{ amount: bigint }[]>(
+    refundCeilingQuery(Prisma.sql`
+    counted.tenant_id = ${tenantId}::uuid and counted.reservation_id = ${reservationId}::uuid`),
+  );
+  return Number(row?.amount ?? 0);
+}
+
+/** Grava a intenção de estorno. O chamador trava a reserva e executa o MP após o commit. */
 export async function recordRefund(
   tx: TenantTx,
   args: {
@@ -156,25 +216,75 @@ export async function recordRefund(
     userId: string;
     amount: number;
     method?: PaymentMethod;
+    sourcePaymentId?: string;
+    retryOfRefundId?: string;
   },
-): Promise<{ paymentId: string; method: PaymentMethod }> {
-  const { tenantId, reservationId, amount } = args;
-  const paid = (await paidByReservation(tx, tenantId, [reservationId])).get(reservationId) ?? 0;
-  if (amount <= 0 || amount > paid) throw new RefundExceedsPaidError(amount, paid);
-  const method = args.method ?? (await defaultMethod(tx, tenantId, reservationId));
-  const payment = await tx.payment.create({
-    data: {
-      tenantId,
-      reservationId,
-      kind: 'REFUND',
-      method,
+): Promise<{ paymentId: string; method: PaymentMethod; refundPaymentIds: string[] }> {
+  const { tenantId, reservationId, amount, sourcePaymentId, retryOfRefundId } = args;
+  const ceiling = await refundableCeiling(tx, tenantId, reservationId);
+  if (amount <= 0 || amount > ceiling) throw new RefundExceedsPaidError(amount, ceiling);
+
+  const sources =
+    args.method === undefined || args.method === 'PIX_MP' || sourcePaymentId
+      ? await mpRefundableByPayment(tx, tenantId, reservationId)
+      : [];
+  const eligible = sourcePaymentId
+    ? sources.filter((p) => p.paymentId === sourcePaymentId)
+    : sources;
+  const mpRefundable = eligible.reduce((total, source) => total + source.refundable, 0);
+  const method =
+    args.method ??
+    refundMethodFor(
+      await tx.payment.findMany({
+        where: { tenantId, reservationId, status: 'APPROVED', kind: { not: 'REFUND' } },
+        select: { kind: true, method: true, status: true, amount: true, createdAt: true },
+      }),
       amount,
-      status: 'APPROVED',
-      confirmedByUserId: args.userId,
-    },
-    select: { id: true },
-  });
-  return { paymentId: payment.id, method };
+      mpRefundable,
+    );
+
+  if ((method === 'PIX_MP' || sourcePaymentId) && amount > mpRefundable)
+    throw new RefundExceedsPaidError(
+      amount,
+      mpRefundable,
+      'O valor disponível para estorno pelo Mercado Pago mudou. Confira os pagamentos.',
+    );
+
+  const data = {
+    tenantId,
+    reservationId,
+    kind: 'REFUND' as const,
+    method,
+    confirmedByUserId: args.userId,
+    retryOfRefundId,
+  };
+  if (method !== 'PIX_MP') {
+    const { id } = await tx.payment.create({
+      data: { ...data, amount, status: 'APPROVED', refundOfPaymentId: sourcePaymentId },
+      select: { id: true },
+    });
+    return { paymentId: id, method, refundPaymentIds: [] };
+  }
+
+  const refundPaymentIds: string[] = [];
+  let remaining = amount;
+  for (const source of eligible) {
+    const part = Math.min(source.refundable, remaining);
+    const { id } = await tx.payment.create({
+      data: {
+        ...data,
+        amount: part,
+        status: 'PENDING',
+        refundOfPaymentId: source.paymentId,
+        providerAccountId: source.providerAccountId,
+      },
+      select: { id: true },
+    });
+    refundPaymentIds.push(id);
+    remaining -= part;
+    if (remaining === 0) break;
+  }
+  return { paymentId: refundPaymentIds[0]!, method, refundPaymentIds };
 }
 
 const previewInput = z.object({ reservationId: z.uuid(), byHotel: z.boolean().default(false) });
@@ -232,14 +342,14 @@ export async function approveRefund(
   tenantSlug: string,
   rawInput: z.input<typeof approveInput>,
   options: RefundOptions = {},
-): Promise<{ paymentId: string; amount: number }> {
+): Promise<{ paymentId: string; amount: number; method: PaymentMethod }> {
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
   const input = approveInput.parse(rawInput);
   const now = (options.now ?? (() => new Date()))();
-  return mapped(() =>
+  const { refundPaymentIds, ...result } = await mapped(() =>
     withTenant(tenantId, async (tx) => {
       const request = await lockPendingRequest(tx, tenantId, input.requestId);
-      const { paymentId, method } = await recordRefund(tx, {
+      const { paymentId, method, refundPaymentIds } = await recordRefund(tx, {
         tenantId,
         reservationId: request.reservationId,
         userId,
@@ -264,9 +374,11 @@ export async function approveRefund(
           paymentId,
         },
       });
-      return { paymentId, amount: request.amount };
+      return { paymentId, amount: request.amount, method, refundPaymentIds };
     }),
   );
+  await executeRefunds(tenantId, refundPaymentIds, options);
+  return result;
 }
 
 const rejectInput = z.object({
@@ -315,6 +427,150 @@ export async function rejectRefund(
       });
     }),
   );
+}
+
+const retryInput = z.object({ refundPaymentId: z.uuid() });
+const manualInput = retryInput.extend({ method: z.enum(DESK_PAYMENT_METHODS) });
+const orphanInput = z.object({
+  paymentId: z.uuid(),
+  expectedAmount: z.number().int().nonnegative(),
+});
+
+export type RetryRefundInput = z.input<typeof retryInput>;
+export type ManualRefundInput = z.input<typeof manualInput>;
+export type OrphanRefundInput = z.input<typeof orphanInput>;
+
+async function replaceFailedRefund(
+  tx: TenantTx,
+  tenantId: string,
+  userId: string,
+  refundId: string,
+  method: PaymentMethod,
+) {
+  const ref = await tx.payment.findFirst({
+    where: {
+      tenantId,
+      id: refundId,
+      kind: 'REFUND',
+      status: 'REJECTED',
+      ...(method === 'PIX_MP' ? { method: 'PIX_MP' } : {}),
+    },
+    select: { reservationId: true, amount: true, refundOfPaymentId: true },
+  });
+  if (!ref || (method === 'PIX_MP' && !ref.refundOfPaymentId)) throw new NotFoundError();
+  await lockReservation(tx, tenantId, ref.reservationId);
+  const replacement = await tx.payment.findFirst({
+    where: { tenantId, retryOfRefundId: refundId },
+    select: { id: true },
+  });
+  if (replacement) throw new NotFoundError('Este estorno já foi tratado. Atualize a ficha.');
+  const result = await recordRefund(tx, {
+    tenantId,
+    reservationId: ref.reservationId,
+    userId,
+    amount: ref.amount,
+    method,
+    sourcePaymentId: ref.refundOfPaymentId ?? undefined,
+    retryOfRefundId: refundId,
+  });
+  await recordAudit(tx, {
+    actorUserId: userId,
+    action: method === 'PIX_MP' ? 'refund.retried' : 'refund.manual_registered',
+    entity: 'payment',
+    entityId: result.paymentId,
+    metadata: { reservationId: ref.reservationId, refundId, amount: ref.amount, method },
+  });
+  return result;
+}
+
+export async function retryRefund(
+  headers: Headers,
+  tenantSlug: string,
+  rawInput: RetryRefundInput,
+  options: RefundOptions = {},
+): Promise<void> {
+  const { tenantId, userId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
+  const { refundPaymentId } = retryInput.parse(rawInput);
+  const { refundPaymentIds } = await mapped(() =>
+    withTenant(tenantId, (tx) =>
+      replaceFailedRefund(tx, tenantId, userId, refundPaymentId, 'PIX_MP'),
+    ),
+  );
+  await executeRefunds(tenantId, refundPaymentIds, options);
+}
+
+export async function registerManualRefund(
+  headers: Headers,
+  tenantSlug: string,
+  rawInput: ManualRefundInput,
+): Promise<void> {
+  const { tenantId, userId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
+  const { refundPaymentId, method } = manualInput.parse(rawInput);
+  await mapped(() =>
+    withTenant(tenantId, (tx) =>
+      replaceFailedRefund(tx, tenantId, userId, refundPaymentId, method),
+    ),
+  );
+}
+
+export async function refundOrphan(
+  headers: Headers,
+  tenantSlug: string,
+  rawInput: OrphanRefundInput,
+  options: RefundOptions = {},
+): Promise<void> {
+  const { tenantId, userId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
+  const { paymentId, expectedAmount } = orphanInput.parse(rawInput);
+  const { refundPaymentIds } = await mapped(() =>
+    withTenant(tenantId, async (tx) => {
+      const payment = await tx.payment.findFirst({
+        where: {
+          tenantId,
+          id: paymentId,
+          kind: { not: 'REFUND' },
+          status: 'APPROVED',
+          orphan: true,
+          method: 'PIX_MP',
+        },
+        select: { reservationId: true },
+      });
+      if (!payment) throw new NotFoundError();
+      await lockReservation(tx, tenantId, payment.reservationId);
+      const sources = await mpRefundableByPayment(tx, tenantId, payment.reservationId);
+      const sourceAmount =
+        sources.find((source) => source.paymentId === paymentId)?.refundable ?? 0;
+      const ceiling = await refundableCeiling(tx, tenantId, payment.reservationId);
+      const amount = Math.min(sourceAmount, ceiling);
+      if (amount === 0 || amount !== expectedAmount) throw new RefundChangedError(amount);
+      const failed = await tx.payment.findFirst({
+        where: {
+          tenantId,
+          reservationId: payment.reservationId,
+          kind: 'REFUND',
+          method: 'PIX_MP',
+          status: 'REJECTED',
+          refundOfPaymentId: paymentId,
+          replacement: null,
+        },
+        select: { id: true },
+      });
+      if (failed) {
+        throw new RefundChangedError(
+          amount,
+          'Este Pix já tem um estorno recusado. Confira as opções na ficha.',
+        );
+      }
+      return recordRefund(tx, {
+        tenantId,
+        reservationId: payment.reservationId,
+        userId,
+        amount,
+        method: 'PIX_MP',
+        sourcePaymentId: paymentId,
+      });
+    }),
+  );
+  await executeRefunds(tenantId, refundPaymentIds, options);
 }
 
 export interface PendingRefund {

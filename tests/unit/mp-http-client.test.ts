@@ -165,6 +165,19 @@ describe('HttpMpClient: erros e demais chamadas', () => {
     expect(r).toEqual({ id: '42', status: 'approved', amountCents: 2025 });
   });
 
+  it('consulta um estorno específico sem reenviar o POST', async () => {
+    responder = () => json({ id: 42, status: 'pending', amount: 30 });
+    await expect(client.getRefund(TOKEN, '987654', '42')).resolves.toEqual({
+      id: '42',
+      status: 'pending',
+      amountCents: 3000,
+    });
+    expect(calls[0]!.url).toBe('https://api.mercadopago.com/v1/payments/987654/refunds/42');
+    expect(calls[0]!.init.method).toBe('GET');
+    expect(calls[0]!.init.headers['X-Render-In-Process-Refunds']).toBe('true');
+    expect(calls[0]!.init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
   it('me: lê id e nickname', async () => {
     responder = () => json({ id: 777, nickname: 'HOTEL' });
     expect(await client.me(TOKEN)).toEqual({ userId: '777', nickname: 'HOTEL' });

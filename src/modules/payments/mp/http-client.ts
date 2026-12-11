@@ -12,6 +12,7 @@ import {
 
 const BASE_URL = 'https://api.mercadopago.com';
 const TIMEOUT_MS = 8_000;
+const REFUND_HEADERS = { 'X-Render-In-Process-Refunds': 'true' };
 /** O Brasil não tem horário de verão desde 2019; o MP aceita `date_of_expiration` com offset. */
 const BRT_OFFSET_MS = -3 * 3_600_000;
 
@@ -66,6 +67,14 @@ function mapTokens(raw: Json): MpTokens {
     userId: String(raw.user_id),
     publicKey: str(raw.public_key),
     liveMode: raw.live_mode === true,
+  };
+}
+
+function mapRefund(raw: Json): MpRefund {
+  return {
+    id: str(raw.id) ?? '',
+    status: raw.status as MpRefundStatus,
+    amountCents: toCents(raw.amount),
   };
 }
 
@@ -176,13 +185,14 @@ export class HttpMpClient implements MpClient {
   ): Promise<MpRefund> {
     const raw = await this.call('POST', `/v1/payments/${encodeURIComponent(paymentId)}/refunds`, {
       token: accessToken,
-      headers: { 'X-Idempotency-Key': i.idempotencyKey, 'X-Render-In-Process-Refunds': 'true' },
+      headers: { ...REFUND_HEADERS, 'X-Idempotency-Key': i.idempotencyKey },
       body: { amount: reais(i.amountCents) },
     });
-    return {
-      id: String(raw.id),
-      status: raw.status as MpRefundStatus,
-      amountCents: toCents(raw.amount),
-    };
+    return mapRefund(raw);
+  }
+
+  async getRefund(accessToken: string, paymentId: string, refundId: string): Promise<MpRefund> {
+    const path = `/v1/payments/${encodeURIComponent(paymentId)}/refunds/${encodeURIComponent(refundId)}`;
+    return mapRefund(await this.call('GET', path, { token: accessToken, headers: REFUND_HEADERS }));
   }
 }

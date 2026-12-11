@@ -9,12 +9,11 @@ import { SubmitButton } from '@/components/form/submit-button';
 import { TextareaField } from '@/components/form/textarea-field';
 import { useActionForm } from '@/components/form/use-action-form';
 import { Button } from '@/components/ui/button';
-import type { PaymentMethod } from '@/generated/prisma/enums';
 import { formatBRL } from '@/lib/money';
 import type { FolioRefundRequest } from '@/modules/reservations/folio';
 
 import { Overlay, type Surface, surfaceForViewport } from '../../mapa/overlay';
-import { dateTimeIn, refundBasisLabel, refundMethodOptions } from '../_lib/labels';
+import { dateTimeIn, refundBasisLabel, type RefundMethodChoice } from '../_lib/labels';
 import { approveRefundAction, rejectRefundAction } from './actions';
 
 type Panel = { kind: 'approve' | 'reject'; surface: Surface } | null;
@@ -22,12 +21,12 @@ type Panel = { kind: 'approve' | 'reject'; surface: Surface } | null;
 function ApproveForm({
   tenantSlug,
   request,
-  defaultMethod,
+  methods,
   onDone,
 }: {
   tenantSlug: string;
   request: FolioRefundRequest;
-  defaultMethod: PaymentMethod | null;
+  methods: RefundMethodChoice;
   onDone: () => void;
 }) {
   const { pending, fieldErrors, formAlert, formProps } = useActionForm(
@@ -39,15 +38,16 @@ function ApproveForm({
       <p className="text-sm leading-relaxed text-muted-foreground">
         O estorno de{' '}
         <strong className="text-foreground tabular-nums">{formatBRL(request.amount)}</strong> fica
-        registrado na reserva. A devolução do dinheiro ao hóspede é feita por vocês.
+        registrado na reserva.
       </p>
       {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="requestId" value={request.id} />
       <SelectField
         label="Forma do estorno"
         name="method"
-        defaultValue={defaultMethod ?? 'PIX_MANUAL'}
-        options={refundMethodOptions(defaultMethod)}
+        defaultValue={methods.defaultMethod}
+        options={methods.options}
+        description="Nas formas de balcão, faça a devolução ao hóspede."
         error={fieldErrors.method}
       />
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
@@ -117,13 +117,13 @@ export function RefundRequests({
   requests,
   timezone,
   canApprove,
-  defaultMethod,
+  methods,
 }: {
   tenantSlug: string;
   requests: readonly FolioRefundRequest[];
   timezone: string;
   canApprove: boolean;
-  defaultMethod: PaymentMethod | null;
+  methods: RefundMethodChoice;
 }) {
   const [panel, setPanel] = useState<Panel>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
@@ -217,12 +217,7 @@ export function RefundRequests({
           onClose={close}
           returnFocus={returnFocus}
         >
-          <ApproveForm
-            tenantSlug={tenantSlug}
-            request={pending}
-            defaultMethod={defaultMethod}
-            onDone={close}
-          />
+          <ApproveForm tenantSlug={tenantSlug} request={pending} methods={methods} onDone={close} />
         </Overlay>
       ) : null}
       {panel?.kind === 'reject' && pending ? (

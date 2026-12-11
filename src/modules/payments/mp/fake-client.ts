@@ -190,4 +190,12 @@ export class FakeMp implements MpClient {
     if (this.refundedCents(paymentId) >= p.amountCents) this.mutate(paymentId, 'refunded');
     return refund;
   }
+
+  async getRefund(accessToken: string, paymentId: string, refundId: string): Promise<MpRefund> {
+    this.record('getRefund', accessToken, paymentId, refundId);
+    const refund = this.refunds.get(refundId);
+    if (!refund || refund.paymentId !== paymentId)
+      throw new MpError('NOT_FOUND', 404, 'Estorno falso não encontrado.');
+    return refund;
+  }
 }

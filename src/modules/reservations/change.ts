@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { fromDbDate, toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
 import { closeOpenPix } from '@/modules/payments/open-pix';
+import { executeRefunds } from '@/modules/payments/refund-mp';
 import { quoteStay } from '@/modules/rates/quote';
 import { getPricingContext } from '@/modules/rates/rates';
 import { depositFor } from '@/modules/settings/deposit';
@@ -73,7 +74,7 @@ export interface CancelResult {
   /** Reembolso pela política (centavos); 0 sem nada pago ou sem direito. */
   refundAmount: number;
   /** `recorded`: estorno gravado; `requested`: solicitação aguardando aprovação. */
-  refund: 'none' | 'recorded' | 'requested';
+  refund: 'none' | 'recorded' | 'submitted' | 'requested';
 }
 
 export interface MovePreview {
@@ -356,7 +357,7 @@ export async function cancelReservation(
   const { reservationId, reason, byHotel, refundMethod, expectedRefund } =
     cancelInput.parse(rawInput);
   const now = (options.now ?? (() => new Date()))();
-  const result = await mapped(() =>
+  const { refundPaymentIds, ...result } = await mapped(() =>
     withTenant(tenantId, async (tx) => {
       // FOR UPDATE: dois cancelamentos simultâneos se enfileiram; o segundo lê CANCELLED.
       const reservation = await lockReservation(tx, tenantId, reservationId);
@@ -392,19 +393,20 @@ export async function cancelReservation(
 
       let outcome: CancelResult['refund'] = 'none';
       let paymentId: string | null = null;
+      let refundPaymentIds: string[] = [];
       let refundRequestId: string | null = null;
       if (refund.amount > 0) {
         if (can(role, 'refunds.approve')) {
-          paymentId = (
-            await recordRefund(tx, {
-              tenantId,
-              reservationId,
-              userId,
-              amount: refund.amount,
-              ...(refundMethod ? { method: refundMethod } : {}),
-            })
-          ).paymentId;
-          outcome = 'recorded';
+          const recorded = await recordRefund(tx, {
+            tenantId,
+            reservationId,
+            userId,
+            amount: refund.amount,
+            ...(refundMethod ? { method: refundMethod } : {}),
+          });
+          paymentId = recorded.paymentId;
+          refundPaymentIds = recorded.refundPaymentIds;
+          outcome = recorded.method === 'PIX_MP' ? 'submitted' : 'recorded';
         } else if (can(role, 'refunds.request')) {
           refundRequestId = (
             await tx.refundRequest.create({
@@ -460,10 +462,11 @@ export async function cancelReservation(
           },
         });
       }
-      return { refundAmount: refund.amount, refund: outcome };
+      return { refundAmount: refund.amount, refund: outcome, refundPaymentIds };
     }),
   );
   // Depois do commit: o Pix do MP ainda aberto não pode mais ser pago (melhor esforço).
-  await closeOpenPix(tenantId, reservationId, 'reservation_cancelled', userId);
+  await closeOpenPix(tenantId, reservationId, 'reservation_cancelled', userId, options);
+  await executeRefunds(tenantId, refundPaymentIds, options);
   return result;
 }

@@ -7,7 +7,7 @@
  *    perdido, ou o MP não alcança a URL);
  * 3. Pix do MP `EXPIRED`/`REJECTED` localmente nas mesmas 24 h, cujo status no MP ainda não é
  *    final: um Pix encerrado aqui enquanto o MP estava fora do ar ainda pode ser pago lá;
- * 4. estornos `PENDING`: gancho `processRefunds` (preenchido pela Task 7).
+ * 4. estornos `PENDING`: consulta ou envia o estorno com a chave de idempotência local.
  *
  * Um Pix cujo status no MP já é final (`approved`, `rejected`, `cancelled`, `refunded`,
  * `charged_back`) não é consultado de novo: nada mais muda no MP. Isso inclui o `PENDING`
@@ -20,6 +20,7 @@
 import type { OwnerQuery } from '@/server/db/owner';
 import { withTenant } from '@/server/db/tenant';
 
+import { executePendingRefunds } from './refund-mp';
 import { syncMpPayment, type SyncDeps } from './sync';
 import { errorCode } from './webhook';
 
@@ -36,8 +37,7 @@ const MP_FINAL_STATUSES = ['approved', 'rejected', 'cancelled', 'refunded', 'cha
 
 export type SweepDeps = SyncDeps & {
   /**
-   * Estornos `PENDING` do hotel (Task 7 liga o `executeRefund`). Devolve quantos tratou.
-   * Até lá, nada a fazer.
+   * Substitui a varredura de estornos em testes. Devolve quantos tratou.
    */
   processRefunds?: (tenantId: string) => Promise<number>;
 };
@@ -47,13 +47,11 @@ export type SweepResult = {
   events: number;
   /** Pix sincronizados (abertos e encerrados localmente). */
   pix: number;
-  /** Estornos tratados pelo gancho. */
+  /** Estornos tratados. */
   refunds: number;
   /** Hotéis ou itens com erro (ficam para a próxima passada). */
   failed: number;
 };
-
-const noRefunds = async (): Promise<number> => 0;
 
 function logFailure(tenantId: string, step: string, error: unknown): void {
   console.error(
@@ -142,9 +140,16 @@ async function sweepTenant(
     }
   }
 
-  // 4. Estornos pendentes (Task 7).
+  // 4. Estornos pendentes.
   try {
-    result.refunds += await (deps.processRefunds ?? noRefunds)(tenantId);
+    result.refunds += deps.processRefunds
+      ? await deps.processRefunds(tenantId)
+      : await executePendingRefunds(tenantId, deps, (refundId) => {
+          result.failed += 1;
+          console.error(
+            JSON.stringify({ event: 'payments.sweep_failed', tenantId, step: 'refund', refundId }),
+          );
+        });
   } catch (error) {
     result.failed += 1;
     logFailure(tenantId, 'refunds', error);

@@ -33,7 +33,7 @@ export type MpPayment = {
   dateOfExpiration: Date | null;
 };
 
-export type MpRefundStatus = 'approved' | 'in_process' | 'rejected' | 'cancelled';
+export type MpRefundStatus = 'approved' | 'pending' | 'in_process' | 'rejected' | 'cancelled';
 
 export type MpRefund = { id: string; status: MpRefundStatus; amountCents: number };
 
@@ -73,4 +73,5 @@ export interface MpClient {
     paymentId: string,
     i: { idempotencyKey: string; amountCents: number },
   ): Promise<MpRefund>;
+  getRefund(accessToken: string, paymentId: string, refundId: string): Promise<MpRefund>;
 }

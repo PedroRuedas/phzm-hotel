@@ -5,7 +5,6 @@ import { useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 
-import type { PaymentMethod } from '@/generated/prisma/enums';
 import type { LocalDate } from '@/lib/dates';
 
 import { Overlay, type Surface, surfaceForViewport } from '../../mapa/overlay';
@@ -43,7 +42,6 @@ export function FolioActions({
   cancel: {
     quotes: { guest: CancelQuote; hotel: CancelQuote };
     canApprove: boolean;
-    defaultMethod: PaymentMethod | null;
   } | null;
   /** Presente quando o sinal pode ser confirmado (reserva aguardando sinal ou expirada). */
   deposit: { amount: number; expired: boolean } | null;
@@ -216,7 +214,6 @@ export function FolioActions({
             summary={summary}
             quotes={cancel.quotes}
             canApprove={cancel.canApprove}
-            defaultMethod={cancel.defaultMethod}
             onDone={close}
           />
         </Overlay>

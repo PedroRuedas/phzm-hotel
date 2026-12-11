@@ -27,11 +27,14 @@ export function nightsLabel(n: number): string {
 /** Depois de cancelar: o que aconteceu com o dinheiro do hóspede. */
 export function cancelledMessage(result: {
   refundAmount: number;
-  refund: 'none' | 'recorded' | 'requested';
+  refund: 'none' | 'recorded' | 'submitted' | 'requested';
 }): string {
   const amount = formatBRL(result.refundAmount);
   if (result.refund === 'recorded') {
     return `Reserva cancelada. Estorno de ${amount} registrado: lembre de devolver o valor ao hóspede.`;
+  }
+  if (result.refund === 'submitted') {
+    return `Reserva cancelada. Acompanhe o estorno de ${amount} pelo Mercado Pago na ficha.`;
   }
   if (result.refund === 'requested') {
     return `Reserva cancelada e quartos liberados. O reembolso de ${amount} foi pedido e aguarda a aprovação do gerente ou do dono.`;
