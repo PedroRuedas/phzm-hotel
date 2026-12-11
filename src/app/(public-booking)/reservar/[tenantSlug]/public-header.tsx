@@ -28,65 +28,88 @@ export function PublicHeader({
   compact?: boolean;
 }) {
   return (
-    <header className="relative overflow-hidden bg-sidebar text-sidebar-foreground">
-      {/* Halo discreto do acento da marca, como no login do hotel. */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -top-40 left-1/2 size-[36rem] -translate-x-1/2 rounded-full bg-[radial-gradient(closest-side,var(--sidebar-primary),transparent)] opacity-[0.14]"
-      />
+    <header className="relative overflow-hidden border-b border-sidebar-border bg-sidebar text-sidebar-foreground">
+      {!compact && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-3/5 bg-[radial-gradient(ellipse_at_top_right,var(--sidebar-accent),transparent_72%)]"
+        />
+      )}
       <div
         className={cn(
-          'relative mx-auto flex w-full max-w-5xl flex-col items-center gap-4 px-4 text-center sm:px-8',
-          compact ? 'py-6' : 'pt-8 pb-10 sm:pt-12 sm:pb-14',
+          'relative mx-auto w-full px-4 sm:px-8',
+          compact
+            ? 'flex max-w-5xl flex-col items-center gap-3 py-6 text-center'
+            : 'max-w-[88rem] pt-5 pb-12 sm:pt-7 sm:pb-16',
         )}
       >
-        {brand ? (
-          <HotelLogo
-            brand={brand}
-            size={compact ? 'header' : 'compact'}
-            className={cn('rounded-none mix-blend-lighten', compact && 'size-14')}
-          />
-        ) : null}
-        <div className="flex flex-col items-center gap-3">
-          {compact ? null : (
-            <p className="text-xs font-medium tracking-[0.18em] text-sidebar-muted uppercase">
-              Reserva direta
-            </p>
+        {compact ? (
+          brand && (
+            <HotelLogo
+              brand={brand}
+              size="compact"
+              className="size-14 rounded-none mix-blend-lighten"
+            />
+          )
+        ) : (
+          <div className="mb-6 flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-sidebar-border pb-3 sm:mb-8">
+            <div className="flex items-center gap-3">
+              {brand && (
+                <HotelLogo
+                  brand={brand}
+                  size="compact"
+                  className="size-11 rounded-none mix-blend-lighten sm:size-14"
+                />
+              )}
+              <span className="text-xs font-medium tracking-wider text-sidebar-muted uppercase">
+                Reserva direta
+              </span>
+            </div>
+            {tenantSlug && <HotelAreaLink tenantSlug={tenantSlug} />}
+          </div>
+        )}
+        <div
+          className={cn(
+            !compact && 'grid items-end gap-x-12 gap-y-5 sm:grid-cols-[minmax(0,1fr)_auto]',
           )}
-          <Title
-            className={cn(
-              'font-heading font-semibold tracking-tight text-balance',
-              compact ? 'text-xl' : 'text-4xl leading-[1.1] sm:text-5xl',
+        >
+          <div className="grid gap-3">
+            <Title
+              className={cn(
+                'font-heading font-semibold tracking-tight text-balance',
+                compact ? 'text-xl' : 'text-4xl leading-[1.05] sm:text-6xl',
+              )}
+              style={{ fontVariationSettings: '"SOFT" 50' }}
+            >
+              {name}
+            </Title>
+            {description && (
+              <p className="max-w-xl text-base leading-relaxed text-pretty text-sidebar-foreground">
+                {description}
+              </p>
             )}
-            style={{ fontVariationSettings: '"SOFT" 50' }}
-          >
-            {name}
-          </Title>
-          <span aria-hidden="true" className="h-px w-12 bg-sidebar-primary" />
-        </div>
-        {description ? (
-          <p className="max-w-xl text-base leading-relaxed text-pretty text-sidebar-foreground/85">
-            {description}
-          </p>
-        ) : null}
-        {address ? (
-          <p className="flex items-center gap-1.5 text-sm text-sidebar-muted">
-            <MapPin aria-hidden="true" className="size-4 shrink-0" />
-            {address}
-          </p>
-        ) : null}
-        {tenantSlug ? (
-          <div className="flex flex-wrap justify-center gap-2">
+            {address && (
+              <p
+                className={cn(
+                  'flex items-center gap-1.5 text-sm text-sidebar-muted',
+                  compact && 'justify-center',
+                )}
+              >
+                <MapPin aria-hidden="true" className="size-4 shrink-0" />
+                {address}
+              </p>
+            )}
+          </div>
+          {tenantSlug && !compact && (
             <a
               href="#mapa-3d"
-              className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-sidebar-border px-3 text-sm font-medium hover:bg-sidebar-accent"
+              className="inline-flex min-h-11 w-fit items-center gap-3 rounded-lg border border-sidebar-muted/65 px-3 text-sm font-medium hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sidebar-ring motion-safe:transition-colors"
             >
-              Explorar a maquete 3D
+              Explorar apartamentos
               <ArrowDown aria-hidden="true" className="size-4" />
             </a>
-            <HotelAreaLink tenantSlug={tenantSlug} />
-          </div>
-        ) : null}
+          )}
+        </div>
       </div>
     </header>
   );
@@ -96,7 +119,7 @@ export function HotelAreaLink({ tenantSlug }: { tenantSlug: string }) {
   return (
     <Link
       href={`/entrar/${tenantSlug}`}
-      className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-sidebar-border px-3 text-sm font-medium hover:bg-sidebar-accent"
+      className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium text-sidebar-muted hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sidebar-ring motion-safe:transition-colors"
     >
       <KeyRound aria-hidden="true" className="size-4" />
       <span className="hidden sm:inline">Área do hotel</span>

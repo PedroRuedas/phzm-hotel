@@ -4,6 +4,8 @@ import { headers } from 'next/headers';
 import Link from 'next/link';
 import { forbidden, notFound } from 'next/navigation';
 
+import { getHotelFloorPlan } from '@/brands/floor-plan-registry';
+import { isLuxuryRoomType } from '@/components/room-3d/room-variant';
 import { Button } from '@/components/ui/button';
 import { formatBRL } from '@/lib/money';
 import { formatPhone } from '@/lib/phone';
@@ -21,6 +23,7 @@ import { describePolicy } from '../_lib/policy-text';
 import { FolioActions } from './folio-actions';
 import { PaymentsSection } from './payments-section';
 import { RefundRequests } from './refund-requests';
+import { ReservationRoom3D } from './reservation-room-3d';
 import { StaysSection } from './stays-section';
 
 async function loadFolio(tenantSlug: string, code: string): Promise<ReservationFolio> {
@@ -65,6 +68,13 @@ export default async function ReservationFolioPage({
       : null;
   const channel = CHANNEL[folio.channel];
   const ChannelIcon = channel.icon;
+  const floorPlan = getHotelFloorPlan(ctx.tenant.brandKey ?? tenantSlug);
+  const rooms = folio.stays.map(({ id, roomName, roomTypeName }) => ({
+    id,
+    roomName,
+    roomTypeName,
+    premium: isLuxuryRoomType(roomTypeName, floorPlan),
+  }));
   const first = folio.stays[0];
   const summary = first
     ? `Reserva ${folio.code} de ${folio.guest.name}, ${shortDate(first.checkIn)} a ${shortDate(first.checkOut)}`
@@ -95,116 +105,121 @@ export default async function ReservationFolioPage({
         </div>
       </header>
 
-      <section
-        aria-labelledby="resumo"
-        className="flex flex-col gap-5 rounded-2xl bg-card px-5 py-5 sm:px-6"
+      <div
+        className={
+          rooms.length ? 'grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : undefined
+        }
       >
-        <h2 id="resumo" className="sr-only">
-          Resumo financeiro
-        </h2>
-        <dl className="grid grid-cols-3 gap-4">
-          <div className="flex flex-col gap-1">
-            <dt className="text-sm text-muted-foreground">Total</dt>
-            <dd className="text-lg font-semibold tabular-nums sm:text-xl">{formatBRL(total)}</dd>
-          </div>
-          <div className="flex flex-col gap-1">
-            <dt className="text-sm text-muted-foreground">Pago</dt>
-            <dd className="text-lg font-semibold tabular-nums sm:text-xl">{formatBRL(paid)}</dd>
-          </div>
-          <div className="flex flex-col gap-1">
-            <dt className="text-sm text-muted-foreground">Saldo</dt>
-            <dd data-field="balance" className="text-lg font-semibold tabular-nums sm:text-xl">
-              {nothingOwed(folio.status) ? (
-                <span className="text-base font-medium text-muted-foreground">
-                  Sem saldo a receber
-                </span>
-              ) : (
-                formatBRL(owedFor(folio.status, balance))
-              )}
-            </dd>
-          </div>
-        </dl>
-        {folio.status === 'PENDING' ? (
-          <p
-            role="status"
-            className="flex items-start gap-2 rounded-lg border border-warning bg-warning-soft px-3.5 py-3 text-sm"
-          >
-            <Hourglass aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            <span>
-              Aguardando o sinal de{' '}
-              <strong className="tabular-nums">{formatBRL(folio.depositAmount)}</strong>
-              {folio.holdExpiresAt ? (
-                <>
-                  . O quarto fica segurado até{' '}
-                  <strong className="tabular-nums">
-                    {dateTimeIn(folio.holdExpiresAt, folio.timezone)}
-                  </strong>
-                </>
-              ) : null}
-              .
-            </span>
-          </p>
-        ) : null}
-        {balance < 0 ? (
-          <p
-            role="status"
-            className="flex items-start gap-2 rounded-lg border border-warning bg-warning-soft px-3.5 py-3 text-sm"
-          >
-            <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            <span>
-              O hóspede tem <strong className="tabular-nums">{formatBRL(-balance)}</strong> de
-              crédito: foi pago mais que o total. Devolva ou use em consumo.
-            </span>
-          </p>
-        ) : null}
-        {canWrite ? (
-          <FolioActions
-            tenantSlug={tenantSlug}
-            reservationId={folio.id}
-            balance={balance}
-            summary={summary}
-            canPay={folio.canPay}
-            cancel={cancel}
-            deposit={
-              folio.canConfirmDeposit
-                ? { amount: folio.depositAmount, expired: folio.status === 'EXPIRED' }
-                : null
-            }
-            lifecycle={{ ...folio.lifecycle, paid: Math.max(paid, 0) }}
-          />
-        ) : null}
-        {canWrite && folio.lifecycle.checkInHint ? (
-          <p className="text-sm text-muted-foreground">{folio.lifecycle.checkInHint}</p>
-        ) : null}
-        <RefundRequests
-          tenantSlug={tenantSlug}
-          requests={folio.refundRequests}
-          timezone={folio.timezone}
-          canApprove={canApprove}
-          defaultMethod={defaultMethod}
-        />
-        {folio.status === 'EXPIRED' ? (
-          <p className="text-sm text-muted-foreground">
-            Reserva expirada: o prazo do sinal venceu e o quarto foi liberado. Se o sinal chegou
-            depois, confirme o recebimento: ela volta se o quarto ainda estiver livre.
-          </p>
-        ) : folio.status === 'NO_SHOW' ? (
-          <p className="text-sm text-muted-foreground">
-            Hóspede não compareceu: os quartos foram liberados e o que foi pago ficou retido.
-          </p>
-        ) : !folio.canPay && !folio.canCancel ? (
-          <p className="text-sm text-muted-foreground">
-            Reserva cancelada: não aceita pagamentos nem mudanças.
-          </p>
-        ) : null}
-      </section>
-
-      <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="flex min-w-0 flex-col gap-10">
+          <section
+            aria-labelledby="resumo"
+            className="flex flex-col gap-5 rounded-2xl bg-card px-5 py-5 sm:px-6"
+          >
+            <h2 id="resumo" className="sr-only">
+              Resumo financeiro
+            </h2>
+            <dl className="grid grid-cols-3 gap-4">
+              <div className="flex flex-col gap-1">
+                <dt className="text-sm text-muted-foreground">Total</dt>
+                <dd className="text-lg font-semibold tabular-nums sm:text-xl">
+                  {formatBRL(total)}
+                </dd>
+              </div>
+              <div className="flex flex-col gap-1">
+                <dt className="text-sm text-muted-foreground">Pago</dt>
+                <dd className="text-lg font-semibold tabular-nums sm:text-xl">{formatBRL(paid)}</dd>
+              </div>
+              <div className="flex flex-col gap-1">
+                <dt className="text-sm text-muted-foreground">Saldo</dt>
+                <dd data-field="balance" className="text-lg font-semibold tabular-nums sm:text-xl">
+                  {nothingOwed(folio.status) ? (
+                    <span className="text-base font-medium text-muted-foreground">
+                      Sem saldo a receber
+                    </span>
+                  ) : (
+                    formatBRL(owedFor(folio.status, balance))
+                  )}
+                </dd>
+              </div>
+            </dl>
+            {folio.status === 'PENDING' ? (
+              <p
+                role="status"
+                className="flex items-start gap-2 rounded-lg border border-warning bg-warning-soft px-3.5 py-3 text-sm"
+              >
+                <Hourglass aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                <span>
+                  Aguardando o sinal de{' '}
+                  <strong className="tabular-nums">{formatBRL(folio.depositAmount)}</strong>
+                  {folio.holdExpiresAt ? (
+                    <>
+                      . O quarto fica segurado até{' '}
+                      <strong className="tabular-nums">
+                        {dateTimeIn(folio.holdExpiresAt, folio.timezone)}
+                      </strong>
+                    </>
+                  ) : null}
+                  .
+                </span>
+              </p>
+            ) : null}
+            {balance < 0 ? (
+              <p
+                role="status"
+                className="flex items-start gap-2 rounded-lg border border-warning bg-warning-soft px-3.5 py-3 text-sm"
+              >
+                <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                <span>
+                  O hóspede tem <strong className="tabular-nums">{formatBRL(-balance)}</strong> de
+                  crédito: foi pago mais que o total. Devolva ou use em consumo.
+                </span>
+              </p>
+            ) : null}
+            {canWrite ? (
+              <FolioActions
+                tenantSlug={tenantSlug}
+                reservationId={folio.id}
+                balance={balance}
+                summary={summary}
+                canPay={folio.canPay}
+                cancel={cancel}
+                deposit={
+                  folio.canConfirmDeposit
+                    ? { amount: folio.depositAmount, expired: folio.status === 'EXPIRED' }
+                    : null
+                }
+                lifecycle={{ ...folio.lifecycle, paid: Math.max(paid, 0) }}
+              />
+            ) : null}
+            {canWrite && folio.lifecycle.checkInHint ? (
+              <p className="text-sm text-muted-foreground">{folio.lifecycle.checkInHint}</p>
+            ) : null}
+            <RefundRequests
+              tenantSlug={tenantSlug}
+              requests={folio.refundRequests}
+              timezone={folio.timezone}
+              canApprove={canApprove}
+              defaultMethod={defaultMethod}
+            />
+            {folio.status === 'EXPIRED' ? (
+              <p className="text-sm text-muted-foreground">
+                Reserva expirada: o prazo do sinal venceu e o quarto foi liberado. Se o sinal chegou
+                depois, confirme o recebimento: ela volta se o quarto ainda estiver livre.
+              </p>
+            ) : folio.status === 'NO_SHOW' ? (
+              <p className="text-sm text-muted-foreground">
+                Hóspede não compareceu: os quartos foram liberados e o que foi pago ficou retido.
+              </p>
+            ) : !folio.canPay && !folio.canCancel ? (
+              <p className="text-sm text-muted-foreground">
+                Reserva cancelada: não aceita pagamentos nem mudanças.
+              </p>
+            ) : null}
+          </section>
+
           <StaysSection stays={folio.stays} />
           <PaymentsSection payments={folio.payments} timezone={folio.timezone} />
-        </div>
-        <aside className="flex flex-col gap-10">
+
           <section aria-labelledby="hospede" className="flex flex-col gap-3">
             <h2 id="hospede" className="text-xl font-semibold tracking-tight">
               Hóspede
@@ -259,7 +274,8 @@ export default async function ReservationFolioPage({
               <p className="text-sm leading-relaxed whitespace-pre-line">{folio.notes}</p>
             </section>
           ) : null}
-        </aside>
+        </div>
+        <ReservationRoom3D rooms={rooms} />
       </div>
     </div>
   );

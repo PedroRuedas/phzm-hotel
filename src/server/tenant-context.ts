@@ -15,7 +15,14 @@ export interface TenantContext {
   userName: string;
   tenantId: string;
   role: Role;
-  tenant: { slug: string; name: string; status: TenantStatus; trialEndsAt: Date; timezone: string };
+  tenant: {
+    brandKey: string | null;
+    slug: string;
+    name: string;
+    status: TenantStatus;
+    trialEndsAt: Date;
+    timezone: string;
+  };
   hotels: Array<{ slug: string; name: string }>;
   /** Marca do hotel; null (sem marca ou chave desconhecida) usa o tema do Phzm. */
   brand: HotelBrand | null;
@@ -48,15 +55,14 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
     ]);
     if (!tenant)
       throw new Error(`Tenant ${tenantId} sem registro em tenant (cadastro incompleto).`);
-    const { brandKey, ...tenantInfo } = tenant;
     return {
       userId,
       userName: user?.name ?? '',
       tenantId,
       role,
-      tenant: tenantInfo,
+      tenant,
       hotels: hotels.map((h) => ({ slug: h.slug, name: h.name })),
-      brand: getBrand(brandKey),
+      brand: getBrand(tenant.brandKey),
     };
   });
 });

@@ -1,7 +1,8 @@
 import type { FloorDefinition } from '@/brands/floor-plan';
 
-export const ROOM_WIDTH = 3.45;
-export const ROOM_DEPTH = 4.65;
+import { ROOM_DEPTH, ROOM_WIDTH } from '@/components/room-3d/room-geometry';
+
+export { ROOM_DEPTH, ROOM_WIDTH };
 export const CORRIDOR_WIDTH = 2.5;
 export const FLOOR_HEIGHT = 3.05;
 export const LOBBY_LENGTH = 5.8;

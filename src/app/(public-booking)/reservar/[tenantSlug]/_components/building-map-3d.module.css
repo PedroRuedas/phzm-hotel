@@ -1,156 +1,346 @@
-.scene {
-  --map-grid: color-mix(in oklab, var(--foreground) 9%, transparent);
-  position: relative;
+.plans {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
-  align-items: start;
-  gap: 0.75rem;
+  align-content: start;
+  gap: 1rem;
   min-width: 0;
-  padding: 0.8rem;
+}
+
+.board {
+  --paper: color-mix(in oklab, var(--background) 85%, var(--muted));
+  --plot-grid: color-mix(in oklab, var(--foreground) 7%, transparent);
+  --wall: color-mix(in oklab, var(--input) 78%, var(--border));
+  --opening: var(--muted-foreground);
+  --walkway: var(--muted);
+  container-type: inline-size;
+  min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 0.9rem;
-  background-color: var(--muted);
-  background-image:
-    linear-gradient(var(--map-grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--map-grid) 1px, transparent 1px);
-  background-position: center;
-  background-size: 1.4rem 1.4rem;
-}
-
-.floor {
-  min-width: 0;
-  padding: 0.45rem;
-  text-align: center;
-}
-
-.stage {
-  display: grid;
-  justify-items: center;
-  padding-block: 0.85rem;
-}
-
-.platform {
-  display: grid;
-  width: min(100%, 25rem);
-  gap: 0.5rem;
-  padding: 0.5rem;
-  border: 1px solid var(--input);
-  border-radius: 0.65rem;
+  border-radius: 0.875rem;
   background: var(--card);
   color: var(--card-foreground);
-  box-shadow: 0 0.3rem 0.7rem #1113;
 }
 
-.wing,
-.cells {
-  display: grid;
-  gap: 0.28rem;
-}
-
-.cells {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-}
-
-.wing h4 {
-  justify-self: start;
-  padding-inline: 0.12rem;
-}
-
-.corridor {
+.boardHeader,
+.boardMetrics {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+}
+
+.boardHeader {
   justify-content: space-between;
-  gap: 0.3rem;
-  padding: 0.27rem 0.35rem;
-  border: 1px dashed var(--input);
-  border-radius: 0.25rem;
-  background: var(--muted);
-  color: var(--foreground);
-  font-size: 0.71rem;
+  gap: 0.6rem 1rem;
+  padding: 0.8rem 1rem;
+}
+
+.boardMetrics {
+  gap: 0.45rem 0.75rem;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.count,
+.floorLevel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  white-space: nowrap;
+}
+
+.count {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.2rem 0.55rem;
+  background: var(--background);
   font-weight: 600;
 }
 
-.room,
-.key {
-  --room-bg: #ddf4e8;
-  --room-ink: #103d2e;
-  --room-edge: #388268;
+.floorLevel,
+.wingLabel {
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  font-weight: 650;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
 }
 
-.room[data-state='busy'],
-.key[data-state='busy'] {
-  --room-bg: #f4e6e8;
-  --room-ink: #621e2a;
-  --room-edge: #a65966;
-  --room-pattern: repeating-linear-gradient(135deg, transparent 0 5px, #621e2a24 5px 7px);
+.planViewport {
+  position: relative;
+  border-block-start: 1px solid var(--border);
 }
 
-.key[data-state='selected'] {
-  --room-bg: #e6ebff;
-  --room-ink: #222a63;
-  --room-edge: #4353a6;
+.planScroll {
+  overflow-x: auto;
+  padding: 0.85rem 1rem;
+  border-radius: 0 0 0.8rem 0.8rem;
+  background-color: var(--paper);
+  background-image:
+    linear-gradient(var(--plot-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--plot-grid) 1px, transparent 1px);
+  background-size: 1rem 1rem;
+  scrollbar-color: var(--input) var(--paper);
+  scroll-padding-inline: 1rem;
 }
 
-.key[data-state='premium'] {
-  --room-bg: #fbf0d0;
-  --room-ink: #51400f;
-  --room-edge: #85681a;
+.planScroll:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
-.key,
-.roomFace {
+.drawing {
   display: grid;
-  place-content: center;
-  border: 1px solid var(--room-edge);
-  border-radius: 0.3rem;
-  background-color: var(--room-bg);
-  background-image: var(--room-pattern, none);
-  color: var(--room-ink);
+  grid-template-columns: repeat(var(--plan-columns), minmax(3.5rem, 1fr));
+  grid-template-rows: auto minmax(5.5rem, auto) 2.5rem minmax(5.5rem, auto) auto;
+  min-width: calc(var(--plan-columns) * 3.5rem);
 }
 
-.key {
-  width: 1.65rem;
-  height: 1.65rem;
+.wingLabel {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding-block: 0.35rem;
+  white-space: nowrap;
+}
+
+.wingLabel::after {
+  height: 1px;
+  flex: 1;
+  background: var(--border);
+  content: '';
+}
+
+.module,
+.stairs,
+.reception {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  border: 1px solid var(--wall);
+  background: var(--card);
+}
+
+.module[data-facing='upper'],
+.stairs,
+.reception {
+  border-block-start-width: 2px;
+  border-block-end: 0;
+}
+
+.module[data-facing='lower'] {
+  border-block-start: 0;
+  border-block-end-width: 2px;
+}
+
+.module::before {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 20%;
+  height: 0.3rem;
+  border-inline: 1px solid var(--opening);
+  background: linear-gradient(
+    var(--opening) 0 1px,
+    var(--paper) 1px calc(100% - 1px),
+    var(--opening) calc(100% - 1px) 100%
+  );
+  pointer-events: none;
+  content: '';
+}
+
+.module[data-facing='upper']::before {
+  inset-block-start: -2px;
+}
+
+.module[data-facing='lower']::before {
+  inset-block-end: -2px;
+}
+
+.stairs,
+.reception {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem;
+  background: color-mix(in oklab, var(--card) 70%, var(--muted));
+  font-size: 0.6875rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.stairTreads {
+  display: grid;
+  flex: none;
+  width: 1.15rem;
+  height: 3rem;
+  place-items: center;
+  border: 1px solid var(--wall);
+  background: repeating-linear-gradient(to bottom, var(--wall) 0 1px, transparent 1px 5px);
+}
+
+.stairTreads svg {
+  width: 0.85rem;
+  height: 0.85rem;
+  background: var(--card);
+  color: var(--primary);
+}
+
+.reception {
+  gap: 0.6rem;
+  padding-inline: 0.9rem;
+  font-size: 0.75rem;
+}
+
+.reception svg {
+  color: var(--primary);
+}
+
+.reception::before {
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-start: 0.9rem;
+  width: 2.5rem;
+  border-block-start: 2px solid var(--paper);
+  border-block-end: 1px solid var(--opening);
+  content: '';
+}
+
+.corridor {
+  z-index: 1;
+  display: grid;
+  grid-area: 3 / 1 / 4 / -1;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0.7rem;
+  padding-inline: 0.65rem;
+  border: 1px solid var(--wall);
+  border-inline-width: 2px;
+  background: var(--walkway);
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  font-weight: 650;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+}
+
+.corridor::after {
+  border-block-start: 1px dashed var(--wall);
+  content: '';
+}
+
+.scrollHint {
+  display: none;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 1rem;
+  border-block-start: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+/* 17 módulos de 3,5rem mais as margens da prancha do Líder. */
+@container (width < 61.5rem) {
+  .planViewport::after {
+    position: absolute;
+    inset-block: 0 0.75rem;
+    inset-inline-end: 0;
+    width: 1rem;
+    background: linear-gradient(to left, var(--paper), transparent);
+    pointer-events: none;
+    content: '';
+  }
+
+  .planScroll {
+    border-radius: 0;
+  }
+
+  .scrollHint {
+    display: flex;
+  }
 }
 
 .room {
   position: relative;
-  display: grid;
+  display: flex;
+  width: 100%;
   min-width: 0;
-  min-height: 2.75rem;
+  min-height: 3.3rem;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.15rem;
+  padding: 0.3rem;
   cursor: pointer;
-  border-radius: 0.32rem;
-}
-
-.roomFace {
-  align-content: center;
-  padding: 0.18rem;
-  overflow-wrap: anywhere;
-  font-size: 0.78rem;
-  font-weight: 750;
-  line-height: 1;
+  text-align: start;
   font-variant-numeric: tabular-nums;
 }
 
-.room[data-selected] .roomFace {
-  box-shadow: inset 0 0 0 2px #4353a6;
+.module .room {
+  padding-block: 0.65rem 1rem;
 }
 
-.room[data-opposite] .roomFace {
-  border: 2px dashed var(--room-ink);
+.module[data-facing='lower'] .room {
+  padding-block: 1rem 0.65rem;
 }
 
-.room:hover .roomFace,
-.room:focus-visible .roomFace {
-  outline: 2px solid var(--room-ink);
-  outline-offset: 1px;
+.room[data-state='free'] {
+  background: color-mix(in oklab, var(--success-soft) 35%, var(--card));
+}
+
+.room[data-state='busy'] {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--card) 0 5px,
+    color-mix(in oklab, var(--card) 89%, var(--muted-foreground)) 5px 6px
+  );
+}
+
+.room[aria-pressed='true'] {
+  background: color-mix(in oklab, var(--primary) 13%, var(--card));
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+
+.room:hover {
+  outline: 1px solid var(--muted-foreground);
+  outline-offset: -2px;
+}
+
+.room:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -5px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .room {
+    transition:
+      background-color 150ms ease,
+      box-shadow 150ms ease;
+  }
+
+  .planScroll {
+    scroll-behavior: smooth;
+  }
+}
+
+.roomIdentity,
+.roomIcons {
+  display: flex;
+  align-items: center;
+}
+
+.roomIdentity {
+  justify-content: space-between;
+  gap: 0.15rem;
+}
+
+.roomNumber {
+  overflow: hidden;
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.15;
+  text-overflow: ellipsis;
 }
 
 .roomIcons {
-  display: flex;
-  justify-content: center;
-  gap: 0.15rem;
-  margin-block-start: 0.18rem;
+  flex: none;
+  gap: 0.12rem;
+  color: var(--muted-foreground);
 }
 
 .roomIcons svg {
@@ -158,12 +348,104 @@
   height: 0.72rem;
 }
 
-@media (max-width: 30rem) {
-  .scene {
-    padding-inline: 0.35rem;
-  }
+.roomIcons .selectedIcon {
+  color: var(--primary);
+}
 
-  .floor {
-    padding-inline: 0.15rem;
-  }
+.module .premiumIcon {
+  position: absolute;
+  inset-block-start: 0.45rem;
+  inset-inline-end: 0.3rem;
+}
+
+.module[data-facing='lower'] .premiumIcon {
+  inset-block: auto 0.45rem;
+}
+
+.availableDot {
+  display: block;
+  width: 0.4rem;
+  height: 0.4rem;
+  flex: none;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.roomPrice,
+.oppositeBadge {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 0.625rem;
+  font-weight: 550;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oppositeBadge {
+  border: 1px solid var(--border);
+  border-radius: 0.2rem;
+  padding: 0.05rem 0.2rem;
+  background: var(--card);
+  color: var(--card-foreground);
+}
+
+.vacantModule {
+  background: var(--paper);
+}
+
+.door {
+  position: absolute;
+  z-index: 2;
+  inset-block-end: -1px;
+  inset-inline-start: 0.6rem;
+  width: 0.85rem;
+  height: 0.85rem;
+  border: 1px solid var(--opening);
+  border-radius: 0 100% 0 0;
+  border-block-end-color: var(--walkway);
+  pointer-events: none;
+}
+
+.module[data-facing='lower'] .door {
+  inset-block: -1px auto;
+  transform: scaleY(-1);
+}
+
+.genericPlan {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.genericModules {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 5rem), 1fr));
+  gap: 0.4rem;
+}
+
+.genericModules .room {
+  border: 1px solid var(--input);
+  border-radius: 0.375rem;
+  padding-inline: 0.5rem;
+}
+
+.key {
+  display: grid;
+  width: 1.1rem;
+  height: 1.1rem;
+  flex: none;
+  place-items: center;
+  color: var(--muted-foreground);
+}
+
+.key[data-state='free'] {
+  color: var(--success);
+}
+
+.key[data-state='selected'] {
+  color: var(--primary);
 }
