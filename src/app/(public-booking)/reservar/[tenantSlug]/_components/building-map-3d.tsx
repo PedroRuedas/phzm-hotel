@@ -1,12 +1,11 @@
 'use client';
 
-import { Check, CheckCircle2, CircleX, Gem, Layers } from 'lucide-react';
+import { Check, CheckCircle2, CircleX, Gem } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
-import type { FloorDefinition, RoomPosition } from '@/brands/floor-plan';
+import type { FloorDefinition } from '@/brands/floor-plan';
 import { Button } from '@/components/ui/button';
-import { formatBRL } from '@/lib/money';
 import type { PublicRoom, PublicRoomCategory } from '@/modules/public-hotel/public-hotel';
 import type { PublicStay } from '@/modules/public-hotel/stay';
 
@@ -14,7 +13,8 @@ import { stayDate } from '../_lib/format';
 import { roomIdsInCart } from '../_lib/room-choice';
 
 import styles from './building-map-3d.module.css';
-import { RoomDetailPanel, roomStatus, type LocatedRoom } from './room-detail-panel';
+import { FloorPlan2D } from './floor-plan-2d';
+import { RoomDetailPanel, type LocatedRoom } from './room-detail-panel';
 import { useRoomChoice } from './room-choice-context';
 
 const BuildingScene3D = dynamic(
@@ -118,48 +118,6 @@ export function BuildingMap3D({
     ({ room }) => room.available && room.perNight !== null,
   );
 
-  function renderRoom(position: RoomPosition) {
-    const entry = visibleRooms.get(position.number);
-    if (!entry) return null;
-    const { room, category, floor, wing } = entry;
-    const pressed = selection === room.number || inCart.has(room.roomId);
-    const available = room.available && room.perNight !== null;
-    const StatusIcon = available ? CheckCircle2 : CircleX;
-    const price =
-      room.perNight === null
-        ? 'sem tarifa para esta ocupação'
-        : `${formatBRL(room.perNight)} por diária`;
-    return (
-      <button
-        key={room.number}
-        ref={(element) => {
-          if (element) roomButtons.current.set(room.number, element);
-          else roomButtons.current.delete(room.number);
-        }}
-        type="button"
-        className={styles.room}
-        data-state={available ? 'free' : 'busy'}
-        data-selected={pressed || undefined}
-        data-opposite={position.side === 'opposite' || undefined}
-        aria-pressed={pressed}
-        aria-label={`Apartamento ${room.number}, ${floor}, ${wing}, ${category.name}, ${roomStatus(room)}, ${price}${position.note ? `, ${position.note}` : ''}`}
-        onClick={(event) => {
-          trigger.current = event.currentTarget;
-          setSelection(room.number);
-        }}
-      >
-        <span className={styles.roomFace}>
-          <span>{room.number}</span>
-          <span className={styles.roomIcons}>
-            <StatusIcon aria-hidden="true" />
-            {pressed && <Check aria-hidden="true" />}
-            {category.premium && <Gem aria-hidden="true" />}
-          </span>
-        </span>
-      </button>
-    );
-  }
-
   const sheet = !(desktop || is3d);
   const noticeKey = selected && `${selected.room.roomId}/${stay.checkIn}/${stay.checkOut}`;
   // A gaveta do celular prende o foco: fecha para o carrinho (ou a busca) recebê-lo.
@@ -180,62 +138,70 @@ export function BuildingMap3D({
 
   return (
     <section id="mapa-3d" aria-labelledby="mapa-3d-titulo" className="scroll-mt-24">
-      <div className="mb-5 grid gap-2">
+      <div className="mb-5 grid gap-2 sm:mb-6">
         <h2
           id="mapa-3d-titulo"
-          className="flex items-center gap-3 font-heading text-3xl font-semibold tracking-tight sm:text-4xl"
+          className="font-heading text-3xl leading-tight font-semibold tracking-tight sm:text-4xl"
         >
-          <Layers aria-hidden="true" className="size-7 text-primary" /> Mapa dos apartamentos
+          Mapa dos apartamentos
         </h2>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-sm leading-relaxed text-muted-foreground tabular-nums">
           Disponibilidade de {stayDate(stay.checkIn)} a {stayDate(stay.checkOut)}. Selecione um
           apartamento para ver os detalhes.
         </p>
       </div>
-      <div className="rounded-2xl border border-border bg-card p-3 sm:p-5">
-        <div className="mb-4 flex flex-wrap items-end gap-x-4 gap-y-3">
-          <label className="grid gap-1.5 text-sm font-medium">
-            Andar
-            <select
-              className="h-11 rounded-lg border border-input bg-background px-3"
-              aria-label="Andar"
-              value={activeFloor ?? ''}
-              onChange={(event) => {
-                setFloor(event.target.value);
-                setSelection(undefined);
-              }}
-            >
-              <option value="">{floors.length > 2 ? 'Todos' : 'Ambos'}</option>
-              {floors.map((floor) => (
-                <option key={floor.id} value={floor.id}>
-                  {floor.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="grid min-w-0 gap-1.5 text-sm font-medium">
-            Categoria
-            <select
-              className="h-11 max-w-full rounded-lg border border-input bg-background px-3"
-              aria-label="Categoria"
-              value={categoryChoice ?? ''}
-              onChange={(event) => {
-                setCategory(event.target.value || null);
-                setSelection(undefined);
-              }}
-            >
-              <option value="">Todos</option>
-              {categories.map((category) => (
-                <option key={category.name} value={category.name}>
-                  {category.filterLabel}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div role="group" aria-label="Modo de visualização" className="flex flex-wrap gap-1">
+      <div className="rounded-2xl border border-border/80 bg-card">
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-3 border-b border-border/80 px-3 py-3 sm:px-5">
+          <div className="grid min-w-0 flex-1 grid-cols-2 gap-3 sm:flex sm:flex-none sm:items-end sm:gap-4 sm:border-r sm:border-border/80 sm:pr-6">
+            <label className="grid min-w-0 gap-1.5 text-sm font-medium">
+              <span className="text-xs tracking-wider text-muted-foreground uppercase">Andar</span>
+              <select
+                className="h-11 min-w-0 rounded-lg border border-input bg-background px-2 text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:px-3"
+                aria-label="Andar"
+                value={activeFloor ?? ''}
+                onChange={(event) => {
+                  setFloor(event.target.value);
+                  setSelection(undefined);
+                }}
+              >
+                <option value="">{floors.length === 2 ? 'Ambos' : 'Todos'}</option>
+                {floors.map((floor) => (
+                  <option key={floor.id} value={floor.id}>
+                    {floor.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="grid min-w-0 gap-1.5 text-sm font-medium">
+              <span className="text-xs tracking-wider text-muted-foreground uppercase">
+                Categoria
+              </span>
+              <select
+                className="h-11 min-w-0 rounded-lg border border-input bg-background px-2 text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:px-3"
+                aria-label="Categoria"
+                value={categoryChoice ?? ''}
+                onChange={(event) => {
+                  setCategory(event.target.value || null);
+                  setSelection(undefined);
+                }}
+              >
+                <option value="">Todos</option>
+                {categories.map((category) => (
+                  <option key={category.name} value={category.name}>
+                    {category.filterLabel}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div
+            role="group"
+            aria-label="Modo de visualização"
+            className="flex w-full gap-1 rounded-xl border border-border/80 bg-muted p-1 sm:w-auto"
+          >
             <Button
-              className="h-11"
-              variant={is3d ? 'default' : 'outline'}
+              className="h-11 flex-1 px-4 text-sm motion-reduce:transition-none sm:flex-none"
+              variant={is3d ? 'default' : 'ghost'}
               aria-pressed={is3d}
               disabled={reduced || webglUnavailable}
               onClick={() => setMode('3d')}
@@ -243,8 +209,8 @@ export function BuildingMap3D({
               3D
             </Button>
             <Button
-              className="h-11"
-              variant={!is3d ? 'default' : 'outline'}
+              className="h-11 flex-1 px-4 text-sm motion-reduce:transition-none sm:flex-none"
+              variant={!is3d ? 'default' : 'ghost'}
               aria-pressed={!is3d}
               ref={modeButton}
               onClick={() => setMode('2d')}
@@ -253,125 +219,101 @@ export function BuildingMap3D({
             </Button>
           </div>
         </div>
-        {webglUnavailable && (
-          <p role="status" className="mb-4 text-sm text-muted-foreground">
-            Maquete 3D indisponível neste navegador. A planta 2D está ativa.
-          </p>
-        )}
-        <ul aria-label="Legenda do mapa" className="mb-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">
-          {LEGEND.filter(
-            ({ style }) => style !== 'premium' || categories.some(({ premium }) => premium),
-          ).map(({ Icon, label, style }) => (
-            <li key={label} className="flex items-center gap-2">
-              <span className={styles.key} data-state={style}>
-                <Icon aria-hidden="true" className="size-4" />
-              </span>
-              {label}
-            </li>
-          ))}
-        </ul>
-
-        <div
-          className={`grid gap-4 ${selected ? 'lg:grid-cols-[minmax(0,1fr)_18rem]' : 'lg:grid-cols-[minmax(0,1fr)_15rem]'}`}
-        >
-          {is3d ? (
-            <BuildingScene3D
-              floors={floors}
-              rooms={sceneRooms}
-              activeFloor={activeFloor}
-              category={categoryChoice}
-              selected={selected?.room.number}
-              empty={locatedRooms.length === 0}
-              onSelect={setSelection}
-              onBack={() => {
-                setSelection(undefined);
-                modeButton.current?.focus();
-              }}
-              onFallback={fallBackToPlan}
-            />
-          ) : (
-            <div className={styles.scene}>
-              {locatedRooms.length === 0 && (
-                <p className="p-6 text-sm text-muted-foreground">
-                  Nenhum apartamento para estes filtros.
-                </p>
-              )}
-              {visibleFloors.map((floor) => {
-                if (!locatedRooms.some((entry) => entry.floorId === floor.id)) return null;
-                return (
-                  <section key={floor.id} className={styles.floor} aria-label={floor.label}>
-                    <h3 className="font-heading text-xl font-semibold">{floor.label}</h3>
-                    <div className={styles.stage}>
-                      <div className={styles.platform}>
-                        {floor.wings.map((wing) => {
-                          const sectionRooms = wing.rooms.filter(({ number }) =>
-                            visibleRooms.has(number),
-                          );
-                          const regular = sectionRooms.filter(({ side }) => side !== 'opposite');
-                          const opposite = sectionRooms.filter(({ side }) => side === 'opposite');
-                          if (!sectionRooms.length) return null;
-                          return (
-                            <div key={wing.id} className={styles.wing}>
-                              <h4 className="text-xs font-semibold">{wing.label}</h4>
-                              <div className={styles.cells}>{regular.map(renderRoom)}</div>
-                              <div className={styles.corridor}>
-                                <span>Corredor</span>
-                                {wing ===
-                                  floor.wings.find((item) =>
-                                    item.rooms.some(({ number }) => visibleRooms.has(number)),
-                                  ) &&
-                                  floor.landmark && <span>{floor.landmark}</span>}
-                              </div>
-                              {opposite.length > 0 && (
-                                <div className={styles.cells}>{opposite.map(renderRoom)}</div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </section>
-                );
-              })}
-            </div>
+        <div className="p-3 sm:p-5">
+          {webglUnavailable && (
+            <p role="status" className="mb-4 text-sm text-muted-foreground">
+              Maquete 3D indisponível neste navegador. A planta 2D está ativa.
+            </p>
           )}
-          <RoomDetailPanel
-            selected={selected}
-            desktop={desktop || is3d}
-            stay={stay}
-            inCart={selected !== undefined && inCart.has(selected.room.roomId)}
-            cartFull={booking?.cartFull ?? false}
-            notice={notice && notice.key === noticeKey ? notice.message : undefined}
-            next={
-              next
-                ? () => {
-                    setSelection(next.room.number);
-                    if (!is3d) {
-                      trigger.current =
-                        roomButtons.current.get(next.room.number) ?? trigger.current;
-                      if (desktop) trigger.current?.focus();
+          <ul
+            aria-label="Legenda do mapa"
+            className="mb-4 inline-flex max-w-full flex-wrap gap-x-3 gap-y-1.5 rounded-xl border border-border/80 bg-background px-2.5 py-1.5 text-xs font-medium"
+          >
+            {LEGEND.filter(
+              ({ style }) => style !== 'premium' || categories.some(({ premium }) => premium),
+            ).map(({ Icon, label, style }) => (
+              <li key={label} className="flex items-center gap-1">
+                <span className={styles.key} data-state={style}>
+                  <Icon aria-hidden="true" className="size-3.5" />
+                </span>
+                {label}
+              </li>
+            ))}
+          </ul>
+
+          <div
+            className={`grid gap-4 ${is3d && !selected ? 'lg:grid-cols-[minmax(0,1fr)_15rem]' : 'lg:grid-cols-[minmax(0,1fr)_17rem]'}`}
+          >
+            {is3d ? (
+              <BuildingScene3D
+                floors={floors}
+                rooms={sceneRooms}
+                activeFloor={activeFloor}
+                category={categoryChoice}
+                selected={selected?.room.number}
+                empty={locatedRooms.length === 0}
+                onSelect={setSelection}
+                onBack={() => {
+                  setSelection(undefined);
+                  modeButton.current?.focus();
+                }}
+                onFallback={fallBackToPlan}
+              />
+            ) : (
+              <FloorPlan2D
+                floors={visibleFloors}
+                rooms={sceneRooms}
+                visibleRooms={visibleRooms}
+                selected={selected?.room.number}
+                inCart={inCart}
+                onSelect={(number, button) => {
+                  trigger.current = button;
+                  setSelection(number);
+                }}
+                registerRoom={(number, button) => {
+                  if (button) roomButtons.current.set(number, button);
+                  else roomButtons.current.delete(number);
+                }}
+              />
+            )}
+            <RoomDetailPanel
+              selected={selected}
+              desktop={desktop || is3d}
+              stay={stay}
+              inCart={selected !== undefined && inCart.has(selected.room.roomId)}
+              cartFull={booking?.cartFull ?? false}
+              notice={notice && notice.key === noticeKey ? notice.message : undefined}
+              next={
+                next
+                  ? () => {
+                      setSelection(next.room.number);
+                      if (!is3d) {
+                        trigger.current =
+                          roomButtons.current.get(next.room.number) ?? trigger.current;
+                        if (desktop) trigger.current?.focus();
+                      }
                     }
-                  }
-                : undefined
-            }
-            onClose={() => setSelection(undefined)}
-            onChoose={booking ? choose : undefined}
-            onShowCart={
-              booking
-                ? () => {
-                    closeSheetKeepingFocus();
-                    booking.showCart();
-                  }
-                : undefined
-            }
-            returnFocus={() => {
-              if (keepFocus.current) {
-                keepFocus.current = false;
-                return;
+                  : undefined
               }
-              (trigger.current?.isConnected ? trigger.current : modeButton.current)?.focus();
-            }}
-          />
+              onClose={() => setSelection(undefined)}
+              onChoose={booking ? choose : undefined}
+              onShowCart={
+                booking
+                  ? () => {
+                      closeSheetKeepingFocus();
+                      booking.showCart();
+                    }
+                  : undefined
+              }
+              returnFocus={() => {
+                if (keepFocus.current) {
+                  keepFocus.current = false;
+                  return;
+                }
+                (trigger.current?.isConnected ? trigger.current : modeButton.current)?.focus();
+              }}
+            />
+          </div>
         </div>
       </div>
     </section>

@@ -60,7 +60,13 @@ async function hotel(tag: string): Promise<Hotel> {
 
 async function newRoom(
   h: Hotel,
-  overrides: { name?: string; active?: boolean; sortOrder?: number; roomTypeId?: string } = {},
+  overrides: {
+    name?: string;
+    floor?: string;
+    active?: boolean;
+    sortOrder?: number;
+    roomTypeId?: string;
+  } = {},
 ): Promise<string> {
   const { roomTypeId, ...rest } = overrides;
   return (await createRoomAsOwner(owner, h.tenantId, roomTypeId ?? h.roomTypeId, rest)).id;
@@ -214,7 +220,7 @@ describe('getMapView', () => {
     const s2 = await newRoom(h, { name: 'S2', roomTypeId: suite.id });
     const bz = await newRoom(h, { name: 'B-z', sortOrder: 1 });
     const ba = await newRoom(h, { name: 'B-a', sortOrder: 1 });
-    const b0 = await newRoom(h, { name: 'B-0', sortOrder: 0 });
+    const b0 = await newRoom(h, { name: 'B-0', floor: '1', sortOrder: 0 });
     await owner.query(`update room set housekeeping_status = 'DIRTY' where id = $1`, [b0]);
     const view = await getMapView(h.headers, h.slug, { from: day('2036-07-08'), days: 14 });
     expect(view.rooms.map((r) => r.id)).toEqual([b0, ba, bz, s2]);
@@ -222,8 +228,9 @@ describe('getMapView', () => {
       roomTypeId: h.roomTypeId,
       roomTypeName: 'Standard',
       housekeepingStatus: 'DIRTY',
+      floor: '1',
     });
-    expect(view.rooms[3]).toMatchObject({ roomTypeName: 'Suíte' });
+    expect(view.rooms[3]).toMatchObject({ roomTypeName: 'Suíte', floor: null });
   });
 
   it('shows maintenance blocks and the balance net of payments', async () => {

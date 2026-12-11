@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { getArchitecturalLayout } from '@/app/(public-booking)/reservar/[tenantSlug]/_components/architectural-layout';
+import { defaultHotelFloors } from '@/brands/floor-plan';
 import { hotelLiderFloorPlan } from '@/brands/hotel-lider/floor-plan';
 
 describe('planta do Hotel Líder', () => {
@@ -26,5 +28,28 @@ describe('planta do Hotel Líder', () => {
       ['Apto Standard Simples', [18000, 23000, 31000]],
       ['Apto Luxo', [20000, 26000, 33000]],
     ]);
+  });
+
+  it('alinha as escadas e mantém o 33 em frente ao 32, na face da segunda ala', () => {
+    const upper = getArchitecturalLayout(hotelLiderFloorPlan.floors[0]!)!;
+    const ground = getArchitecturalLayout(hotelLiderFloorPlan.floors[1]!)!;
+
+    expect(upper.stairColumn).toBe(8);
+    expect(ground.stairColumn).toBe(upper.stairColumn);
+    expect(upper.columns).toBe(ground.columns);
+    expect(upper.upper).toHaveLength(15);
+    expect(upper.upper[7]).toMatchObject({ position: { number: '16' }, column: 10 });
+    expect(upper.lower).toHaveLength(14);
+    expect(ground.upper[0]).toMatchObject({ position: { number: '32' }, column: 1 });
+    expect(ground.lower[0]).toMatchObject({ position: { number: '33' }, column: 1 });
+    expect(ground.lower[1]).toMatchObject({ position: { number: '46' }, column: 7 });
+    expect(ground.upper).toHaveLength(7);
+    expect(ground.lower).toHaveLength(12);
+    expect(ground.reception).toBe('Recepção / Entrada principal');
+  });
+
+  it('deixa os andares sem desenho cadastrado seguirem pela planta genérica', () => {
+    const [floor] = defaultHotelFloors([{ number: '101', floor: '1' }]);
+    expect(getArchitecturalLayout(floor!)).toBeUndefined();
   });
 });

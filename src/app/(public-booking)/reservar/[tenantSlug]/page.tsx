@@ -68,7 +68,7 @@ export default async function PublicBookingPage({
         description={settings.publicDescription}
         address={settings.addressLine}
       />
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-12 px-4 pb-28 sm:px-8 lg:pb-16">
+      <main className="mx-auto flex w-full max-w-[88rem] flex-1 flex-col gap-10 px-4 pb-28 sm:gap-14 sm:px-8 lg:pb-20">
         <BookingFlow
           tenantSlug={tenantSlug}
           today={hotel.today}

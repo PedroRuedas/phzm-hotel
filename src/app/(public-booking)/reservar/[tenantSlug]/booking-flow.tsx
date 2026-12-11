@@ -369,9 +369,9 @@ function SearchForm({
       aria-label="Buscar quartos"
       onSubmit={onSubmit}
       noValidate
-      className="relative z-10 -mt-6 flex flex-col gap-5 rounded-2xl border border-border bg-card p-5 sm:-mt-8 sm:p-6"
+      className="relative z-10 -mt-6 flex flex-col gap-3 rounded-2xl border border-border/80 bg-card p-4 sm:-mt-8 sm:p-6"
     >
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-[1fr_1fr_1fr_1fr_auto] lg:items-end">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1.15fr)_minmax(0,0.85fr)_minmax(0,0.85fr)_auto] lg:items-end [&_[data-slot=field-label]]:text-xs [&_[data-slot=field-label]]:tracking-wider [&_[data-slot=field-label]]:text-muted-foreground [&_[data-slot=field-label]]:uppercase">
         <TextField
           label="Entrada"
           name="checkIn"
@@ -402,6 +402,7 @@ function SearchForm({
           name="adults"
           options={ADULT_OPTIONS}
           value={query.adults}
+          className="tabular-nums"
           onChange={(e) => {
             const value = e.target.value;
             setQuery((q) => ({ ...q, adults: value }));
@@ -412,6 +413,7 @@ function SearchForm({
           name="children"
           options={CHILD_OPTIONS}
           value={query.children}
+          className="tabular-nums"
           onChange={(e) => {
             const value = e.target.value;
             setQuery((q) => ({ ...q, children: value }));
@@ -421,13 +423,13 @@ function SearchForm({
           pending={searching}
           pendingLabel="Buscando..."
           size="lg"
-          className="col-span-2 w-full lg:col-span-1 lg:h-11 lg:w-auto"
+          className="col-span-2 w-full motion-reduce:transition-none lg:col-span-1 lg:h-11 lg:w-auto"
         >
           <Search aria-hidden="true" />
           Ver quartos
         </SubmitButton>
       </div>
-      <p className="-mt-1 text-sm text-muted-foreground">Pessoas por quarto.</p>
+      <p className="text-sm text-muted-foreground">Pessoas por quarto.</p>
       <p role="status" className="text-sm font-medium empty:hidden">
         {hint}
       </p>
@@ -438,12 +440,12 @@ function SearchForm({
 
 function Welcome() {
   return (
-    <div className="flex flex-col gap-3 rounded-2xl border border-dashed border-border px-6 py-12 text-center">
-      <CalendarDays aria-hidden="true" className="mx-auto size-8 text-primary" />
+    <div className="flex flex-col items-start gap-3 rounded-2xl border border-border/80 bg-card p-5 sm:p-7">
+      <CalendarDays aria-hidden="true" className="size-6 text-primary" />
       <h2 className="font-heading text-2xl font-semibold tracking-tight">
         Escolha as datas da sua estadia
       </h2>
-      <p className="mx-auto max-w-md text-base leading-relaxed text-pretty text-muted-foreground">
+      <p className="max-w-xl text-base leading-relaxed text-pretty text-muted-foreground">
         Mostramos os quartos livres com o preço total, já com as diárias das datas escolhidas. Você
         reserva direto com o hotel e garante com um sinal por Pix.
       </p>
@@ -573,7 +575,7 @@ function RoomTypeCard({
   return (
     <article
       aria-labelledby={titleId}
-      className="overflow-hidden rounded-2xl border border-border bg-card sm:grid sm:grid-cols-[12rem_minmax(0,1fr)]"
+      className="overflow-hidden rounded-2xl border border-border/80 bg-card sm:grid sm:grid-cols-[12rem_minmax(0,1fr)]"
     >
       {photo ? (
         // Fotos são URLs do próprio hotel (sem domínio fixo para o otimizador do Next).
@@ -587,7 +589,7 @@ function RoomTypeCard({
       ) : (
         <div
           aria-hidden="true"
-          className="hidden bg-[radial-gradient(circle_at_30%_20%,color-mix(in_oklch,var(--primary),transparent_82%),transparent_60%)] bg-muted sm:grid sm:place-items-center"
+          className="hidden border-r border-border/80 bg-muted/65 sm:grid sm:place-items-center"
         >
           <BedDouble className="size-10 text-primary/60" />
         </div>
@@ -618,7 +620,10 @@ function RoomTypeCard({
 
         {type.guestPicksUnit && freeUnits.length > 0 ? (
           <div className="flex flex-col gap-2">
-            <label htmlFor={unitId} className="text-sm font-medium">
+            <label
+              htmlFor={unitId}
+              className="text-xs font-medium tracking-wider text-muted-foreground uppercase"
+            >
               Escolha o quarto
             </label>
             <select
@@ -674,7 +679,7 @@ function RoomTypeCard({
                       onClick={() =>
                         onAdd(type, plan, result, type.guestPicksUnit ? chosenUnit : undefined)
                       }
-                      className="w-full shrink-0 sm:w-auto"
+                      className="w-full shrink-0 motion-reduce:transition-none sm:w-auto"
                       aria-label={`${added ? 'Adicionar mais um' : 'Adicionar'}: ${type.name}, ${plan.name}`}
                     >
                       {added ? <Check aria-hidden="true" /> : <Plus aria-hidden="true" />}
@@ -710,7 +715,7 @@ function Cart({
     <section
       id="sua-reserva"
       aria-labelledby="sua-reserva-titulo"
-      className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 sm:p-6"
+      className="flex flex-col gap-4 rounded-2xl border border-border/80 bg-card p-5 sm:p-6"
     >
       <h2
         id="sua-reserva-titulo"
@@ -859,7 +864,7 @@ function GuestForm({
       aria-label="Seus dados"
       onSubmit={onSubmit}
       noValidate
-      className="flex scroll-mt-6 flex-col gap-5 rounded-2xl border border-border bg-card p-5 sm:p-6"
+      className="flex scroll-mt-6 flex-col gap-5 rounded-2xl border border-border/80 bg-card p-5 sm:p-6"
     >
       <div className="flex flex-col gap-1">
         <h2 className="font-heading text-xl font-semibold tracking-tight">Seus dados</h2>
@@ -949,7 +954,12 @@ function GuestForm({
           <PixPageSkeleton />
         </BlockingOverlay>
       ) : null}
-      <SubmitButton pending={pending} pendingLabel="Reservando..." size="lg" className="w-full">
+      <SubmitButton
+        pending={pending}
+        pendingLabel="Reservando..."
+        size="lg"
+        className="w-full motion-reduce:transition-none"
+      >
         Reservar e pagar o sinal
       </SubmitButton>
       <p className="text-center text-sm text-balance text-muted-foreground">
@@ -974,7 +984,7 @@ function MobileCartBar({ count, total }: { count: number; total: number }) {
   return (
     <div
       className={cn(
-        'fixed inset-x-0 bottom-0 z-20 border-t border-border bg-card/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] lg:hidden',
+        'fixed inset-x-0 bottom-0 z-20 border-t border-border bg-card/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)] lg:hidden',
         hidden && 'pointer-events-none translate-y-full',
       )}
       aria-hidden={hidden || undefined}

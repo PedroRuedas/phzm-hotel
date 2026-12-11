@@ -2,6 +2,7 @@ import type { HotelFloorPlan, RoomPosition } from '../floor-plan';
 
 const standard = 'Apto Standard Simples';
 const luxury = 'Apto Luxo';
+const circulation = { columns: 17, stairColumn: 8 };
 
 function evenRooms(first: number, last: number): RoomPosition[] {
   return Array.from({ length: (last - first) / 2 + 1 }, (_, i) => ({
@@ -32,6 +33,7 @@ export const hotelLiderFloorPlan = {
       id: '1',
       label: '1º Andar',
       landmark: 'Escada',
+      architecture: { ...circulation, level: '01', stairLabel: 'Escada para o Térreo' },
       wings: [
         { id: '01', label: 'Ala 01', category: standard, rooms: evenRooms(2, 30) },
         { id: '02', label: 'Ala 02', category: luxury, rooms: evenRooms(68, 94) },
@@ -41,6 +43,12 @@ export const hotelLiderFloorPlan = {
       id: '0',
       label: 'Térreo',
       landmark: 'Recepção / Escada',
+      architecture: {
+        ...circulation,
+        level: '00',
+        stairLabel: 'Escada para o 1º Andar',
+        reception: 'Recepção / Entrada principal',
+      },
       wings: [
         {
           id: '01',

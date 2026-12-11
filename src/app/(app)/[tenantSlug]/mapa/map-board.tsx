@@ -4,12 +4,14 @@ import { CalendarPlus, Lock } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useMemo, useState } from 'react';
 
+import type { HotelFloorPlan } from '@/brands/floor-plan';
 import { Button } from '@/components/ui/button';
 import type { MapBar, MapView } from '@/modules/reservations/map-view';
 
 import type { StayRange } from './_lib/drag-math';
 import { BarDetails } from './bar-details';
 import { BLOCK, shortDate } from './labels';
+import { MapFloorPlan } from './map-floor-plan';
 import { MapGrid } from './map-grid';
 import { MapList } from './map-list';
 import { MoveForm } from './move-dialog';
@@ -43,10 +45,12 @@ export function MapBoard({
   tenantSlug,
   view,
   canWrite,
+  floorPlan,
 }: {
   tenantSlug: string;
   view: MapView;
   canWrite: boolean;
+  floorPlan: HotelFloorPlan | null;
 }) {
   const [panel, setPanel] = useState<Panel | null>(null);
   const [pendingTarget, setPendingTarget] = useState<StayRange | null>(null);
@@ -118,6 +122,14 @@ export function MapBoard({
           onOpen={(bar) => open(bar, 'sheet')}
         />
       </div>
+
+      <MapFloorPlan
+        tenantSlug={tenantSlug}
+        view={view}
+        canWrite={canWrite}
+        plan={floorPlan}
+        referenceDate={firstDay}
+      />
 
       {panel?.kind === 'details' ? (
         <Overlay
