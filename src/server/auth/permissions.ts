@@ -14,6 +14,7 @@ export const ACTIONS = [
   'frontdesk.operate',
   'housekeeping.update',
   'guests.export_delete',
+  'payments.connect',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -30,6 +31,7 @@ export const PERMISSIONS: Record<Action, readonly Role[]> = {
   'frontdesk.operate': ['owner', 'manager', 'front_desk'],
   'housekeeping.update': ['owner', 'manager', 'front_desk', 'housekeeping'],
   'guests.export_delete': ['owner', 'manager'],
+  'payments.connect': ['owner'],
 };
 
 export function can(role: Role, action: Action): boolean {

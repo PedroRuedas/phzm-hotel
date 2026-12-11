@@ -14,8 +14,10 @@ import type {
   ReservationStatus,
 } from '@/generated/prisma/enums';
 import { fromDbDate, type LocalDate } from '@/lib/dates';
+import { buildPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
 import { CancellationPolicy } from '@/modules/rates/policy';
 import { NotFoundError } from '@/server/auth/errors';
+import { can } from '@/server/auth/permissions';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
@@ -32,6 +34,7 @@ import {
   reservationBalances,
   type ReservationBalance,
 } from './payments';
+import { mpRefundableByPayment, refundableCeiling } from './refunds';
 import { CHANGEABLE, localDate } from './shared';
 
 /** Código como o `generateReservationCode` sorteia (6 caracteres), já em maiúsculas. */
@@ -64,6 +67,11 @@ export interface FolioPayment {
   status: PaymentStatus;
   amount: number;
   createdAt: Date;
+  lastError: string | null;
+  orphanRefundable: number;
+  canRefundOrphan: boolean;
+  canResolveRefund: boolean;
+  canRetryRefund: boolean;
 }
 
 export interface FolioRefundRequest {
@@ -96,6 +104,7 @@ export interface ReservationFolio {
   policy: CancellationPolicy | null;
   stays: FolioStay[];
   payments: FolioPayment[];
+  mpRefundable: number;
   /** Pedidos de reembolso da Recepção, o mais antigo primeiro. */
   refundRequests: FolioRefundRequest[];
   balance: ReservationBalance;
@@ -109,6 +118,9 @@ export interface ReservationFolio {
   holdExpiresAt: Date | null;
   /** `PENDING` ou `EXPIRED`: a recepção pode confirmar o sinal (o serviço confere de novo). */
   canConfirmDeposit: boolean;
+  canCreatePaymentLink: boolean;
+  publicToken: string | null;
+  paymentLink: PaymentLink | null;
   /** Check-in, check-out e no-show válidos agora, pelas regras do serviço (que confere de novo). */
   lifecycle: FolioLifecycle;
 }
@@ -180,7 +192,7 @@ export async function getReservationFolio(
   rawCode: string,
   options: FolioOptions = {},
 ): Promise<ReservationFolio> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  const { tenantId, role } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
   const code = rawCode.trim().toUpperCase();
   if (!CODE.test(code)) throw new NotFoundError();
   return withTenant(tenantId, async (tx) => {
@@ -196,6 +208,7 @@ export async function getReservationFolio(
         notes: true,
         policySnapshot: true,
         depositAmount: true,
+        publicToken: true,
         holdExpiresAt: true,
         guest: { select: { name: true, phone: true, email: true } },
         stays: {
@@ -221,6 +234,10 @@ export async function getReservationFolio(
             status: true,
             amount: true,
             createdAt: true,
+            lastError: true,
+            orphan: true,
+            refundOfPaymentId: true,
+            retryOfRefundId: true,
           },
         },
         refundRequests: {
@@ -240,10 +257,12 @@ export async function getReservationFolio(
       },
     });
     if (!r) throw new NotFoundError();
-    const tenant = await tx.tenant.findFirst({
+    const tenant = await tx.tenant.findUniqueOrThrow({
       where: { id: tenantId },
-      select: { timezone: true },
+      select: { timezone: true, name: true },
     });
+    const canCreatePaymentLink = r.status === 'PENDING' && can(role, 'reservations.write');
+    const publicToken = canCreatePaymentLink ? r.publicToken || null : null;
     const policy = CancellationPolicy.safeParse(r.policySnapshot);
     const facts = await lifecycleFacts(tx, {
       tenantId,
@@ -256,6 +275,20 @@ export async function getReservationFolio(
     });
     const canCheckOut = checkOutBlocker(facts) === null;
     const checkInRefusal = checkInBlocker(facts);
+    const sources = await mpRefundableByPayment(tx, tenantId, r.id);
+    const amounts = new Map(sources.map((source) => [source.paymentId, source.refundable]));
+    const replaced = new Set(r.payments.map((payment) => payment.retryOfRefundId));
+    const failures = r.payments.filter(
+      (payment) =>
+        payment.kind === 'REFUND' && payment.status === 'REJECTED' && !replaced.has(payment.id),
+    );
+    const failedIds = new Set(failures.map((p) => p.id));
+    const failedSources = new Set(
+      failures.filter((p) => p.method === 'PIX_MP').map((p) => p.refundOfPaymentId),
+    );
+    const ceiling = r.payments.some((payment) => payment.orphan)
+      ? await refundableCeiling(tx, tenantId, r.id)
+      : 0;
     return {
       id: r.id,
       code: r.code,
@@ -264,7 +297,7 @@ export async function getReservationFolio(
       createdAt: r.createdAt,
       cancelledAt: r.cancelledAt,
       notes: r.notes,
-      timezone: tenant?.timezone ?? 'America/Sao_Paulo',
+      timezone: tenant.timezone,
       guest: r.guest,
       policy: policy.success ? policy.data : null,
       stays: r.stays.map((s) => ({
@@ -279,7 +312,27 @@ export async function getReservationFolio(
         nights: nightsOf(s.priceBreakdown),
         total: s.total,
       })),
-      payments: r.payments,
+      payments: r.payments.map((payment) => {
+        const orphanRefundable = payment.orphan
+          ? Math.min(amounts.get(payment.id) ?? 0, ceiling)
+          : 0;
+        const canResolveRefund = failedIds.has(payment.id);
+        return {
+          id: payment.id,
+          kind: payment.kind,
+          method: payment.method,
+          status: payment.status,
+          amount: payment.amount,
+          createdAt: payment.createdAt,
+          lastError: payment.lastError,
+          orphanRefundable,
+          canRefundOrphan: orphanRefundable > 0 && !failedSources.has(payment.id),
+          canResolveRefund,
+          canRetryRefund:
+            canResolveRefund && payment.method === 'PIX_MP' && payment.refundOfPaymentId !== null,
+        };
+      }),
+      mpRefundable: sources.reduce((total, source) => total + source.refundable, 0),
       refundRequests: r.refundRequests,
       balance: await reservationBalance(tx, tenantId, r.id),
       canPay: PAYABLE.includes(r.status),
@@ -287,6 +340,15 @@ export async function getReservationFolio(
       depositAmount: r.depositAmount,
       holdExpiresAt: r.holdExpiresAt,
       canConfirmDeposit: r.status === 'PENDING' || r.status === 'EXPIRED',
+      canCreatePaymentLink,
+      publicToken,
+      paymentLink: publicToken
+        ? buildPaymentLink(tenantSlug, publicToken, {
+            code: r.code,
+            hotelName: tenant.name,
+            phone: r.guest.phone,
+          })
+        : null,
       lifecycle: {
         canCheckIn: checkInRefusal === null,
         canCheckOut,

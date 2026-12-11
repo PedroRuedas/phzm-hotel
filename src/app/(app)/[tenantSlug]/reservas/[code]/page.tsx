@@ -18,9 +18,10 @@ import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { StatusBadge } from '../../mapa/bar-details';
 import { CHANNEL, nothingOwed, owedFor, shortDate } from '../../mapa/labels';
-import { dateTimeIn } from '../_lib/labels';
+import { dateTimeIn, refundMethodOptions } from '../_lib/labels';
 import { describePolicy } from '../_lib/policy-text';
 import { FolioActions } from './folio-actions';
+import { PaymentLinkCard } from './payment-link-card';
 import { PaymentsSection } from './payments-section';
 import { RefundRequests } from './refund-requests';
 import { ReservationRoom3D } from './reservation-room-3d';
@@ -53,7 +54,10 @@ export default async function ReservationFolioPage({
   const folio = await loadFolio(tenantSlug, code);
   const canWrite = can(ctx.role, 'reservations.write');
   const canApprove = can(ctx.role, 'refunds.approve');
-  const defaultMethod = refundMethodFor(folio.payments);
+  const methodsFor = (amount: number) => ({
+    defaultMethod: refundMethodFor(folio.payments, amount, folio.mpRefundable),
+    options: refundMethodOptions(amount, folio.mpRefundable),
+  });
   // As duas prévias (pelo hóspede e pelo hotel) no dia de hoje do hotel; o serviço recalcula.
   const cancel =
     canWrite && folio.canCancel
@@ -63,7 +67,13 @@ export default async function ReservationFolioPage({
             previewCancellation(h, tenantSlug, { reservationId: folio.id, byHotel: false }),
             previewCancellation(h, tenantSlug, { reservationId: folio.id, byHotel: true }),
           ]);
-          return { quotes: { guest, hotel }, canApprove, defaultMethod };
+          return {
+            quotes: {
+              guest: { ...guest, methods: methodsFor(guest.refund.amount) },
+              hotel: { ...hotel, methods: methodsFor(hotel.refund.amount) },
+            },
+            canApprove,
+          };
         })()
       : null;
   const channel = CHANNEL[folio.channel];
@@ -191,6 +201,14 @@ export default async function ReservationFolioPage({
                 lifecycle={{ ...folio.lifecycle, paid: Math.max(paid, 0) }}
               />
             ) : null}
+            {folio.canCreatePaymentLink ? (
+              <PaymentLinkCard
+                key={folio.id}
+                tenantSlug={tenantSlug}
+                reservationId={folio.id}
+                initialLink={folio.paymentLink}
+              />
+            ) : null}
             {canWrite && folio.lifecycle.checkInHint ? (
               <p className="text-sm text-muted-foreground">{folio.lifecycle.checkInHint}</p>
             ) : null}
@@ -199,7 +217,9 @@ export default async function ReservationFolioPage({
               requests={folio.refundRequests}
               timezone={folio.timezone}
               canApprove={canApprove}
-              defaultMethod={defaultMethod}
+              methods={methodsFor(
+                folio.refundRequests.find((r) => r.status === 'PENDING')?.amount ?? 0,
+              )}
             />
             {folio.status === 'EXPIRED' ? (
               <p className="text-sm text-muted-foreground">
@@ -218,8 +238,14 @@ export default async function ReservationFolioPage({
           </section>
 
           <StaysSection stays={folio.stays} />
-          <PaymentsSection payments={folio.payments} timezone={folio.timezone} />
-
+          <PaymentsSection
+            tenantSlug={tenantSlug}
+            payments={folio.payments}
+            timezone={folio.timezone}
+            canApprove={canApprove}
+          />
+        </div>
+        <aside className="flex flex-col gap-10">
           <section aria-labelledby="hospede" className="flex flex-col gap-3">
             <h2 id="hospede" className="text-xl font-semibold tracking-tight">
               Hóspede
@@ -274,7 +300,7 @@ export default async function ReservationFolioPage({
               <p className="text-sm leading-relaxed whitespace-pre-line">{folio.notes}</p>
             </section>
           ) : null}
-        </div>
+        </aside>
         <ReservationRoom3D rooms={rooms} />
       </div>
     </div>

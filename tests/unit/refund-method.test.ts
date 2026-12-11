@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { nothingOwed, owedFor } from '@/app/(app)/[tenantSlug]/mapa/labels';
-import { refundBasisLabel } from '@/app/(app)/[tenantSlug]/reservas/_lib/labels';
+import {
+  refundBasisLabel,
+  refundMethodOptions,
+} from '@/app/(app)/[tenantSlug]/reservas/_lib/labels';
 import { cancelledMessage } from '@/app/(app)/[tenantSlug]/reservas/_lib/messages';
 import { refundMethodFor } from '@/modules/reservations/payment-methods';
 
@@ -43,26 +46,48 @@ describe('refundMethodFor', () => {
     ).toBe('CASH');
   });
 
-  it('no empate, a do mais antigo; sem pagamento, null', () => {
-    expect(
-      refundMethodFor([
-        {
-          kind: 'BALANCE',
-          method: 'CASH',
-          status: 'APPROVED',
-          amount: 1000,
-          createdAt: at('2030-01-02'),
-        },
-        {
-          kind: 'DEPOSIT',
-          method: 'PIX_MP',
-          status: 'APPROVED',
-          amount: 1000,
-          createdAt: at('2030-01-01'),
-        },
-      ]),
-    ).toBe('PIX_MP');
-    expect(refundMethodFor([])).toBeNull();
+  it('no empate, prefere o mais antigo entre os métodos elegíveis', () => {
+    const payments = [
+      {
+        kind: 'BALANCE',
+        method: 'CASH',
+        status: 'APPROVED',
+        amount: 1000,
+        createdAt: at('2030-01-02'),
+      },
+      {
+        kind: 'DEPOSIT',
+        method: 'PIX_MP',
+        status: 'APPROVED',
+        amount: 1000,
+        createdAt: at('2030-01-01'),
+      },
+    ] as const;
+    expect(refundMethodFor(payments, 1000, 1000)).toBe('PIX_MP');
+    expect(refundMethodFor(payments, 1000, 999)).toBe('CASH');
+    expect(refundMethodFor([])).toBe('PIX_MANUAL');
+  });
+
+  it('oferece PIX_MP se cobrir o valor, inclusive quando o padrão é manual', () => {
+    const payments = [
+      {
+        kind: 'BALANCE',
+        method: 'CASH',
+        status: 'APPROVED',
+        amount: 2000,
+        createdAt: at('2030-01-01'),
+      },
+      {
+        kind: 'DEPOSIT',
+        method: 'PIX_MP',
+        status: 'APPROVED',
+        amount: 1000,
+        createdAt: at('2030-01-02'),
+      },
+    ] as const;
+    expect(refundMethodFor(payments, 1000, 1000)).toBe('CASH');
+    expect(refundMethodOptions(1000, 1000).map((option) => option.value)).toContain('PIX_MP');
+    expect(refundMethodOptions(1001, 1000).map((option) => option.value)).not.toContain('PIX_MP');
   });
 });
 

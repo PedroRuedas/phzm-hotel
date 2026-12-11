@@ -75,6 +75,7 @@ export default async function PublicBookingPage({
           deposit={{ type: settings.depositType, value: settings.depositValue }}
           holdMinutes={settings.siteHoldMinutes}
           whatsappContact={settings.whatsappContact}
+          paymentMode={hotel.paymentMode}
           initial={initial}
         >
           {/* A planta fica dentro do fluxo: "Escolher apartamento" põe a unidade no carrinho. */}

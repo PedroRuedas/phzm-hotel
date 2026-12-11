@@ -24,13 +24,22 @@ interface PaymentLike {
 }
 
 /**
- * Forma padrão do estorno: a do maior pagamento aprovado (estorno não conta); no empate, a
- * do mais antigo. Sem pagamento, `null`. Regra única do serviço e da tela.
+ * O Pix do MP só pode ser estornado quando suas origens cobrem o valor inteiro.
  */
-export function refundMethodFor(payments: readonly PaymentLike[]): PaymentMethod | null {
+export function canRefundViaMp(amount: number, mpRefundable: number): boolean {
+  return amount > 0 && mpRefundable >= amount;
+}
+
+/** Forma do maior pagamento aprovado dentre os métodos disponíveis; no empate, o mais antigo. */
+export function refundMethodFor(
+  payments: readonly PaymentLike[],
+  amount = 0,
+  mpRefundable = 0,
+): PaymentMethod {
   let best: PaymentLike | null = null;
   for (const p of payments) {
     if (p.status !== 'APPROVED' || p.kind === 'REFUND') continue;
+    if (p.method === 'PIX_MP' && !canRefundViaMp(amount, mpRefundable)) continue;
     if (
       !best ||
       p.amount > best.amount ||
@@ -39,5 +48,5 @@ export function refundMethodFor(payments: readonly PaymentLike[]): PaymentMethod
       best = p;
     }
   }
-  return best?.method ?? null;
+  return best?.method ?? 'PIX_MANUAL';
 }

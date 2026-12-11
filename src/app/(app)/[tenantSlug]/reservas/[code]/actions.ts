@@ -2,8 +2,19 @@
 
 import type { ActionResult, ActionState } from '@/lib/action-result';
 import { formatBRL } from '@/lib/money';
-import { approveRefund, rejectRefund } from '@/modules/reservations/refunds';
+import { createPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
+import {
+  approveRefund,
+  refundOrphan,
+  registerManualRefund,
+  rejectRefund,
+  retryRefund,
+  type ManualRefundInput,
+} from '@/modules/reservations/refunds';
 
+import type { Guarded } from '../../_lib/member-action';
+import { FormReader } from '../../_lib/settings-action';
+import { readReservationId, runDeskAction } from '../_lib/desk-action';
 import { readApproveRefund, readRejectRefund, runRefundAction } from '../_lib/refund-action';
 
 export async function approveRefundAction(
@@ -18,7 +29,10 @@ export async function approveRefundAction(
   return {
     ok: true,
     at: result.at,
-    message: `Reembolso aprovado. Estorno de ${formatBRL(result.value.amount)} registrado: lembre de devolver o valor ao hóspede.`,
+    message:
+      result.value.method === 'PIX_MP'
+        ? 'Reembolso aprovado. Acompanhe o estorno pelo Mercado Pago na ficha.'
+        : `Reembolso aprovado. Estorno de ${formatBRL(result.value.amount)} registrado: lembre de devolver o valor ao hóspede.`,
   };
 }
 
@@ -33,4 +47,60 @@ export async function rejectRefundAction(
   return result.ok
     ? { ok: true, at: result.at, message: 'Reembolso recusado. O motivo ficou registrado.' }
     : result;
+}
+
+export async function retryRefundAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runRefundAction(tenantSlug, (h) =>
+    retryRefund(h, tenantSlug, { refundPaymentId: new FormReader(form).text('refundPaymentId') }),
+  );
+  return result.ok
+    ? { ok: true, at: result.at, message: 'Acompanhe a nova tentativa de estorno na ficha.' }
+    : result;
+}
+
+export async function registerManualRefundAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runRefundAction(tenantSlug, (h) => {
+    const f = new FormReader(form);
+    return registerManualRefund(h, tenantSlug, {
+      refundPaymentId: f.text('refundPaymentId'),
+      method: f.text('method') as ManualRefundInput['method'],
+    });
+  });
+  return result.ok
+    ? { ok: true, at: result.at, message: 'Devolução manual registrada na ficha.' }
+    : result;
+}
+
+export async function refundOrphanAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runRefundAction(tenantSlug, (h) => {
+    const f = new FormReader(form);
+    const expectedAmount = f.int('expectedAmount', 'Confira o valor do Pix na ficha.');
+    f.done();
+    return refundOrphan(h, tenantSlug, { paymentId: f.text('paymentId'), expectedAmount });
+  });
+  return result.ok
+    ? { ok: true, at: result.at, message: 'Acompanhe o estorno do Pix na ficha.' }
+    : result;
+}
+
+export async function createPaymentLinkAction(
+  tenantSlug: string,
+  _prev: Guarded<PaymentLink> | null,
+  form: FormData,
+): Promise<Guarded<PaymentLink>> {
+  return runDeskAction(tenantSlug, 'reservas', (h) =>
+    createPaymentLink(h, tenantSlug, readReservationId(form)),
+  );
 }

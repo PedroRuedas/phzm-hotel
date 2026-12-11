@@ -1,5 +1,6 @@
-import { MessageCircle } from 'lucide-react';
+import { CircleAlert, MessageCircle } from 'lucide-react';
 import type { Metadata } from 'next';
+import Image from 'next/image';
 import { notFound } from 'next/navigation';
 import { cache } from 'react';
 
@@ -21,6 +22,7 @@ import {
 } from '../../_lib/format';
 import { TONE_CLASS, reservationState } from '../../_lib/reservation-state';
 import { PublicHeader } from '../../public-header';
+import { PayerForm, RetryPixButton } from './mp-pix';
 import { Countdown, CopyButton, StatusPoller } from './status-poller';
 
 /** Memoizado por request: `generateMetadata` e a página leem a reserva uma vez. */
@@ -63,15 +65,32 @@ export default async function PublicReservationPage({
   const view = await loadView(tenantSlug, token);
   if (!view) notFound();
 
-  const { title, lead, badge, tone, Icon } = reservationState(view.status);
+  const state = reservationState(view.status);
+  const { title, badge, tone, Icon } = state;
   const name = view.hotel.brand?.displayName ?? view.hotel.name;
   const pending = view.status === 'PENDING';
+  const { pixState, mpPix } = view;
+  const qr = pending && pixState === 'READY' && mpPix ? mpPix : null;
+  // Chave manual: no hotel sem MP, ou como alternativa quando o MP falhou. Com QR na tela
+  // (ou pedindo o CPF), não: o hóspede não paga duas vezes.
+  const manual =
+    pending && !qr && pixState !== 'NEEDS_PAYER' && pixState !== 'IN_REVIEW' ? view.pix : null;
+  const payable = Boolean(qr || manual || (pending && pixState));
+  const lead = qr
+    ? 'Seus quartos estão separados. Pague o sinal com o Pix abaixo: assim que o pagamento cair, a reserva se confirma sozinha nesta página.'
+    : state.lead;
   const whatsapp = view.hotel.whatsappContact;
-  const message = pending
-    ? `Olá! Fiz a reserva ${view.code} pelo site e paguei o sinal de ${formatBRL(view.depositAmount)} por Pix. Segue o comprovante.`
-    : view.status === 'EXPIRED'
-      ? `Olá! O prazo da minha reserva ${view.code} acabou. Podemos ver o sinal?`
-      : `Olá! Tenho uma dúvida sobre a minha reserva ${view.code}.`;
+  const unavailable = pending && pixState === 'UNAVAILABLE';
+  const inReview = pending && pixState === 'IN_REVIEW';
+  const message = unavailable
+    ? `Olá! Fiz a reserva ${view.code} pelo site e não consegui gerar o Pix do sinal de ${formatBRL(view.depositAmount)}. Como posso pagar?`
+    : inReview
+      ? `Olá! Paguei o Pix do sinal da reserva ${view.code} pelo site. Vocês podem conferir o pagamento?`
+      : pending && manual
+        ? `Olá! Fiz a reserva ${view.code} pelo site e paguei o sinal de ${formatBRL(view.depositAmount)} por Pix. Segue o comprovante.`
+        : view.status === 'EXPIRED'
+          ? `Olá! O prazo da minha reserva ${view.code} acabou. Podemos ver o sinal?`
+          : `Olá! Tenho uma dúvida sobre a minha reserva ${view.code}.`;
 
   return (
     <>
@@ -103,7 +122,7 @@ export default async function PublicReservationPage({
 
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
           <div className="flex min-w-0 flex-col gap-6">
-            {pending && view.pix ? (
+            {payable ? (
               <section
                 aria-labelledby="pix-titulo"
                 className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-5 sm:p-6"
@@ -129,48 +148,112 @@ export default async function PublicReservationPage({
                     deadlineLabel={holdUntilLabel(view.holdExpiresAt, view.hotel.timezone)}
                   />
                 ) : null}
-                <div className="flex flex-col gap-3 border-t border-border pt-5">
-                  <p className="text-sm text-muted-foreground">
-                    Chave Pix ({PIX_KEY_TYPES[view.pix.keyType]})
-                  </p>
-                  <p
-                    data-testid="pix-key"
-                    className="rounded-lg bg-muted px-4 py-3 font-mono text-base break-all"
-                  >
-                    {view.pix.key}
-                  </p>
-                  {view.pix.holderName ? (
-                    <p className="text-sm text-muted-foreground">
-                      Favorecido: <span className="text-foreground">{view.pix.holderName}</span>
-                    </p>
-                  ) : null}
-                  <CopyButton value={view.pix.key} label="Copiar chave Pix" />
-                </div>
-                <ol className="flex flex-col gap-3 border-t border-border pt-5 text-[0.9375rem]">
-                  {[
-                    'Copie a chave e abra o app do seu banco.',
-                    `Faça um Pix de ${formatBRL(view.depositAmount)} para ${view.pix.holderName ?? name}.`,
-                    'Envie o comprovante pelo WhatsApp. A recepção confere e confirma, e esta página muda sozinha.',
-                  ].map((step, i) => (
-                    <li key={step} className="flex items-start gap-3">
-                      <span
+
+                {qr ? <MpPixQr qr={qr} /> : null}
+
+                {pending && pixState === 'NEEDS_PAYER' ? (
+                  <PayerForm tenantSlug={tenantSlug} token={token} needsEmail={view.needsEmail} />
+                ) : null}
+
+                {pending && pixState === 'FAILED' ? (
+                  <div className="flex flex-col gap-3 border-t border-border pt-5">
+                    <p className="flex items-start gap-2 text-[0.9375rem] leading-relaxed">
+                      <CircleAlert
                         aria-hidden="true"
-                        className="grid size-6 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground"
-                      >
-                        {i + 1}
+                        className="mt-0.5 size-5 shrink-0 text-primary"
+                      />
+                      <span>
+                        <span className="font-medium">Não conseguimos gerar o Pix agora.</span> Seus
+                        quartos continuam separados. Tente de novo em instantes
+                        {manual ? ' ou pague pela chave Pix do hotel, logo abaixo.' : '.'}
                       </span>
-                      <span className="leading-relaxed">{step}</span>
-                    </li>
-                  ))}
-                </ol>
+                    </p>
+                    <RetryPixButton tenantSlug={tenantSlug} token={token} />
+                  </div>
+                ) : null}
+
+                {pending && pixState === 'UNAVAILABLE' ? (
+                  <p
+                    data-testid="pix-unavailable"
+                    className="flex items-start gap-2 border-t border-border pt-5 text-[0.9375rem] leading-relaxed"
+                  >
+                    <CircleAlert
+                      aria-hidden="true"
+                      className="mt-0.5 size-5 shrink-0 text-primary"
+                    />
+                    <span>
+                      <span className="font-medium">Não conseguimos gerar o Pix agora.</span> Fale
+                      com o hotel para combinar o pagamento. Seus quartos continuam separados até o
+                      fim do prazo.
+                    </span>
+                  </p>
+                ) : null}
+
+                {inReview ? (
+                  <p
+                    data-testid="pix-in-review"
+                    className="flex items-start gap-2 border-t border-border pt-5 text-[0.9375rem] leading-relaxed"
+                  >
+                    <CircleAlert
+                      aria-hidden="true"
+                      className="mt-0.5 size-5 shrink-0 text-primary"
+                    />
+                    <span>
+                      <span className="font-medium">Recebemos o seu Pix.</span> O valor pago precisa
+                      de uma conferência do hotel antes de confirmar a reserva. Não pague de novo:
+                      se precisar, fale com o hotel.
+                    </span>
+                  </p>
+                ) : null}
+
+                {manual ? (
+                  <>
+                    <div className="flex flex-col gap-3 border-t border-border pt-5">
+                      <p className="text-sm text-muted-foreground">
+                        Chave Pix ({PIX_KEY_TYPES[manual.keyType]})
+                      </p>
+                      <p
+                        data-testid="pix-key"
+                        className="rounded-lg bg-muted px-4 py-3 font-mono text-base break-all"
+                      >
+                        {manual.key}
+                      </p>
+                      {manual.holderName ? (
+                        <p className="text-sm text-muted-foreground">
+                          Favorecido: <span className="text-foreground">{manual.holderName}</span>
+                        </p>
+                      ) : null}
+                      <CopyButton value={manual.key} label="Copiar chave Pix" />
+                    </div>
+                    <Steps
+                      steps={[
+                        'Copie a chave e abra o app do seu banco.',
+                        `Faça um Pix de ${formatBRL(view.depositAmount)} para ${manual.holderName ?? name}.`,
+                        'Envie o comprovante pelo WhatsApp. A recepção confere e confirma, e esta página muda sozinha.',
+                      ]}
+                    />
+                  </>
+                ) : null}
+
+                {qr ? (
+                  <Steps
+                    steps={[
+                      'Abra o app do seu banco e escolha pagar com Pix.',
+                      `Leia o QR code ou cole o código copiado. O valor de ${formatBRL(view.depositAmount)} já vem preenchido.`,
+                      'Pronto: quando o Pix cair, esta página mostra a reserva confirmada.',
+                    ]}
+                  />
+                ) : null}
               </section>
             ) : null}
 
             {whatsapp ? (
-              <Button asChild size="lg" variant={pending ? 'outline' : 'default'}>
+              <Button asChild size="lg" variant={pending && !unavailable ? 'outline' : 'default'}>
                 <a href={whatsappLink(whatsapp, message)} target="_blank" rel="noreferrer">
                   <MessageCircle aria-hidden="true" />
-                  {pending ? 'Enviar comprovante pelo WhatsApp' : 'Falar com o hotel pelo WhatsApp'}
+                  {pending && manual
+                    ? 'Enviar comprovante pelo WhatsApp'
+                    : 'Falar com o hotel pelo WhatsApp'}
                 </a>
               </Button>
             ) : null}
@@ -180,6 +263,53 @@ export default async function PublicReservationPage({
         </div>
       </main>
     </>
+  );
+}
+
+/** QR do Pix do Mercado Pago (PNG que o MP devolve) e o copia e cola, com "Copiar". */
+function MpPixQr({ qr }: { qr: NonNullable<PublicReservationView['mpPix']> }) {
+  return (
+    <div className="flex flex-col items-center gap-4 border-t border-border pt-5">
+      {qr.qrCodeBase64 ? (
+        <Image
+          src={`data:image/png;base64,${qr.qrCodeBase64}`}
+          alt="QR code do Pix do sinal"
+          width={224}
+          height={224}
+          unoptimized
+          data-testid="pix-qr"
+          className="size-56 rounded-xl border border-border bg-white p-2"
+        />
+      ) : null}
+      <div className="flex w-full flex-col gap-3">
+        <p className="text-sm text-muted-foreground">Pix copia e cola</p>
+        <p
+          data-testid="pix-copy-paste"
+          className="max-h-28 overflow-y-auto rounded-lg bg-muted px-4 py-3 font-mono text-sm break-all"
+        >
+          {qr.qrCode}
+        </p>
+        <CopyButton value={qr.qrCode} label="Copiar código Pix" />
+      </div>
+    </div>
+  );
+}
+
+function Steps({ steps }: { steps: string[] }) {
+  return (
+    <ol className="flex flex-col gap-3 border-t border-border pt-5 text-[0.9375rem]">
+      {steps.map((step, i) => (
+        <li key={step} className="flex items-start gap-3">
+          <span
+            aria-hidden="true"
+            className="grid size-6 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground"
+          >
+            {i + 1}
+          </span>
+          <span className="leading-relaxed">{step}</span>
+        </li>
+      ))}
+    </ol>
   );
 }
 

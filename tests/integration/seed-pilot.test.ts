@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { hotelLider } from '@/brands/hotel-lider/brand';
 import { hotelLiderFloorPlan } from '@/brands/hotel-lider/floor-plan';
@@ -10,11 +10,13 @@ import { createPublicReservation } from '@/modules/booking/public-booking';
 import { seedDemo } from '@/modules/demo/seed-demo';
 import { pruneLegacyLiderInventory, seedLiderInventory } from '@/modules/demo/seed-lider-inventory';
 import { PILOT, PILOT_SAMPLE_GUEST_EMAIL, seedPilot } from '@/modules/demo/seed-pilot';
+import { FakeMp } from '@/modules/payments/mp/fake-client';
 import { bookDeskReservation } from '@/modules/reservations/desk';
 import { getPublicBrand } from '@/modules/tenants/public-brand';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
+import { openSecret } from '@/server/security/secrets';
 
 import { ownerUrl } from '../setup/db';
 import { deleteTenantBySlugAsOwner } from '../setup/factories';
@@ -23,8 +25,12 @@ let owner: pg.Client;
 const suffix = randomUUID().slice(0, 6);
 const slug = `piloto-${suffix}`;
 const email = `piloto-${suffix}@phzm.local`;
+const mpSlug = `piloto-mp-${suffix}`;
+const mpEmail = `piloto-mp-${suffix}@phzm.local`;
 const hotelName = `Hotel Piloto ${suffix}`;
 const password = 'senha-piloto-segura';
+
+afterEach(() => vi.unstubAllEnvs());
 
 beforeAll(async () => {
   owner = new pg.Client(ownerUrl());
@@ -32,11 +38,16 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await deleteTenantBySlugAsOwner(owner, slug);
   const ofUser = '(select id from "user" where email = $1)';
-  await owner.query(`delete from session where user_id in ${ofUser}`, [email]);
-  await owner.query(`delete from account where user_id in ${ofUser}`, [email]);
-  await owner.query('delete from "user" where email = $1', [email]);
+  for (const pilot of [
+    { slug, email },
+    { slug: mpSlug, email: mpEmail },
+  ]) {
+    await deleteTenantBySlugAsOwner(owner, pilot.slug);
+    await owner.query(`delete from session where user_id in ${ofUser}`, [pilot.email]);
+    await owner.query(`delete from account where user_id in ${ofUser}`, [pilot.email]);
+    await owner.query('delete from "user" where email = $1', [pilot.email]);
+  }
   await owner.end();
   await db.$disconnect();
 });
@@ -52,15 +63,32 @@ const brandAudits = async (): Promise<number> =>
   ).rows[0]!.n;
 
 describe('seedPilot', () => {
+  const options = {
+    slug,
+    email,
+    password,
+    hotelName,
+    ownerName: 'Dono do Piloto',
+    brandKey: hotelLider.key,
+  };
+  const connection = async (pilotSlug: string) =>
+    (
+      await owner.query<{
+        mp_user_id: string;
+        status: string;
+        live_mode: boolean;
+        access_token_enc: string;
+        connected_at: Date;
+      }>(
+        `select mp_user_id, status, live_mode, access_token_enc, connected_at from mp_connection
+         where tenant_id = (select id from organization where slug = $1)`,
+        [pilotSlug],
+      )
+    ).rows;
+
   it('cria o hotel com o nome dado e a marca; rodar de novo não muda nada', async () => {
-    const options = {
-      slug,
-      email,
-      password,
-      hotelName,
-      ownerName: 'Dono do Piloto',
-      brandKey: hotelLider.key,
-    };
+    vi.stubEnv('MP_TEST_ACCESS_TOKEN', undefined);
+    vi.stubEnv('PAYMENTS_ENCRYPTION_KEY', undefined);
     const first = await seedPilot(owner, options);
     expect(first).toMatchObject({ created: true, slug, email, brandChanged: true });
 
@@ -121,6 +149,44 @@ describe('seedPilot', () => {
     expect(await brandAudits()).toBe(1);
     expect((await sample()).rows).toEqual(sampleRows);
     expect(await reservationCount()).toBe(before);
+    expect(await connection(slug)).toEqual([]);
+  });
+
+  it('conecta a conta de teste ao piloto existente uma vez, fora de produção', async () => {
+    const mp = new FakeMp();
+    const token = 'TEST-piloto';
+    const pilot = { ...options, slug: mpSlug, email: mpEmail };
+    vi.stubEnv('MP_TEST_ACCESS_TOKEN', token);
+    vi.stubEnv('PAYMENTS_ENCRYPTION_KEY', undefined);
+
+    vi.stubEnv('NODE_ENV', 'production');
+    await seedPilot(owner, pilot, { mp });
+    expect(await connection(mpSlug)).toEqual([]);
+    expect(mp.calls).toEqual([]);
+
+    vi.stubEnv('NODE_ENV', 'test');
+    vi.stubEnv('PAYMENTS_ENCRYPTION_KEY', Buffer.alloc(32, 1).toString('base64'));
+    await seedPilot(owner, pilot, { mp });
+    const connected = await connection(mpSlug);
+    expect(connected).toEqual([
+      expect.objectContaining({
+        mp_user_id: mp.sellerUserId,
+        status: 'CONNECTED',
+        live_mode: false,
+      }),
+    ]);
+    expect(connected[0]!.access_token_enc).not.toBe(token);
+    expect(openSecret(connected[0]!.access_token_enc)).toBe(token);
+
+    await seedPilot(owner, pilot, { mp });
+    expect(await connection(mpSlug)).toEqual(connected);
+    expect(mp.callsTo('me')).toEqual([{ method: 'me', accessToken: token, args: [] }]);
+    const audits = await owner.query(
+      `select id from audit_log where action = 'payments.connected'
+       and tenant_id = (select id from organization where slug = $1)`,
+      [mpSlug],
+    );
+    expect(audits.rows).toHaveLength(1);
   });
 });
 

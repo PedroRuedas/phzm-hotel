@@ -400,6 +400,64 @@ test.describe('celular', () => {
     await expectMobileFriendly(page);
   });
 
+  test('gera o link de pagamento do balcão e abre o Pix manual do hóspede', async ({
+    page,
+    context,
+    browser,
+    baseURL,
+  }) => {
+    const pixKey = 'pix@reservasmar.com.br';
+    await db.query(
+      `insert into tenant_settings (tenant_id, public_booking_enabled, pix_key, pix_key_type,
+                                    pix_holder_name, updated_at)
+       values ($1, true, $2, 'EMAIL', 'Pousada Reservas do Mar', now())
+       on conflict (tenant_id) do update set pix_key = $2, pix_key_type = 'EMAIL'`,
+      [tenantId, pixKey],
+    );
+    const de = addDays(today, 90);
+    await page.goto(
+      `/${SLUG}/reservas/nova?quarto=${seed.rooms.r101}&de=${de}&ate=${addDays(de, 2)}`,
+    );
+    const form = page.getByRole('form', { name: 'Nova reserva' });
+    await form.getByLabel('Nome do hóspede').fill('Clara Reis');
+    await form.getByLabel(/WhatsApp/).fill('(11) 98765-4321');
+    await form.getByRole('checkbox', { name: /Aguardar sinal/ }).check();
+    await form.getByRole('button', { name: 'Criar reserva' }).click();
+    await page.waitForURL(new RegExp(`/${SLUG}/reservas/[A-Z0-9]{6}$`));
+
+    const generate = page.getByRole('button', { name: 'Gerar link de pagamento' });
+    await expect(generate).toBeVisible();
+    expect((await generate.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await generate.click();
+    const copy = page.getByRole('button', { name: 'Copiar', exact: true });
+    await expect(copy).toBeFocused();
+    const send = page.getByRole('link', { name: 'Enviar pelo WhatsApp' });
+    await expect(send).toHaveAttribute('href', /^https:\/\/wa\.me\/5511987654321\?text=/);
+    await expect(send).toHaveAttribute('target', '_blank');
+
+    const publicLink = page.getByRole('link', { name: new RegExp(`/reservar/${SLUG}/r/`) });
+    const href = await publicLink.getAttribute('href');
+    expect(href).toMatch(new RegExp(`/reservar/${SLUG}/r/[A-Za-z0-9_-]{43}$`));
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await copy.click();
+    await expect(page.getByRole('status').filter({ hasText: 'Link copiado.' })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(href);
+
+    await page.reload();
+    await expect(publicLink).toHaveAttribute('href', href!);
+    await expect(generate).toHaveCount(0);
+
+    const guest = await browser.newContext({ baseURL });
+    try {
+      const publicPage = await guest.newPage();
+      await publicPage.goto(href!);
+      await expect(publicPage.getByText('Chave Pix (E-mail)', { exact: true })).toBeVisible();
+      await expect(publicPage.getByText(pixKey, { exact: true })).toBeVisible();
+    } finally {
+      await guest.close();
+    }
+  });
+
   test('reembolso pedido pela recepção: aparece na lista e o dono aprova pela ficha', async ({
     page,
   }) => {

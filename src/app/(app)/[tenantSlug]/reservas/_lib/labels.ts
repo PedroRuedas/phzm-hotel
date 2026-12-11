@@ -2,7 +2,7 @@ import type { PaymentKind, PaymentMethod, PaymentStatus } from '@/generated/pris
 import type { LocalDate } from '@/lib/dates';
 // O módulo da lista, não `payments.ts`: este arquivo vai para o cliente, e `payments.ts`
 // importa o banco. `payments.ts` reexporta a mesma constante.
-import { DESK_PAYMENT_METHODS } from '@/modules/reservations/payment-methods';
+import { canRefundViaMp, DESK_PAYMENT_METHODS } from '@/modules/reservations/payment-methods';
 
 import { weekdayShort } from '../../mapa/labels';
 
@@ -17,16 +17,19 @@ export const PAYMENT_METHODS: Record<PaymentMethod, string> = {
 /** Formas que o balcão lança à mão (o Pix do Mercado Pago chega pelo provedor). */
 export const DESK_METHODS = DESK_PAYMENT_METHODS;
 
-/**
- * Opções da forma do estorno: as do balcão, e a forma padrão (a do maior pagamento) na
- * frente se não for do balcão (ex.: o hóspede pagou pelo Pix do Mercado Pago).
- */
 export function refundMethodOptions(
-  defaultMethod: PaymentMethod | null,
+  amount = 0,
+  mpRefundable = 0,
 ): Array<{ value: PaymentMethod; label: string }> {
-  const desk: readonly PaymentMethod[] = DESK_METHODS;
-  const methods = defaultMethod && !desk.includes(defaultMethod) ? [defaultMethod, ...desk] : desk;
+  const methods: readonly PaymentMethod[] = canRefundViaMp(amount, mpRefundable)
+    ? ['PIX_MP', ...DESK_METHODS]
+    : DESK_METHODS;
   return methods.map((m) => ({ value: m, label: PAYMENT_METHODS[m] }));
+}
+
+export interface RefundMethodChoice {
+  defaultMethod: PaymentMethod;
+  options: ReturnType<typeof refundMethodOptions>;
 }
 
 export const PAYMENT_KINDS: Record<PaymentKind, string> = {

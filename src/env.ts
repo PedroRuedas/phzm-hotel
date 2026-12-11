@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const envSchema = z.object({
+const envObject = z.object({
   DATABASE_URL: z.url(),
   // Só o worker (pg-boss) e as migrations usam o papel owner; ele valida a presença na entrada.
   DATABASE_URL_OWNER: z.url().optional(),
@@ -12,9 +12,34 @@ const envSchema = z.object({
   EMAIL_FROM: z.string().min(1).default('Phzm Hotel <nao-responda@phzm.com.br>'),
   // Cadastros por IP por hora. Só os testes e2e sobem (todos vêm do mesmo IP).
   SIGNUP_LIMIT_PER_HOUR: z.coerce.number().int().positive().default(5),
+  // Mercado Pago (Fase 3B). Sem MP_CLIENT_ID o app se comporta como na Fase 3A.
+  MP_CLIENT_ID: z.string().min(1).optional(),
+  MP_CLIENT_SECRET: z.string().min(1).optional(),
+  MP_WEBHOOK_SECRET: z.string().min(1).optional(),
+  // Token de teste do vendedor sandbox; só o `pnpm mp:smoke` e os testes o usam.
+  MP_TEST_ACCESS_TOKEN: z.string().min(1).optional(),
+  // 32 bytes em base64 (AES-256-GCM dos tokens do MP e do CPF). Gere: openssl rand -base64 32
+  PAYMENTS_ENCRYPTION_KEY: z.string().min(1).optional(),
 });
 
-export type Env = z.infer<typeof envSchema>;
+const envSchema = envObject.superRefine((env, ctx) => {
+  if (!env.MP_CLIENT_ID) return;
+  if (!env.PAYMENTS_ENCRYPTION_KEY) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['PAYMENTS_ENCRYPTION_KEY'],
+      message: 'PAYMENTS_ENCRYPTION_KEY é obrigatória com MP_CLIENT_ID',
+    });
+  } else if (Buffer.from(env.PAYMENTS_ENCRYPTION_KEY, 'base64').length !== 32) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['PAYMENTS_ENCRYPTION_KEY'],
+      message: 'PAYMENTS_ENCRYPTION_KEY deve ter 32 bytes em base64',
+    });
+  }
+});
+
+export type Env = z.infer<typeof envObject>;
 
 let cached: Env | undefined;
 

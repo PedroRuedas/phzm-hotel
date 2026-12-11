@@ -193,6 +193,8 @@ describe('resolvePublicHotel', () => {
     expect(resolved!.tenantId).toBe(h.tenantId);
     expect(resolved!.name).toMatch(/^Hotel pub-resolve/);
     expect(resolved!.brand).toBeNull();
+    // Sem conta do Mercado Pago conectada: o hóspede paga pela chave manual.
+    expect(resolved!.paymentMode).toBe('MANUAL');
     expect(resolved!.settings).toEqual({
       depositType: 'PCT',
       depositValue: 30,

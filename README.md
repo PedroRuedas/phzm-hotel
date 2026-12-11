@@ -232,9 +232,48 @@ Como testar o fluxo inteiro, com `pnpm db:seed:pilot` rodado (Hotel Líder, chav
    livres). Reserva confirmada que não chegou pode ser marcada como não comparecimento depois
    do horário de corte; o que foi pago fica retido.
 
-Ficam para a **Fase 3B**: conexão OAuth com o Mercado Pago, Pix automático (QR dinâmico), webhook
-de pagamento, reembolso pela API e o link de pagamento. Check-in com FNRH, folio e governança são
-da Fase 5.
+Check-in com FNRH, folio e governança são da Fase 5.
+
+## Fase 3B: Mercado Pago
+
+Cada hotel pode conectar sua conta do Mercado Pago por OAuth em `/<slug>/configuracoes/pagamentos`.
+Com a conta conectada, a tela da reserva do hóspede mostra o QR dinâmico e o código Pix Copia e Cola.
+O sistema confirma o sinal automaticamente por webhook, pela consulta periódica da tela ou pela
+varredura do worker. A fase também trata pagamentos tardios e Pix recebido sem quarto disponível,
+permite estornos pela API e gera um link de pagamento na reserva de balcão para enviar pelo WhatsApp.
+
+Para conectar uma conta de teste localmente, configure o `.env`:
+
+- `MP_TEST_ACCESS_TOKEN` com o token de acesso da conta vendedora de teste.
+- `PAYMENTS_ENCRYPTION_KEY` com uma chave de 32 bytes em base64, gerada com `openssl rand -base64 32`.
+- `APP_URL` com a URL da aplicação, normalmente `http://localhost:3000`.
+- `MP_CLIENT_ID` e `MP_CLIENT_SECRET` com as credenciais da aplicação no MP Developers para usar
+  o cliente real. Deixe `MP_FAKE` vazio para usar o sandbox.
+
+Rode `pnpm dev` e `pnpm worker:dev` em terminais separados. Como dono do hotel, abra
+`/<slug>/configuracoes/pagamentos` e clique em **Usar conta de teste**. Com as variáveis já definidas,
+`pnpm db:seed:pilot` também pode conectar a conta de teste ao Hotel Líder (`hotel-lider`), fora de
+produção. Rodar o seed de novo preserva uma conexão ativa. Com `MP_TEST_ACCESS_TOKEN` vazio, o
+seed segue com o Pix manual de exemplo.
+
+Para o smoke test no sandbox, rode `pnpm mp:smoke` com `MP_TEST_ACCESS_TOKEN` no `.env`. O comando
+cria um Pix de R$ 1,00, informa se recebeu o QR e cancela a cobrança.
+
+Sem túnel, a tela do hóspede consulta periodicamente a rota de status da reserva, que verifica o
+pagamento no Mercado Pago. Com o worker rodando, o job `payments.sweep` faz a varredura a cada
+minuto, inclusive com a tela fechada.
+
+Passos do dono do produto no MP Developers:
+
+1. Em produção, cadastre `https://<domínio>/api/mp/callback` como **Redirect URL** da aplicação
+   OAuth e configure `APP_URL` com o domínio público.
+2. Para testar o webhook real localmente, abra um túnel com `cloudflared tunnel --url http://localhost:3000`
+   ou `ngrok http 3000`. Cadastre no painel de webhooks a URL HTTPS do túnel seguida de
+   `/api/webhooks/mercadopago/<tenantId>`, usando o ID do hotel. A rota recebe `POST`. Defina
+   `MP_WEBHOOK_SECRET` com o segredo de assinatura fornecido pelo painel. Para que novos Pix
+   também enviem essa URL ao Mercado Pago, use a URL do túnel em `APP_URL` ao subir a aplicação.
+3. Para testar o pagamento de ponta a ponta no sandbox, use uma conta de teste compradora do
+   Mercado Pago para pagar o Pix.
 
 ## Variáveis de ambiente
 
@@ -259,7 +298,7 @@ A `main` é a versão oficial: todo trabalho parte dela e volta para ela. O flux
 
 1. **Fundação**: repositório, auth, multi-tenant com RLS, convites, permissões, auditoria, worker, CI.
 2. **Quartos, tarifas e mapa**: tipos de quarto, tarifas, reservas, mapa e reserva de balcão.
-3. **Motor direto e Pix**: página pública, carrinho, Mercado Pago, expiração e cancelamento. 3A (reserva direta com Pix manual, expiração, reembolso, check-in/out) pronta, com a vitrine pública 3D e o painel redesenhado (PR #1); 3B (Mercado Pago) é a próxima, com spec e plano em `docs/superpowers/`.
+3. **Motor direto e Pix**: 3A pronta, com reserva direta, Pix manual, expiração, reembolso, check-in/out, vitrine pública 3D e painel redesenhado (PR #1). 3B pronta na branch `feat/fase-3b-mercado-pago`, com OAuth, Pix automático, estorno pela API e link de pagamento de balcão.
 4. **iCal, WhatsApp e jobs**: sincronização de calendários, mensagens e lembretes.
 5. **Check-in/out, governança e dashboard**: ficha, FNRH, folio, governança, exportação LGPD.
 6. **Assinatura, landing e onboarding**: planos e cobrança, landing, onboarding e deploy de produção.

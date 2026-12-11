@@ -38,9 +38,15 @@ const eslintConfig = defineConfig([
     files: ['src/server/**', 'src/modules/**'],
     rules: { 'no-restricted-imports': ['error', { paths: [ownerPath] }] },
   },
-  // O job de expiração é o único que abre a conexão owner (descoberta dos hotéis).
+  // Os jobs de expiração, de renovação dos tokens do MP e de varredura dos pagamentos abrem a
+  // conexão owner (só para descobrir os hotéis).
   {
-    files: ['src/worker/jobs/expire-reservations.ts', 'src/worker/index.ts'],
+    files: [
+      'src/worker/jobs/expire-reservations.ts',
+      'src/worker/jobs/refresh-mp-tokens.ts',
+      'src/worker/jobs/payments-sweep.ts',
+      'src/worker/index.ts',
+    ],
     rules: { 'no-restricted-imports': ['error', { paths: [clientPath] }] },
   },
   // O heartbeat e a purga só tocam tabelas globais (worker_heartbeat, rate_limit_hit; sem

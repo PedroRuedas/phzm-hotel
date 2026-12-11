@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { formatBRL } from '@/lib/money';
 import { searchReservations } from '@/modules/reservations/folio';
-import { listPendingRefunds } from '@/modules/reservations/refunds';
+import { countRefundableOrphans, listPendingRefunds } from '@/modules/reservations/refunds';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
@@ -56,15 +56,19 @@ export default async function ReservationsPage({
   const query = listQuery.parse(await searchParams);
   const q = query.q || undefined;
   const sinal = query.sinal === '1';
-  const list = await searchReservations(await headers(), tenantSlug, {
+  const requestHeaders = await headers();
+  const list = await searchReservations(requestHeaders, tenantSlug, {
     q,
     awaitingDeposit: sinal,
     page: query.pagina ?? 1,
   });
   // Só quem aprova vê a fila de reembolsos pedidos pela Recepção.
-  const refunds = can(ctx.role, 'refunds.approve')
-    ? await listPendingRefunds(await headers(), tenantSlug)
-    : { items: [], total: 0 };
+  const [refunds, orphanCount] = can(ctx.role, 'refunds.approve')
+    ? await Promise.all([
+        listPendingRefunds(requestHeaders, tenantSlug),
+        countRefundableOrphans(requestHeaders, tenantSlug),
+      ])
+    : [{ items: [], total: 0 }, 0];
   const filters = [
     { label: 'Todas', href: listHref(tenantSlug, q, 1), active: !sinal },
     { label: 'Aguardando sinal', href: listHref(tenantSlug, q, 1, true), active: sinal },
@@ -88,6 +92,12 @@ export default async function ReservationsPage({
           </Button>
         ) : null}
       </header>
+
+      {orphanCount > 0 ? (
+        <p className="w-fit rounded-lg border border-warning bg-warning-soft px-3 py-2 text-sm font-medium">
+          Pix sem quarto ({orphanCount})
+        </p>
+      ) : null}
 
       {refunds.total > 0 ? (
         <section

@@ -86,6 +86,14 @@ describe('worker (pg-boss)', () => {
     expect(schedules.map((s) => s.cron)).toEqual(['0 * * * *']);
   });
 
+  it('registerJobs schedules payments.refresh-tokens daily at 04:00', async () => {
+    await registerJobs(boss, { now: () => BEAT });
+
+    const schedules = await boss.getSchedules(QUEUES.refreshMpTokens);
+    expect(QUEUES.refreshMpTokens).toBe('payments.refresh-tokens');
+    expect(schedules.map((s) => s.cron)).toEqual(['0 4 * * *']);
+  });
+
   it('stop() resolves cleanly', async () => {
     await registerJobs(boss, { now: () => BEAT }, FAST);
     stopped = true;

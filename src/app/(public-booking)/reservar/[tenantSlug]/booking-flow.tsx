@@ -106,6 +106,7 @@ export function BookingFlow({
   deposit,
   holdMinutes,
   whatsappContact,
+  paymentMode,
   initial,
   children,
 }: {
@@ -114,6 +115,8 @@ export function BookingFlow({
   deposit: DepositPolicy;
   holdMinutes: number;
   whatsappContact: string | null;
+  /** `MP`: o sinal sai num QR do Mercado Pago, que pede o CPF de quem paga. */
+  paymentMode: 'MP' | 'MANUAL';
   initial: Partial<Record<keyof Query, string | undefined>>;
   children?: ReactNode;
 }) {
@@ -303,6 +306,7 @@ export function BookingFlow({
                 cart={cart}
                 deposit={cartDeposit}
                 holdMinutes={holdMinutes}
+                paymentMode={paymentMode}
                 onStale={() => {
                   if (query.checkIn && query.checkOut) runSearch(query, false);
                 }}
@@ -790,14 +794,17 @@ function GuestForm({
   cart,
   deposit,
   holdMinutes,
+  paymentMode,
   onStale,
 }: {
   tenantSlug: string;
   cart: CartItem[];
   deposit: number;
   holdMinutes: number;
+  paymentMode: 'MP' | 'MANUAL';
   onStale: () => void;
 }) {
+  const mp = paymentMode === 'MP';
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<BookingField, string>>>({});
@@ -815,7 +822,12 @@ function GuestForm({
       let outcome: Awaited<ReturnType<typeof createReservationAction>> | undefined;
       try {
         outcome = await createReservationAction(tenantSlug, {
-          guest: { name: text('name'), phone: text('phone'), email: text('email') },
+          guest: {
+            name: text('name'),
+            phone: text('phone'),
+            email: text('email'),
+            ...(mp ? { cpf: text('cpf') } : {}),
+          },
           items: cart.map((i) => ({
             roomTypeId: i.roomTypeId,
             ratePlanId: i.ratePlanId,
@@ -890,6 +902,19 @@ function GuestForm({
         maxLength={254}
         error={fieldErrors.email}
       />
+      {mp ? (
+        <TextField
+          label="CPF"
+          name="cpf"
+          inputMode="numeric"
+          autoComplete="off"
+          required
+          maxLength={14}
+          placeholder="000.000.000-00"
+          description="De quem vai pagar o Pix. O Mercado Pago pede para gerar o QR."
+          error={fieldErrors.cpf}
+        />
+      ) : null}
 
       <div className="flex flex-col gap-3 rounded-xl bg-muted/70 p-4 text-sm leading-relaxed">
         <div className="flex flex-col gap-1">
@@ -903,8 +928,9 @@ function GuestForm({
         <div className="flex flex-col gap-1">
           <p className="font-medium">Privacidade</p>
           <p className="text-muted-foreground">
-            Seu nome, WhatsApp e e-mail ficam com o hotel e são usados só para esta reserva e para
-            falar com você sobre ela. Você pode pedir ao hotel para corrigir ou apagar seus dados.
+            Seu nome, WhatsApp e e-mail{mp ? ', e o CPF (guardado protegido),' : ''} ficam com o
+            hotel e são usados só para esta reserva e para falar com você sobre ela. Você pode pedir
+            ao hotel para corrigir ou apagar seus dados.
           </p>
         </div>
       </div>
@@ -937,8 +963,8 @@ function GuestForm({
         Reservar e pagar o sinal
       </SubmitButton>
       <p className="text-center text-sm text-balance text-muted-foreground">
-        Na próxima tela, a chave Pix para pagar {formatBRL(deposit)}. Você tem {holdMinutes}{' '}
-        minutos.
+        Na próxima tela, {mp ? 'o QR do Pix' : 'a chave Pix'} para pagar {formatBRL(deposit)}. Você
+        tem {holdMinutes} minutos.
       </p>
     </form>
   );

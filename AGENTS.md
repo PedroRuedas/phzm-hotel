@@ -33,10 +33,9 @@ todo trabalho novo parte dela.
 - Prontas na `main`: Fase 1 (fundação), Fase 2 (quartos, tarifas e mapa), marca por hotel,
   Fase 3A (reserva direta com Pix manual e telas de carregamento) e o PR #1: vitrine pública 3D
   (WebGL), painel redesenhado e as correções P0.
-- **Próxima: Fase 3B (Mercado Pago).** Spec em
-  `docs/superpowers/specs/2026-12-08-fase-3b-mercado-pago-design.md` e plano em
-  `docs/superpowers/plans/2026-12-08-fase-3b-mercado-pago.md`. O topo do plano lista os
-  arquivos que o PR #1 mudou.
+- **Fase 3B (Mercado Pago) concluída** na branch `feat/fase-3b-mercado-pago`, pronta para
+  integração na `main`. Spec em `docs/superpowers/specs/2026-12-08-fase-3b-mercado-pago-design.md`
+  e plano em `docs/superpowers/plans/2026-12-08-fase-3b-mercado-pago.md`.
 - Depois: Fases 4, 5 e 6 (ver "Fases do roadmap" no `README.md` e a spec geral
   `docs/superpowers/specs/2026-12-01-phzm-hotel-design.md`). Cada fase nova ganha spec e plano em
   `docs/superpowers/` antes do código.
