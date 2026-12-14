@@ -67,6 +67,12 @@ test.beforeAll(async () => {
   await connectMp(onlyMpTenantId);
 });
 
+// Todas as specs reservam do mesmo IP (127.0.0.1) e o site aceita 5 reservas por IP por hora:
+// cada teste começa com a cota de reservas zerada, senão a ordem das specs decide quem falha.
+test.beforeEach(async () => {
+  await db.query(`delete from rate_limit_hit where key like 'booking:create:ip:%'`);
+});
+
 test.afterAll(async () => {
   await db?.end();
 });

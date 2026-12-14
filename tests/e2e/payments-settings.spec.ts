@@ -92,6 +92,7 @@ test('o dono vê Pagamentos no menu, conecta o Mercado Pago (conta de teste) e d
   await page.getByRole('button', { name: 'Sim, desconectar' }).click();
   await expect(page.getByText('Não conectado')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Conectar Mercado Pago' })).toBeVisible();
+  await page.context().close();
 });
 
 test('o gerente vê o status, mas não os botões de conectar ou desconectar', async ({
@@ -111,4 +112,5 @@ test('o gerente vê o status, mas não os botões de conectar ou desconectar', a
   // E a rota de conexão também recusa o gerente.
   const res = await page.request.get(`/api/mp/connect?slug=${SLUG}`, { maxRedirects: 0 });
   expect(res.status()).toBe(403);
+  await page.context().close();
 });
