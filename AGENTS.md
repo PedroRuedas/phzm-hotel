@@ -31,11 +31,12 @@ todo trabalho novo parte dela.
 ### Onde o projeto está (atualize ao fechar cada fase)
 
 - Prontas na `main`: Fase 1 (fundação), Fase 2 (quartos, tarifas e mapa), marca por hotel,
-  Fase 3A (reserva direta com Pix manual e telas de carregamento) e o PR #1: vitrine pública 3D
-  (WebGL), painel redesenhado e as correções P0.
-- **Fase 3B (Mercado Pago) concluída** na branch `feat/fase-3b-mercado-pago`, pronta para
-  integração na `main`. Spec em `docs/superpowers/specs/2026-12-08-fase-3b-mercado-pago-design.md`
-  e plano em `docs/superpowers/plans/2026-12-08-fase-3b-mercado-pago.md`.
-- Depois: Fases 4, 5 e 6 (ver "Fases do roadmap" no `README.md` e a spec geral
+  Fase 3A (reserva direta com Pix manual e telas de carregamento), o PR #1 (vitrine pública 3D,
+  painel redesenhado e correções P0), o PR #2 (planta 2D no mapa e 3D na ficha) e a **Fase 3B
+  (Mercado Pago)**, PR #3: OAuth, Pix automático, estornos pela API e link de pagamento do
+  balcão. Spec e plano da 3B em `docs/superpowers/`.
+- **Próxima: Fase 4 (iCal e jobs)**, conforme D18 da spec geral (o WhatsApp foi para a Fase 5).
+  Começa pela spec e pelo plano em `docs/superpowers/`, numa branch nova a partir da `main`.
+- Depois: Fases 5 e 6 (ver "Fases do roadmap" no `README.md` e a spec geral
   `docs/superpowers/specs/2026-12-01-phzm-hotel-design.md`). Cada fase nova ganha spec e plano em
   `docs/superpowers/` antes do código.

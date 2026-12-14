@@ -298,7 +298,7 @@ A `main` é a versão oficial: todo trabalho parte dela e volta para ela. O flux
 
 1. **Fundação**: repositório, auth, multi-tenant com RLS, convites, permissões, auditoria, worker, CI.
 2. **Quartos, tarifas e mapa**: tipos de quarto, tarifas, reservas, mapa e reserva de balcão.
-3. **Motor direto e Pix**: 3A pronta, com reserva direta, Pix manual, expiração, reembolso, check-in/out, vitrine pública 3D e painel redesenhado (PR #1). 3B pronta na branch `feat/fase-3b-mercado-pago`, com OAuth, Pix automático, estorno pela API e link de pagamento de balcão.
+3. **Motor direto e Pix**: 3A pronta, com reserva direta, Pix manual, expiração, reembolso, check-in/out, vitrine pública 3D e painel redesenhado (PR #1). 3B pronta (PR #3), com OAuth, Pix automático, estorno pela API e link de pagamento de balcão.
 4. **iCal, WhatsApp e jobs**: sincronização de calendários, mensagens e lembretes.
 5. **Check-in/out, governança e dashboard**: ficha, FNRH, folio, governança, exportação LGPD.
 6. **Assinatura, landing e onboarding**: planos e cobrança, landing, onboarding e deploy de produção.
