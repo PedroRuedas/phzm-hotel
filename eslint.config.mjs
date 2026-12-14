@@ -38,13 +38,14 @@ const eslintConfig = defineConfig([
     files: ['src/server/**', 'src/modules/**'],
     rules: { 'no-restricted-imports': ['error', { paths: [ownerPath] }] },
   },
-  // Os jobs de expiração, de renovação dos tokens do MP e de varredura dos pagamentos abrem a
+  // Os jobs de expiração, de renovação dos tokens do MP e de varredura dos pagamentos e a sincronização dos calendários abrem a
   // conexão owner (só para descobrir os hotéis).
   {
     files: [
       'src/worker/jobs/expire-reservations.ts',
       'src/worker/jobs/refresh-mp-tokens.ts',
       'src/worker/jobs/payments-sweep.ts',
+      'src/worker/jobs/ical-sync.ts',
       'src/worker/index.ts',
     ],
     rules: { 'no-restricted-imports': ['error', { paths: [clientPath] }] },
