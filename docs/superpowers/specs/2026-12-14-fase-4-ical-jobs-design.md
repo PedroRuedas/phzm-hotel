@@ -20,7 +20,7 @@ O material de venda diz exatamente isto: dentro do Phzm, o overbooking é imposs
 
 ## Objetivos
 
-1. **Calendários do quarto** (tela do quarto, em Quartos). Quem tem `reservations.write` vê; quem tem `inventory.write` 🟡 cadastra, edita e remove. Para cada quarto físico:
+1. **Calendários do quarto** (tela do quarto, em Quartos). Quem tem `reservations.write` vê; quem tem `settings.manage` (Dono e Gerente, a mesma permissão que já edita quartos) 🟡 cadastra, edita e remove. Para cada quarto físico:
    - **Importar:** lista de calendários externos, cada um com o canal (`BOOKING`, `AIRBNB`, `OTHER`), a URL (mostrada mascarada: só o domínio), o último sucesso, o último erro em pt-BR e os botões "Sincronizar agora" e "Remover".
    - **Exportar:** o link `https://<APP_URL>/ical/<token>.ics` com "Copiar" e "Gerar novo link" (rotação: o link antigo para de funcionar na hora).
 2. **Importação** (`syncIcalFeed`), chamada pelo job e pelo botão:
