@@ -71,7 +71,7 @@ async function setup() {
     channel: 'BOOKING',
     url: `https://admin.booking.com/ical/${slug}.ics`,
   });
-  let body = cal();
+  let body: string | Error = cal();
   const deps = {
     now: () => NOW,
     fetch: async () => {
@@ -80,7 +80,7 @@ async function setup() {
     },
   };
   const serve = (next: string | Error) => {
-    body = next as string;
+    body = next;
   };
   async function blocks() {
     const { rows } = await owner.query<{
