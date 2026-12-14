@@ -5,7 +5,7 @@ import { parse } from 'dotenv';
 import { describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 
-import { parseEnv } from '@/env';
+import { icalInsecureAllowed, parseEnv } from '@/env';
 
 const BASE = {
   DATABASE_URL: 'postgresql://u:p@localhost:5432/db',
@@ -94,5 +94,37 @@ describe('Mercado Pago', () => {
 
   it('MP_CLIENT_ID em branco conta como ausente', () => {
     expect(parseEnv({ ...BASE, MP_CLIENT_ID: '' }).MP_CLIENT_ID).toBeUndefined();
+  });
+});
+
+describe('icalInsecureAllowed (ICAL_ALLOW_INSECURE)', () => {
+  it('fora de produção, vale com a flag', () => {
+    expect(icalInsecureAllowed({ NODE_ENV: 'test', ICAL_ALLOW_INSECURE: '1' })).toBe(true);
+    expect(icalInsecureAllowed({ NODE_ENV: 'development', ICAL_ALLOW_INSECURE: '1' })).toBe(true);
+  });
+
+  it('sem a flag, nunca', () => {
+    expect(icalInsecureAllowed({ NODE_ENV: 'test' })).toBe(false);
+    expect(icalInsecureAllowed({ NODE_ENV: 'test', ICAL_ALLOW_INSECURE: '0' })).toBe(false);
+  });
+
+  it('em produção com APP_URL público, a flag é ignorada', () => {
+    expect(
+      icalInsecureAllowed({
+        NODE_ENV: 'production',
+        ICAL_ALLOW_INSECURE: '1',
+        APP_URL: 'https://app.phzm.com.br',
+      }),
+    ).toBe(false);
+  });
+
+  it('em produção com APP_URL local (build do E2E), vale', () => {
+    expect(
+      icalInsecureAllowed({
+        NODE_ENV: 'production',
+        ICAL_ALLOW_INSECURE: '1',
+        APP_URL: 'http://localhost:3100',
+      }),
+    ).toBe(true);
   });
 });

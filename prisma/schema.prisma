@@ -157,7 +157,7 @@ model Tenant {
   brandKey     String?      @map("brand_key")
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  organization   Organization    @relation(fields: [id], references: [id], onDelete: Cascade)
+  organization   Organization      @relation(fields: [id], references: [id], onDelete: Cascade)
   auditLogs      AuditLog[]
   roomTypes      RoomType[]
   rooms          Room[]
@@ -175,6 +175,9 @@ model Tenant {
   mpConnection   MpConnection?
   oauthStates    OAuthState[]
   webhookEvents  WebhookEvent[]
+  icalFeeds      IcalFeed[]
+  icalExports    IcalExportToken[]
+  syncConflicts  SyncConflict[]
 
   @@map("tenant")
 }
@@ -260,6 +263,8 @@ model Room {
   stays       Stay[]
   blocks      Block[]
   occupancies RoomOccupancy[]
+  icalFeeds   IcalFeed[]
+  icalExports IcalExportToken[]
 
   @@unique([tenantId, name])
   // Alvo das FKs compostas de stay, block e room_occupancy.
@@ -557,15 +562,19 @@ model Block {
   endDate         DateTime  @map("end_date") @db.Date
   reason          String?
   externalUid     String?   @map("external_uid")
+  /// Bloqueios `EXTERNAL`: o calendário importado que os criou (Fase 4).
+  icalFeedId      String?   @map("ical_feed_id") @db.Uuid
   createdByUserId String?   @map("created_by_user_id")
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   room        Room            @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
+  icalFeed    IcalFeed?       @relation(fields: [tenantId, icalFeedId], references: [tenantId, id], onDelete: Restrict)
   // 1:n no Prisma; no banco é no máximo uma, pelo unique (tenant_id, block_id).
   occupancies RoomOccupancy[]
 
   @@unique([tenantId, id])
+  @@unique([tenantId, icalFeedId, externalUid])
   // Alvo da FK de room_occupancy (mesmo papel do unique equivalente em stay).
   @@unique([tenantId, id, roomId, startDate, endDate])
   @@index([tenantId, roomId])
@@ -756,4 +765,94 @@ model WorkerHeartbeat {
   beatAt DateTime @map("beat_at") @db.Timestamptz(3)
 
   @@map("worker_heartbeat")
+}
+
+// ---------------------------------------------------------------------------
+// Fase 4: iCal. Calendários importados por quarto físico (D10), links de exportação
+// por quarto e canal de destino, e conflitos (só alerta, nunca sobrescreve).
+// ---------------------------------------------------------------------------
+
+enum IcalChannel {
+  BOOKING
+  AIRBNB
+  OTHER
+
+  @@map("ical_channel")
+}
+
+enum SyncConflictStatus {
+  OPEN
+  RESOLVED
+
+  @@map("sync_conflict_status")
+}
+
+/// Calendário externo de um quarto. A URL é um segredo (dá acesso ao calendário na OTA):
+/// fica cifrada; a tela mostra só `urlHost`.
+model IcalFeed {
+  id              String      @id @default(uuid()) @db.Uuid
+  tenantId        String      @map("tenant_id") @db.Uuid
+  roomId          String      @map("room_id") @db.Uuid
+  channel         IcalChannel
+  urlEnc          String      @map("url_enc")
+  urlHost         String      @map("url_host")
+  /// SHA-256 da URL normalizada: impede cadastrar o mesmo link duas vezes no quarto.
+  urlHash         String      @map("url_hash")
+  lastSyncAt      DateTime?   @map("last_sync_at") @db.Timestamptz(3)
+  lastSuccessAt   DateTime?   @map("last_success_at") @db.Timestamptz(3)
+  /// Código do último erro (`TIMEOUT`, `HTTP_404`...); a tela traduz.
+  lastError       String?     @map("last_error")
+  createdByUserId String      @map("created_by_user_id")
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  room      Room           @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
+  blocks    Block[]
+  conflicts SyncConflict[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, roomId, urlHash])
+  @@map("ical_feed")
+}
+
+/// Link `/ical/<token>.ics` de um quarto para um canal de destino. O token fica cifrado
+/// (o hotel vê o link de novo); a rota pública procura pelo hash.
+model IcalExportToken {
+  id        String      @id @default(uuid()) @db.Uuid
+  tenantId  String      @map("tenant_id") @db.Uuid
+  roomId    String      @map("room_id") @db.Uuid
+  channel   IcalChannel
+  tokenEnc  String      @map("token_enc")
+  tokenHash String      @unique @map("token_hash")
+  createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  room   Room   @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, roomId, channel])
+  @@map("ical_export_token")
+}
+
+/// Evento externo que o banco recusou (noite já ocupada). No máximo um OPEN por
+/// (feed, uid): índice parcial na migration.
+model SyncConflict {
+  id                String             @id @default(uuid()) @db.Uuid
+  tenantId          String             @map("tenant_id") @db.Uuid
+  icalFeedId        String             @map("ical_feed_id") @db.Uuid
+  externalUid       String             @map("external_uid")
+  startDate         DateTime           @map("start_date") @db.Date
+  endDate           DateTime           @map("end_date") @db.Date
+  /// Estadia local em choque, quando há (sem FK: é só a referência do alerta).
+  conflictingStayId String?            @map("conflicting_stay_id") @db.Uuid
+  status            SyncConflictStatus @default(OPEN)
+  /// `SYNCED`, `EVENT_REMOVED` ou `FEED_REMOVED`.
+  resolution        String?
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  resolvedAt        DateTime?          @map("resolved_at") @db.Timestamptz(3)
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  icalFeed IcalFeed @relation(fields: [tenantId, icalFeedId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, icalFeedId])
+  @@map("sync_conflict")
 }

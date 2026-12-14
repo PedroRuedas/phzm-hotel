@@ -20,6 +20,8 @@ const envObject = z.object({
   MP_TEST_ACCESS_TOKEN: z.string().min(1).optional(),
   // 32 bytes em base64 (AES-256-GCM dos tokens do MP e do CPF). Gere: openssl rand -base64 32
   PAYMENTS_ENCRYPTION_KEY: z.string().min(1).optional(),
+  // Fase 4 (iCal): '1' libera http e loopback no download de calendários. Só E2E e dev.
+  ICAL_ALLOW_INSECURE: z.string().min(1).optional(),
 });
 
 const envSchema = envObject.superRefine((env, ctx) => {
@@ -62,4 +64,23 @@ export function parseEnv(raw: Record<string, string | undefined>): Env {
 export function getEnv(): Env {
   cached ??= parseEnv(process.env);
   return cached;
+}
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * `ICAL_ALLOW_INSECURE=1` vale fora de produção, ou em produção só com `APP_URL` local (o
+ * build de produção que o E2E sobe). Num endereço público é ignorada: o download dos
+ * calendários fica sempre restrito a https e a IPs públicos. Mesma regra do `MP_FAKE`.
+ */
+export function icalInsecureAllowed(
+  raw: Record<string, string | undefined> = process.env,
+): boolean {
+  if (raw.ICAL_ALLOW_INSECURE?.trim() !== '1') return false;
+  if (raw.NODE_ENV !== 'production') return true;
+  try {
+    return LOCAL_HOSTS.has(new URL(raw.APP_URL?.trim() ?? '').hostname);
+  } catch {
+    return false;
+  }
 }
