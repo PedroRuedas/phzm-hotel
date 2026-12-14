@@ -37,6 +37,8 @@ export interface MapRoom {
   roomTypeName: string;
   floor: string | null;
   housekeepingStatus: HousekeepingStatus;
+  /** Conflitos abertos dos calendários externos deste quarto (D10). */
+  calendarConflicts: number;
 }
 
 export interface MapBar {
@@ -93,6 +95,8 @@ export async function loadMapView(
       floor: true,
       housekeepingStatus: true,
       roomType: { select: { name: true } },
+      // Conflitos abertos por calendário, na mesma consulta dos quartos (o teste conta).
+      icalFeeds: { select: { _count: { select: { conflicts: { where: { status: 'OPEN' } } } } } },
     },
     orderBy: [
       { roomType: { name: 'asc' } },
@@ -182,6 +186,7 @@ export async function loadMapView(
       roomTypeName: r.roomType.name,
       floor: r.floor,
       housekeepingStatus: r.housekeepingStatus,
+      calendarConflicts: r.icalFeeds.reduce((n, f) => n + f._count.conflicts, 0),
     })),
     bars,
   };

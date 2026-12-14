@@ -11,6 +11,8 @@ import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { TrialBadge } from '../_shell/trial-badge';
 
+import { CalendarAlerts } from './calendar-alerts';
+
 export async function generateMetadata({ params }: PageProps<'/[tenantSlug]'>): Promise<Metadata> {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
@@ -98,6 +100,10 @@ export default async function TodayPage({ params }: PageProps<'/[tenantSlug]'>) 
           </article>
         ))}
       </section>
+
+      {can(ctx.role, 'reservations.write') ? (
+        <CalendarAlerts tenantSlug={tenantSlug} timezone={ctx.tenant.timezone} />
+      ) : null}
 
       <section
         aria-labelledby="comeco-titulo"

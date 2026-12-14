@@ -278,6 +278,32 @@ describe('getMapView', () => {
     expect(viewA.bars).toHaveLength(1);
   });
 
+  it('each room carries its count of OPEN calendar conflicts', async () => {
+    const h = await hotel('ical');
+    const withConflicts = await newRoom(h, { name: 'A1' });
+    const clean = await newRoom(h, { name: 'A2' });
+    const { rows } = await owner.query<{ id: string }>(
+      `insert into ical_feed (id, tenant_id, room_id, channel, url_enc, url_host, url_hash, created_by_user_id)
+       values (gen_random_uuid(), $1, $2, 'BOOKING', 'x', 'admin.booking.com', $3, 'u')
+       returning id`,
+      [h.tenantId, withConflicts, randomUUID()],
+    );
+    for (const [uid, status] of [
+      ['a', 'OPEN'],
+      ['b', 'OPEN'],
+      ['c', 'RESOLVED'],
+    ] as const) {
+      await owner.query(
+        `insert into sync_conflict (id, tenant_id, ical_feed_id, external_uid, start_date, end_date, status)
+         values (gen_random_uuid(), $1, $2, $3, '2036-10-01', '2036-10-03', $4)`,
+        [h.tenantId, rows[0]!.id, uid, status],
+      );
+    }
+    const view = await getMapView(h.headers, h.slug, { from: day('2036-09-28'), days: 14 });
+    const counts = Object.fromEntries(view.rooms.map((r) => [r.id, r.calendarConflicts]));
+    expect(counts).toEqual({ [withConflicts]: 2, [clean]: 0 });
+  });
+
   it('housekeeping → ForbiddenError', async () => {
     const h = await hotel('hk');
     const hk = await housekeeper(h);

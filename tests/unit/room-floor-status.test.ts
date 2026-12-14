@@ -13,6 +13,7 @@ const room = (housekeepingStatus: HousekeepingStatus, id = 'r1'): MapRoom => ({
   roomTypeId: 'standard',
   roomTypeName: 'Standard',
   housekeepingStatus,
+  calendarConflicts: 0,
 });
 const block: MapBar = {
   kind: 'BLOCK',

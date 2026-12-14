@@ -27,6 +27,7 @@ import {
   type StayRange,
 } from './_lib/drag-math';
 import { CHANGEABLE } from './bar-details';
+import { CalendarConflictBadge } from './calendar-conflict-badge';
 import { dragAccessibility } from './drag-a11y';
 import { weekdayShort, shortDate } from './labels';
 import { type BarPlacement, type DragData, MapBarView } from './map-bar';
@@ -364,10 +365,11 @@ export function MapGrid({
             r.kind === 'room' ? (
               <div
                 key={`label-${r.room.id}`}
-                className="sticky left-0 flex h-14 items-center border-r border-b border-border bg-card px-3 text-sm font-medium tabular-nums"
+                className="sticky left-0 flex h-14 items-center gap-1.5 border-r border-b border-border bg-card px-3 text-sm font-medium tabular-nums"
                 style={{ gridRow: r.row, gridColumn: 1 }}
               >
                 {r.room.name}
+                <CalendarConflictBadge count={r.room.calendarConflicts} />
               </div>
             ) : null,
           )}

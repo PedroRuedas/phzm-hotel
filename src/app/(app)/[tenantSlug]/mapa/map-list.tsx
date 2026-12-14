@@ -10,6 +10,7 @@ import { addDays, type LocalDate } from '@/lib/dates';
 import type { MapBar, MapRoom, MapView } from '@/modules/reservations/map-view';
 
 import { dayBuckets } from './_lib/day-buckets';
+import { CalendarConflictBadge } from './calendar-conflict-badge';
 import { CHANGEABLE, StatusBadge } from './bar-details';
 import { BLOCK, balanceLabel, dayLabel, shortDate } from './labels';
 
@@ -249,8 +250,9 @@ function RoomGroup({
   const mine = bars.filter((b) => b.roomId === room.id);
   return (
     <section aria-labelledby={id} className="flex flex-col">
-      <h2 id={id} className="font-sans text-base font-semibold">
+      <h2 id={id} className="flex items-center gap-1.5 font-sans text-base font-semibold">
         Quarto {room.name}
+        <CalendarConflictBadge count={room.calendarConflicts} />
       </h2>
       <p className="text-sm text-muted-foreground">{room.roomTypeName}</p>
       {mine.length === 0 ? (
