@@ -94,6 +94,14 @@ describe('worker (pg-boss)', () => {
     expect(schedules.map((s) => s.cron)).toEqual(['0 4 * * *']);
   });
 
+  it('registerJobs schedules ical.sync every 15 minutes', async () => {
+    await registerJobs(boss, { now: () => BEAT });
+
+    const schedules = await boss.getSchedules(QUEUES.icalSync);
+    expect(QUEUES.icalSync).toBe('ical.sync');
+    expect(schedules.map((s) => s.cron)).toEqual(['*/15 * * * *']);
+  });
+
   it('stop() resolves cleanly', async () => {
     await registerJobs(boss, { now: () => BEAT }, FAST);
     stopped = true;

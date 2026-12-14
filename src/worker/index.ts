@@ -17,7 +17,7 @@ async function main(): Promise<void> {
   await boss.start();
   await registerJobs(boss, { now: () => new Date() });
   console.log(
-    '[worker] iniciado: filas system.heartbeat (a cada minuto), system.purge-rate-limit (de hora em hora) e reservations.expire (a cada minuto) agendadas',
+    '[worker] iniciado: filas system.heartbeat, reservations.expire e payments.sweep (a cada minuto), system.purge-rate-limit (de hora em hora), payments.refresh-tokens (diária) e ical.sync (a cada 15 min) agendadas',
   );
 
   let stopping = false;

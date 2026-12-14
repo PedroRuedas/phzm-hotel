@@ -2,6 +2,7 @@ import { PgBoss } from 'pg-boss';
 
 import { runExpireReservations } from './jobs/expire-reservations';
 import { runHeartbeat } from './jobs/heartbeat';
+import { runIcalSync } from './jobs/ical-sync';
 import { runPaymentsSweep } from './jobs/payments-sweep';
 import { runPurgeRateLimit } from './jobs/purge-rate-limit';
 import { runRefreshMpTokens } from './jobs/refresh-mp-tokens';
@@ -13,6 +14,7 @@ export const QUEUES = {
   expireReservations: 'reservations.expire',
   refreshMpTokens: 'payments.refresh-tokens',
   paymentsSweep: 'payments.sweep',
+  icalSync: 'ical.sync',
 } as const;
 
 /** Dependências injetadas nos handlers (relógio, e nas próximas fases, clientes externos). */
@@ -72,4 +74,10 @@ export async function registerJobs(
     await runPaymentsSweep(deps);
   });
   await boss.schedule(QUEUES.paymentsSweep, '* * * * *');
+
+  await boss.createQueue(QUEUES.icalSync);
+  await boss.work(QUEUES.icalSync, workOptions, async () => {
+    await runIcalSync(deps);
+  });
+  await boss.schedule(QUEUES.icalSync, '*/15 * * * *');
 }

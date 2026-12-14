@@ -12,7 +12,9 @@ import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { ForbiddenError } from '@/server/auth/errors';
 import { db } from '@/server/db/client';
+import type { OwnerQuery } from '@/server/db/owner';
 import { RateLimitedError } from '@/server/security/rate-limit';
+import { runIcalSync } from '@/worker/jobs/ical-sync';
 
 import { signInHeaders } from '../setup/auth';
 import { ownerUrl } from '../setup/db';
@@ -409,5 +411,28 @@ describe('syncFeedNow e syncTenantFeeds', () => {
     expect(processed).toBe(1);
     expect(failed).toEqual([second]);
     expect(await h.blocks()).toHaveLength(1);
+  });
+});
+
+describe('runIcalSync (job ical.sync)', () => {
+  it('sincroniza os hotéis com calendário; um calendário com erro não para os outros', async () => {
+    const a = await setup();
+    const b = await setup();
+    const ownerDb = {
+      query: async () => ({ rows: [{ id: a.tenantId }, { id: b.tenantId }] }),
+    } as unknown as OwnerQuery;
+    const result = await runIcalSync(
+      {
+        now: () => NOW,
+      },
+      ownerDb,
+      async (url) => {
+        if (url.includes(a.slug)) throw new Error('falha inesperada');
+        return cal(['a', '2034-03-10', '2034-03-13']);
+      },
+    );
+    expect(result).toEqual({ feeds: 1, failed: 1 });
+    expect(await a.blocks()).toEqual([]);
+    expect(await b.blocks()).toHaveLength(1);
   });
 });
