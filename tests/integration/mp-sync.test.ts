@@ -246,18 +246,21 @@ describe('syncMpPayment', () => {
     expect(deposits[0]!.status).toBe('APPROVED');
   });
 
-  it('aprovado com valor diferente: continua PENDING, audit de alerta, IGNORED (Review Focus 2)', async () => {
+  it('aprovado com valor diferente: vira Pix sem quarto com o valor recebido, reserva continua PENDING (T7-a)', async () => {
     const h = await hotel('valor');
     const { reservation, pix, mpId } = await book(h);
     const approved = mp.approve(mpId);
     mp.payments.set(mpId, { ...approved, amountCents: approved.amountCents - 1 });
 
-    expect(await syncMpPayment(h.tenantId, mpId, deps())).toBe('IGNORED');
+    expect(await syncMpPayment(h.tenantId, mpId, deps())).toBe('ORPHANED');
     expect((await paymentsOf(reservation.id))[0]).toMatchObject({
-      status: 'PENDING',
+      status: 'APPROVED',
+      orphan: true,
+      amount: pix.amount - 1,
       provider_status: 'approved',
     });
     expect((await reservationStatus(reservation.id)).status).toBe('PENDING');
+    expect(await audits(h.tenantId, 'payment.approved')).toHaveLength(0);
     const alert = await audits(h.tenantId, 'payment.amount_mismatch');
     expect(alert).toHaveLength(1);
     expect(alert[0]!.entity_id).toBe(pix.id);
@@ -266,9 +269,13 @@ describe('syncMpPayment', () => {
       expected: pix.amount,
       received: pix.amount - 1,
     });
-    // Consultar de novo não repete o alerta.
-    expect(await syncMpPayment(h.tenantId, mpId, deps())).toBe('IGNORED');
+    const orphaned = await audits(h.tenantId, 'payment.orphaned');
+    expect(orphaned).toHaveLength(1);
+    expect(orphaned[0]!.metadata).toMatchObject({ reason: 'amount_mismatch' });
+    // Consultar de novo não repete o alerta nem muda o pagamento.
+    expect(await syncMpPayment(h.tenantId, mpId, deps())).toBe('NOOP');
     expect(await audits(h.tenantId, 'payment.amount_mismatch')).toHaveLength(1);
+    expect(await audits(h.tenantId, 'payment.orphaned')).toHaveLength(1);
   });
 
   it('external_reference de outro pagamento: IGNORED, nada aprovado, audit de alerta (Review Focus 2)', async () => {

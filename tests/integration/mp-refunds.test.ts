@@ -7,6 +7,7 @@ import { createRoomType } from '@/modules/inventory/inventory';
 import { MpError } from '@/modules/payments/mp/client';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
 import { sweepPayments } from '@/modules/payments/sweep';
+import { syncMpPayment } from '@/modules/payments/sync';
 import { CANCELLATION_TEMPLATES } from '@/modules/rates/policy';
 import { cancelReservation } from '@/modules/reservations/change';
 import { createDeskReservation } from '@/modules/reservations/desk';
@@ -397,9 +398,55 @@ describe('estornos do Mercado Pago', () => {
     expect(h.mp.callsTo('refund')).toHaveLength(1);
   });
 
+  it('Pix pago com valor diferente do sinal vira Pix sem quarto e é estornado com o valor recebido (T7-a)', async () => {
+    const h = await setup();
+    const paymentId = randomUUID();
+    const pix = await h.mp.createPix('AT-REFUND', {
+      idempotencyKey: paymentId,
+      externalReference: paymentId,
+      amountCents: 5000,
+      description: 'Reserva',
+      expiresAt: NOW,
+      notificationUrl: null,
+      payer: {
+        email: 'hospede@example.com',
+        firstName: 'Joana',
+        lastName: 'Lima',
+        cpf: '52998224725',
+      },
+    });
+    await owner.query(
+      `insert into payment (id, tenant_id, reservation_id, kind, method, amount, status,
+           provider_payment_id, provider_account_id, created_at)
+       values ($1, $2, $3, 'DEPOSIT', 'PIX_MP', 5000, 'PENDING', $4, $5, clock_timestamp())`,
+      [paymentId, h.tenantId, h.reservationId, pix.id, h.mp.sellerUserId],
+    );
+    const approved = h.mp.approve(pix.id);
+    h.mp.payments.set(pix.id, { ...approved, amountCents: 4200 });
+
+    expect(await syncMpPayment(h.tenantId, pix.id, h.deps)).toBe('ORPHANED');
+    const folio = await h.folio();
+    const divergent = folio.payments.find((p) => p.id === paymentId)!;
+    expect(divergent).toMatchObject({ status: 'APPROVED', amount: 4200, orphanRefundable: 4200 });
+    expect(divergent.canRefundOrphan).toBe(true);
+    expect(await countRefundableOrphans(h.manager, h.slug)).toBe(1);
+
+    await refundOrphan(h.manager, h.slug, { paymentId, expectedAmount: 4200 }, h.deps);
+    const sent = (await h.refunds()).filter((r) => r.refund_of_payment_id === paymentId);
+    expect(sent).toMatchObject([{ amount: 4200, status: 'APPROVED', method: 'PIX_MP' }]);
+    expect(h.mp.callsTo('refund')).toHaveLength(1);
+    expect(await countRefundableOrphans(h.manager, h.slug)).toBe(0);
+  });
+
   it('distribui do pagamento mais recente para o mais antigo', async () => {
     const h = await setup();
     const newer = await h.payment(2000);
+    // created_at tem precisão de milissegundo: sem isso, os dois podem empatar e a ordem
+    // cairia no desempate pelo id aleatório.
+    await owner.query(
+      `update payment set created_at = created_at + interval '1 second' where id = $1`,
+      [newer.paymentId],
+    );
     await h.cancel(5000);
     expect(h.mp.callsTo('refund').map((call) => call.args[0])).toEqual([newer.mpId, h.mpId]);
     expect(await h.refunds()).toEqual(

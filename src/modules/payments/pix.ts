@@ -112,8 +112,9 @@ function findOpenPix(tx: TenantTx, tenantId: string, reservationId: string) {
 }
 
 /**
- * O hóspede já pagou um Pix desta reserva que ficou `PENDING` (o MP diz `approved`, mas o
- * valor não bate): não se cria outro Pix, para ninguém pagar duas vezes. O hotel resolve.
+ * O hóspede já pagou um Pix desta reserva com valor que não bate com o sinal: ele virou
+ * "Pix sem quarto" (`APPROVED` + `orphan`), ou ficou `PENDING` com o MP dizendo `approved`
+ * (linhas anteriores à T7). Não se cria outro Pix, para ninguém pagar duas vezes.
  */
 async function hasPaidPixInReview(
   tx: TenantTx,
@@ -126,8 +127,10 @@ async function hasPaidPixInReview(
       reservationId,
       kind: 'DEPOSIT',
       method: 'PIX_MP',
-      status: 'PENDING',
-      providerStatus: 'approved',
+      OR: [
+        { status: 'PENDING', providerStatus: 'approved' },
+        { status: 'APPROVED', orphan: true },
+      ],
     },
     select: { id: true },
   });

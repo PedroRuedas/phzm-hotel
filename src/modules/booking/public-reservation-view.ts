@@ -102,6 +102,7 @@ export function maskEmail(email: string): string {
 
 type PixRow = {
   status: string;
+  orphan: boolean;
   providerStatus: string | null;
   qrCode: string | null;
   qrCodeBase64: string | null;
@@ -119,8 +120,15 @@ function mpPixState(
   open: (PixRow & { qrCode: string }) | null;
 } {
   if (!pending) return { pixState: null, open: null };
-  // Pix já pago no MP que ficou PENDING (valor divergente): o QR dele nunca volta para a tela.
-  if (rows.some((p) => p.status === 'PENDING' && p.providerStatus === 'approved')) {
+  // Pix já pago com valor divergente (vira "Pix sem quarto"; linhas antigas ficaram PENDING
+  // com o MP dizendo approved): o QR nunca volta para a tela e o hotel entra em contato.
+  if (
+    rows.some(
+      (p) =>
+        (p.status === 'PENDING' && p.providerStatus === 'approved') ||
+        (p.status === 'APPROVED' && p.orphan),
+    )
+  ) {
     return { pixState: 'IN_REVIEW', open: null };
   }
   const open = rows.find((p): p is PixRow & { qrCode: string } =>
@@ -168,6 +176,7 @@ export async function getPublicReservationView(
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           select: {
             status: true,
+            orphan: true,
             providerStatus: true,
             qrCode: true,
             qrCodeBase64: true,

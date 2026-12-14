@@ -6,8 +6,10 @@
  * Regras de confiança:
  * - o status vem só do `GET /v1/payments/{id}` com o token do hotel (nunca do corpo do
  *   webhook nem do cliente), feito FORA da transação;
- * - o `external_reference` tem de ser o id do pagamento local, e o valor tem de bater;
- *   senão nada é aprovado e fica um audit de alerta (`metadata.alert = true`).
+ * - o `external_reference` tem de ser o id do pagamento local, senão nada é aprovado e fica
+ *   um audit de alerta (`metadata.alert = true`);
+ * - o valor tem de bater para confirmar a reserva. Pago com outro valor, o Pix vira "Pix sem
+ *   quarto" com o valor recebido (alerta `payment.amount_mismatch`), para o hotel estornar.
  *
  * Concorrência: a transação trava a reserva (FOR UPDATE) e só então relê o pagamento; duas
  * sincronizações da mesma aprovação se enfileiram e a segunda enxerga `APPROVED` (`NOOP`).
@@ -179,14 +181,26 @@ async function approve(
   // Já aplicado (ou já estornado): nada a fazer.
   if (payment.status === 'APPROVED' || payment.status === 'REFUNDED') return 'NOOP';
   if (remote.amountCents !== payment.amount) {
-    if (ctx.statusChanged) {
-      await alert(tx, 'payment.amount_mismatch', payment, {
-        providerStatus: remote.status,
-        expected: payment.amount,
-        received: remote.amountCents,
-      });
-    }
-    return 'IGNORED';
+    // O dinheiro entrou, mas não com o valor do sinal: não confirma a reserva. Vira "Pix sem
+    // quarto" com o valor recebido, para a equipe ver e estornar pelo MP (decisão T7-a).
+    if (payment.status !== 'PENDING' || remote.amountCents <= 0) return 'IGNORED';
+    await alert(tx, 'payment.amount_mismatch', payment, {
+      providerStatus: remote.status,
+      expected: payment.amount,
+      received: remote.amountCents,
+    });
+    await tx.payment.updateMany({
+      where: { id: payment.id, tenantId, status: 'PENDING' },
+      data: { status: 'APPROVED', orphan: true, amount: remote.amountCents },
+    });
+    await alert(tx, 'payment.orphaned', payment, {
+      code: reservation.code,
+      reservationStatus: reservation.status,
+      reason: 'amount_mismatch',
+      expected: payment.amount,
+      received: remote.amountCents,
+    });
+    return 'ORPHANED';
   }
 
   // O dinheiro entrou: o pagamento é APPROVED em qualquer caso (mesmo que o Pix tenha sido
