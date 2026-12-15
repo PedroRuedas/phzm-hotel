@@ -66,6 +66,7 @@ export interface MapSeed {
 /** Apaga reservas, bloqueios e inventário do hotel (dos filhos para os pais; FKs RESTRICT). */
 export async function resetHotel(db: pg.Client, tenantId: string): Promise<void> {
   for (const table of [
+    'sync_conflict',
     'room_occupancy',
     'payment',
     'stay',
@@ -75,6 +76,8 @@ export async function resetHotel(db: pg.Client, tenantId: string): Promise<void>
     'guest',
     'price_rule',
     'rate_plan',
+    'ical_feed',
+    'ical_export_token',
     'room',
     'room_type',
   ]) {

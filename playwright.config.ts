@@ -51,6 +51,8 @@ export default defineConfig({
       MP_WEBHOOK_SECRET: '',
       MP_TEST_ACCESS_TOKEN: '',
       PAYMENTS_ENCRYPTION_KEY: E2E_PAYMENTS_KEY,
+      // O ical.spec serve o .ics de um servidor http local (vale porque o APP_URL é local).
+      ICAL_ALLOW_INSECURE: '1',
     },
   },
 });
