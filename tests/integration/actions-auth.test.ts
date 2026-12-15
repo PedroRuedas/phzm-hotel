@@ -68,6 +68,14 @@ const MODULES = {
     permission: 'settings.manage',
     denied: NO_SETTINGS,
   },
+  'quartos/[roomId]/calendarios': {
+    load: () => import('@/app/(app)/[tenantSlug]/quartos/[roomId]/calendarios/actions'),
+    shape: 'result',
+    // A Recepção vê os calendários, mas cadastrar, remover, sincronizar e gerar link é da gerência.
+    role: 'front_desk',
+    permission: 'settings.manage',
+    denied: 'Só o dono ou o gerente podem mudar os calendários do quarto.',
+  },
   tarifas: {
     load: () => import('@/app/(app)/[tenantSlug]/tarifas/actions'),
     shape: 'result',

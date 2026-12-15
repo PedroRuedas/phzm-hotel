@@ -1,6 +1,7 @@
-import { BedDouble, ChevronDown, CircleOff, Pencil } from 'lucide-react';
+import { BedDouble, CalendarSync, ChevronDown, CircleOff, Pencil } from 'lucide-react';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
+import Link from 'next/link';
 import { forbidden } from 'next/navigation';
 
 import { formatBRL } from '@/lib/money';
@@ -8,8 +9,8 @@ import { listInventory } from '@/modules/inventory/inventory';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
-import { AddRoomForm, EditRoomForm, RoomActiveForm } from './room-forms';
-import { DeleteRoomTypeForm, RoomTypeForm } from './room-type-form';
+import { AddRoomForm, EditRoomForm, RoomActiveForm } from '../room-forms';
+import { DeleteRoomTypeForm, RoomTypeForm } from '../room-type-form';
 
 export async function generateMetadata({
   params,
@@ -162,6 +163,17 @@ export default async function RoomsPage({ params }: PageProps<'/[tenantSlug]/qua
                             </span>
                           </summary>
                           <div className="flex flex-col gap-5 pt-2 pb-6">
+                            <Link
+                              href={`/${tenantSlug}/quartos/${room.id}/calendarios`}
+                              className="inline-flex min-h-11 w-fit items-center gap-2 text-[0.9375rem] font-medium text-primary underline-offset-4 hover:underline"
+                            >
+                              <CalendarSync
+                                aria-hidden="true"
+                                className="size-4"
+                                strokeWidth={1.75}
+                              />
+                              Calendários do quarto {room.name} (Booking, Airbnb)
+                            </Link>
                             <EditRoomForm tenantSlug={tenantSlug} room={room} types={typeOptions} />
                             <div className="flex flex-col gap-2 border-t border-border pt-5">
                               <p className="text-sm text-muted-foreground">
