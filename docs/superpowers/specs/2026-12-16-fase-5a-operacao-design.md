@@ -100,11 +100,15 @@ arquivo, e os códigos gravados continuam valendo.
 - Modelo `FolioItem`: `tenantId`, `reservationId`, `stayId?`, `description` (1–80), `quantity`
   (1–99), `unitPrice` (centavos, > 0), `amount` (= qtd × preço, gravado), `createdBy`,
   `createdAt`, `voidedAt?`, `voidedBy?`, `voidReason?`. Itens nunca são apagados, só estornados.
-- **Regra única de saldo:** `reservationBalance(s)` passa a devolver
-  `{ total, extras, paid, balance }`, com `balance = total + extras − paid`, em que `extras` é a
-  soma dos itens não estornados. Todo lugar que mostra saldo já usa essa função. O teto de
-  reembolso (`refundableCeiling`) não muda de significado: reembolsa o que foi pago além do
-  devido.
+- **Regra única de saldo:** hoje há três cálculos: `reservationBalance`, `reservationBalances`
+  (mapa e lista, só `total − pago`) e o `overpaid` de `recordDeskPayment`. Os três passam a usar
+  uma função só, que devolve `{ total, extras, paid, balance }` com
+  `balance = total + extras − paid` (`extras` = soma dos itens não estornados), carregando os
+  extras de várias reservas numa consulta. O teto de reembolso por cancelamento
+  (`refundableCeiling`, tudo o que foi pago menos os reembolsos) não muda.
+- **Nomes:** `src/modules/reservations/folio.ts` já existe e é a ficha da reserva
+  (`ReservationFolio`). O módulo novo é `src/modules/reservations/charges.ts` e o modelo é
+  `FolioItem` (tabela `folio_item`); na tela, a seção se chama "Conta".
 - **Quem lança:** `frontdesk.operate`, só em reserva `CONFIRMED` ou `CHECKED_IN`. **Quem estorna
   um item:** `reservations.write`, com motivo. Ambos auditados (`folio.item_added`,
   `folio.item_voided`).
@@ -122,8 +126,16 @@ arquivo, e os códigos gravados continuam valendo.
   já existe). Grava em `Reservation.pendingBalance` (centavos) e `pendingReason`, e audita
   `reservation.checked_out` com `pending`. Na lista de reservas, um filtro "Com pendência" mostra
   essas reservas. Um pagamento posterior que zere o saldo limpa a pendência.
-- Saldo negativo (pagou a mais) não bloqueia. A tela avisa "Hóspede tem R$ X a receber de
-  volta" com o atalho para o reembolso que já existe.
+- **Check-out antecipado:** hoje `checkOut` encurta as estadias, mas não mexe no total. O
+  formulário de check-out antecipado mostra as noites não usadas e pergunta "Cobrar as noites não
+  usadas?" (padrão: sim, nada muda no dinheiro, que é o comportamento atual) 🟡. Com "não", as
+  noites cortadas saem do `priceBreakdown` da estadia e do `total` da reserva, antes de calcular o
+  saldo, e o audit registra o valor retirado. Multa por saída antecipada fica fora da 5A.
+- **Saldo negativo (pagou a mais):** não bloqueia. A tela avisa "Hóspede tem R$ X a receber de
+  volta" e mostra a ação nova **Devolver crédito**, para reservas `CHECKED_IN` ou `CHECKED_OUT`,
+  com `refunds.approve`. O teto é `max(0, pago − (total + extras))`. Reaproveita o caminho de
+  reembolso do cancelamento (`recordRefund`): pela API do MP quando o pagamento de origem é Pix
+  MP, senão manual com o método escolhido. Auditado (`reservation.credit_refunded`).
 - **Quarto sujo:** no check-out (inclusive antecipado), cada quarto que a reserva ocupava na noite
   anterior vira `DIRTY`, com um `HousekeepingEvent` de origem `CHECKOUT`.
 
@@ -157,10 +169,13 @@ arquivo, e os códigos gravados continuam valendo.
   - noites de canal externo = noites de bloqueios iCal, mostradas à parte, sem receita;
   - ocupação = (vendidas + externas) ÷ disponíveis; ADR = receita de diárias ÷ vendidas (sem as
     externas); RevPAR = receita de diárias ÷ disponíveis;
-  - receita de diárias (competência) = soma dos `nightlyPrices` das noites no período, mais itens
+  - receita de diárias (competência) = soma das noites de `Stay.priceBreakdown` (JSON; linhas
+    antigas usam o formato curto `{price}`, já tratado em `folio.ts`) com data no período, mais itens
     de folio não estornados lançados no período, mostrados separados ("Diárias" e "Consumos");
-  - faturamento de caixa = pagamentos `APPROVED` com data de aprovação no período, menos
-    reembolsos aprovados no período;
+  - faturamento de caixa = pagamentos `APPROVED` com `approvedAt` no período, menos reembolsos
+    com `approvedAt` no período. **`Payment.approvedAt` é coluna nova:** preenchida em todo
+    caminho que aprova (webhook e sincronização do MP, Pix órfão, `confirmDeposit`, pagamento de
+    balcão, reembolso manual e pelo MP); as linhas antigas recebem `createdAt` na migração;
   - reservas por canal = contagem e receita por `channel`, das reservas com estadia no período.
 - "Hoje": chegadas e saídas do dia, com link para a ficha.
 - Visual: cartões de número no topo, uma barra de ocupação por dia no período e a tabela por
@@ -183,7 +198,10 @@ arquivo, e os códigos gravados continuam valendo.
   (`frontdesk.operate`), com os mesmos campos e validação do pré-check-in. Auditado sem
   registrar os valores (só quais campos mudaram).
 - **Pré-check-in:** cada reserva ganha um token aleatório (`PreCheckin`: `reservationId`,
-  `tokenHash`, `expiresAt` = saída + 1 dia, `submittedAt?`). A ficha da reserva mostra "Copiar
+  `tokenHash`, `expiresAt` = saída + 1 dia, `submittedAt?`). O link não tem o slug do hotel: a
+  rota pública acha a reserva por uma função `SECURITY DEFINER` que recebe o hash do token e
+  devolve só `tenant_id` e `reservation_id`, igual ao token de exportação do iCal
+  (migração `20261214120000_ical`); daí em diante tudo roda em `withTenant`. A ficha da reserva mostra "Copiar
   link do pré-check-in" e "Abrir no WhatsApp" (`https://wa.me/<telefone>?text=...`, abre no
   aparelho de quem clicou, nenhuma API). O link público `/pre-checkin/<token>` mostra o nome do
   hotel e as datas, o formulário mobile da ficha e o consentimento versionado
@@ -195,6 +213,11 @@ arquivo, e os códigos gravados continuam valendo.
 
 ### 5.6 LGPD: exportar e anonimizar
 
+- **Quem é o hóspede:** cada reserva cria seu próprio `Guest`, sem juntar pessoas. A ação parte do
+  hóspede da reserva aberta e lista as outras reservas do hotel com o mesmo e-mail ou o mesmo
+  telefone (normalizado) como "possivelmente da mesma pessoa", desmarcadas 🟡. Quem atende o
+  pedido marca as que são da pessoa; exportar e anonimizar valem para os hóspedes marcados. O CPF
+  cifrado não serve para procurar.
 - Na ficha da reserva, para `guests.export_delete`, um menu "Dados do hóspede" com:
   - **Exportar (JSON):** baixa um JSON com os dados pessoais decifrados, reservas, estadias,
     consumos, pagamentos (sem dados de provedor) e consentimentos. Auditado
@@ -212,7 +235,9 @@ arquivo, e os códigos gravados continuam valendo.
 
 Tabelas novas: `folio_item`, `housekeeping_event`, `pre_checkin`. Colunas novas, todas
 opcionais: `guest.*` da seção 5.5, `guest.anonymized_at`, `reservation.travel_reason`,
-`reservation.transport_mode`, `reservation.pending_balance`, `reservation.pending_reason`. Todas as
+`reservation.transport_mode`, `reservation.pending_balance`, `reservation.pending_reason` e
+`payment.approved_at` (com backfill a partir de `created_at`). Função `SECURITY DEFINER` para o
+token do pré-check-in. Todas as
 tabelas novas com `tenant_id`, FK composta `(tenant_id, …)` e política RLS como as demais.
 
 ## 7. O que fica para quem constrói
