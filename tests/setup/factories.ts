@@ -36,6 +36,9 @@ export async function createTenantAsOwner(
  */
 export async function deleteTenantAsOwner(owner: pg.Client, id: string): Promise<void> {
   // Todas as FKs de tenant são RESTRICT: apaga dos filhos para os pais.
+  await owner.query('delete from folio_item where tenant_id = $1', [id]);
+  await owner.query('delete from pre_checkin where tenant_id = $1', [id]);
+  await owner.query('delete from housekeeping_event where tenant_id = $1', [id]);
   await owner.query('delete from room_occupancy where tenant_id = $1', [id]);
   await owner.query('update payment set refund_of_payment_id = null where tenant_id = $1', [id]);
   await owner.query('delete from payment where tenant_id = $1', [id]);

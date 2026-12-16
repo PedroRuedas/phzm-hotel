@@ -157,27 +157,30 @@ model Tenant {
   brandKey     String?      @map("brand_key")
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  organization   Organization      @relation(fields: [id], references: [id], onDelete: Cascade)
-  auditLogs      AuditLog[]
-  roomTypes      RoomType[]
-  rooms          Room[]
-  ratePlans      RatePlan[]
-  priceRules     PriceRule[]
-  holidays       Holiday[]
-  guests         Guest[]
-  reservations   Reservation[]
-  stays          Stay[]
-  blocks         Block[]
-  occupancies    RoomOccupancy[]
-  payments       Payment[]
-  refundRequests RefundRequest[]
-  settings       TenantSettings?
-  mpConnection   MpConnection?
-  oauthStates    OAuthState[]
-  webhookEvents  WebhookEvent[]
-  icalFeeds      IcalFeed[]
-  icalExports    IcalExportToken[]
-  syncConflicts  SyncConflict[]
+  organization       Organization        @relation(fields: [id], references: [id], onDelete: Cascade)
+  auditLogs          AuditLog[]
+  roomTypes          RoomType[]
+  rooms              Room[]
+  ratePlans          RatePlan[]
+  priceRules         PriceRule[]
+  holidays           Holiday[]
+  guests             Guest[]
+  reservations       Reservation[]
+  stays              Stay[]
+  blocks             Block[]
+  occupancies        RoomOccupancy[]
+  payments           Payment[]
+  refundRequests     RefundRequest[]
+  settings           TenantSettings?
+  mpConnection       MpConnection?
+  oauthStates        OAuthState[]
+  webhookEvents      WebhookEvent[]
+  icalFeeds          IcalFeed[]
+  icalExports        IcalExportToken[]
+  syncConflicts      SyncConflict[]
+  folioItems         FolioItem[]
+  housekeepingEvents HousekeepingEvent[]
+  preCheckins        PreCheckin[]
 
   @@map("tenant")
 }
@@ -260,11 +263,12 @@ model Room {
   // FK composta: o tipo precisa ser do mesmo hotel (FK ignora RLS, então a garantia é estrutural).
   roomType RoomType @relation(fields: [tenantId, roomTypeId], references: [tenantId, id], onDelete: Restrict)
 
-  stays       Stay[]
-  blocks      Block[]
-  occupancies RoomOccupancy[]
-  icalFeeds   IcalFeed[]
-  icalExports IcalExportToken[]
+  stays              Stay[]
+  blocks             Block[]
+  occupancies        RoomOccupancy[]
+  icalFeeds          IcalFeed[]
+  icalExports        IcalExportToken[]
+  housekeepingEvents HousekeepingEvent[]
 
   @@unique([tenantId, name])
   // Alvo das FKs compostas de stay, block e room_occupancy.
@@ -461,18 +465,38 @@ enum PaymentStatus {
 
 /// Hóspede. `phone` em E.164. Campos FNRH chegam na Fase 5.
 model Guest {
-  id             String    @id @default(uuid()) @db.Uuid
-  tenantId       String    @map("tenant_id") @db.Uuid
-  name           String
-  phone          String?
-  email          String?
-  notes          String?
-  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  id                  String    @id @default(uuid()) @db.Uuid
+  tenantId            String    @map("tenant_id") @db.Uuid
+  name                String
+  phone               String?
+  email               String?
+  notes               String?
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   /// Versão do texto de consentimento aceito e quando (reserva direta).
-  consentVersion String?   @map("consent_version")
-  consentAt      DateTime? @map("consent_at") @db.Timestamptz(3)
+  consentVersion      String?   @map("consent_version")
+  consentAt           DateTime? @map("consent_at") @db.Timestamptz(3)
   /// CPF (11 dígitos) cifrado com PAYMENTS_ENCRYPTION_KEY; nunca sai em claro nem em log.
-  cpfEnc         String?   @map("cpf_enc")
+  cpfEnc              String?   @map("cpf_enc")
+  /// Ficha FNRH (Fase 5A). Tudo opcional; documentos cifrados como `cpfEnc`.
+  socialName          String?   @map("social_name")
+  nationalityType     String?   @map("nationality_type")
+  nationalityCountry  String?   @map("nationality_country")
+  residenceCountry    String?   @map("residence_country")
+  gender              String?
+  birthDate           DateTime? @map("birth_date") @db.Date
+  documentType        String?   @map("document_type")
+  documentNumberEnc   String?   @map("document_number_enc")
+  zipCode             String?   @map("zip_code")
+  street              String?
+  number              String?
+  complement          String?
+  district            String?
+  cityCode            String?   @map("city_code")
+  cityName            String?   @map("city_name")
+  state               String?
+  guardianDocumentEnc String?   @map("guardian_document_enc")
+  /// Quando os dados pessoais foram anonimizados (LGPD).
+  anonymizedAt        DateTime? @map("anonymized_at") @db.Timestamptz(3)
 
   tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   reservations Reservation[]
@@ -503,12 +527,21 @@ model Reservation {
   createdByUserId String?            @map("created_by_user_id")
   createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   cancelledAt     DateTime?          @map("cancelled_at") @db.Timestamptz(3)
+  /// Ficha FNRH: motivo e meio de transporte da viagem.
+  travelReason    String?            @map("travel_reason")
+  transportMode   String?            @map("transport_mode")
+  /// Saldo deixado em aberto no check-out por decisão do gerente (centavos); null = sem pendência.
+  pendingBalance  Int?               @map("pending_balance")
+  pendingReason   String?            @map("pending_reason")
 
   tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   guest          Guest           @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
   stays          Stay[]
   payments       Payment[]
   refundRequests RefundRequest[]
+  folioItems     FolioItem[]
+  // 1:n no Prisma (recusa 1:1 sobre FK composta); no banco é no máximo um, pelo unique de reservation_id.
+  preCheckins    PreCheckin[]
 
   @@unique([tenantId, code])
   @@unique([tenantId, id])
@@ -540,6 +573,7 @@ model Stay {
   // 1:n no Prisma (ele recusa 1:1 sobre a FK de 5 colunas); no banco é no máximo uma,
   // pelo unique (tenant_id, stay_id) de room_occupancy.
   occupancies RoomOccupancy[]
+  folioItems  FolioItem[]
 
   @@unique([tenantId, id])
   // Alvo da FK de room_occupancy: a ocupação repete quarto e datas da estadia, e o
@@ -642,6 +676,8 @@ model Payment {
   lastError         String?       @map("last_error")
   /// Nos estornos, início da execução em curso (concorrência com a varredura).
   lastSyncedAt      DateTime?     @map("last_synced_at") @db.Timestamptz(3)
+  /// Quando o pagamento passou a valer no saldo (APPROVED/REFUNDED); base dos relatórios por dia.
+  approvedAt        DateTime?     @map("approved_at") @db.Timestamptz(3)
 
   tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
@@ -855,4 +891,72 @@ model SyncConflict {
 
   @@index([tenantId, icalFeedId])
   @@map("sync_conflict")
+}
+
+/// Item lançado na conta (folio) de uma reserva. Dinheiro em centavos: `amount = quantity * unitPrice`.
+/// Estornar é preencher `voidedAt`; a linha nunca é apagada.
+model FolioItem {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  reservationId String    @map("reservation_id") @db.Uuid
+  stayId        String?   @map("stay_id") @db.Uuid
+  description   String
+  quantity      Int
+  unitPrice     Int       @map("unit_price")
+  amount        Int
+  createdBy     String    @map("created_by")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt      DateTime? @map("voided_at") @db.Timestamptz(3)
+  voidedBy      String?   @map("voided_by")
+  voidReason    String?   @map("void_reason")
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+  stay        Stay?       @relation(fields: [tenantId, stayId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, reservationId])
+  @@map("folio_item")
+}
+
+enum HousekeepingSource {
+  MANUAL
+  CHECKOUT
+
+  @@map("housekeeping_source")
+}
+
+/// Histórico das mudanças de situação de limpeza de um quarto (sem dados de hóspede).
+model HousekeepingEvent {
+  id          String             @id @default(uuid()) @db.Uuid
+  tenantId    String             @map("tenant_id") @db.Uuid
+  roomId      String             @map("room_id") @db.Uuid
+  from        HousekeepingStatus
+  to          HousekeepingStatus
+  reason      String?
+  source      HousekeepingSource
+  actorUserId String?            @map("actor_user_id")
+  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  room   Room   @relation(fields: [tenantId, roomId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, roomId, createdAt])
+  @@map("housekeeping_event")
+}
+
+/// Link público de pré-check-in de uma reserva. Só o hash do token fica no banco.
+model PreCheckin {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  reservationId  String    @unique @map("reservation_id") @db.Uuid
+  tokenHash      String    @unique @map("token_hash")
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  submittedAt    DateTime? @map("submitted_at") @db.Timestamptz(3)
+  consentVersion String?   @map("consent_version")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+
+  @@map("pre_checkin")
 }
