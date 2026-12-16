@@ -34,9 +34,11 @@ todo trabalho novo parte dela.
   Fase 3A (reserva direta com Pix manual e telas de carregamento), o PR #1 (vitrine pública 3D,
   painel redesenhado e correções P0), o PR #2 (planta 2D no mapa e 3D na ficha) e a **Fase 3B
   (Mercado Pago)**, PR #3: OAuth, Pix automático, estornos pela API e link de pagamento do
-  balcão. Spec e plano da 3B em `docs/superpowers/`.
-- **Próxima: Fase 4 (iCal e jobs)**, conforme D18 da spec geral (o WhatsApp foi para a Fase 5).
+  balcão. Spec e plano da 3B em `docs/superpowers/`. **Fase 4 (iCal e jobs)**: importação e
+  exportação de calendários por quarto, job `ical.sync` a cada 15 minutos, conflitos só por aviso e
+  alertas em "Hoje". Spec e plano em `docs/superpowers/` (2026-12-14).
+- **Próxima: Fase 5 (check-in/out, governança e dashboard, mais o WhatsApp vindo da Fase 4).**
   Começa pela spec e pelo plano em `docs/superpowers/`, numa branch nova a partir da `main`.
-- Depois: Fases 5 e 6 (ver "Fases do roadmap" no `README.md` e a spec geral
+- Depois: Fase 6 (ver "Fases do roadmap" no `README.md` e a spec geral
   `docs/superpowers/specs/2026-12-01-phzm-hotel-design.md`). Cada fase nova ganha spec e plano em
   `docs/superpowers/` antes do código.

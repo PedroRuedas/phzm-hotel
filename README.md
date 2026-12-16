@@ -275,6 +275,38 @@ Passos do dono do produto no MP Developers:
 3. Para testar o pagamento de ponta a ponta no sandbox, use uma conta de teste compradora do
    Mercado Pago para pagar o Pix.
 
+## Fase 4: calendários iCal (Booking, Airbnb)
+
+Cada quarto físico importa os calendários dos canais e publica o próprio. Em **Quartos**, abra o
+quarto e clique em **Calendários do quarto**. A tela também abre pelos avisos de "Hoje". A Recepção
+vê a tela. Só o dono e o gerente cadastram, sincronizam, removem e geram links.
+
+- **Importar:** cole o link iCal do canal e escolha o canal. A tela mostra só o domínio do link,
+  porque ele dá acesso ao calendário. O worker sincroniza a cada 15 minutos (job `ical.sync`), e
+  **Sincronizar agora** baixa na hora, no máximo uma vez por minuto. Cada noite vendida no canal
+  vira um bloqueio "Calendário externo" no mapa e some sozinha quando o canal a libera.
+- **Conflito:** o sistema nunca mexe numa reserva local. Se o canal vender uma noite já ocupada
+  aqui, aparece um aviso em "Hoje" com a reserva afetada. O aviso também aparece quando um
+  calendário passa mais de 2 h sem sincronizar.
+- **Exportar:** há um link por destino ("para o Booking", "para o Airbnb", "para outros canais").
+  O link de um canal não inclui os bloqueios que vieram dele, para evitar eco, e não mostra nome
+  nem dado de hóspede. **Gerar novo link** invalida o anterior na hora.
+
+Onde achar e onde colar os links:
+
+- **Booking.com (extranet):** acesse **Tarifas e disponibilidade → Sincronizar calendários**, escolha a
+  acomodação e **Adicionar conexão de calendário**. Copie o link de exportação do Booking e cole aqui
+  em "Importar". No mesmo lugar, cole o link "para o Booking" desta tela, que é o calendário que o
+  Booking importa.
+- **Airbnb:** acesse **Calendário → anúncio → Disponibilidade → Sincronizar calendários**. Em
+  **Exportar calendário**, copie o link e cole aqui. Em **Importar calendário**, cole o link "para o
+  Airbnb" desta tela.
+
+O cadastro exige `PAYMENTS_ENCRYPTION_KEY`, a mesma chave da 3B, porque o link importado e o token de
+exportação ficam cifrados. Sem ela, a tela avisa o que falta. Em desenvolvimento,
+`ICAL_ALLOW_INSECURE=1` aceita links `http://` e `localhost`. Em produção, a opção só vale se
+`APP_URL` for local.
+
 ## Variáveis de ambiente
 
 Todas estão documentadas, com exemplo e comentário, em [`.env.example`](.env.example); as de fases
@@ -299,6 +331,7 @@ A `main` é a versão oficial: todo trabalho parte dela e volta para ela. O flux
 1. **Fundação**: repositório, auth, multi-tenant com RLS, convites, permissões, auditoria, worker, CI.
 2. **Quartos, tarifas e mapa**: tipos de quarto, tarifas, reservas, mapa e reserva de balcão.
 3. **Motor direto e Pix**: 3A pronta, com reserva direta, Pix manual, expiração, reembolso, check-in/out, vitrine pública 3D e painel redesenhado (PR #1). 3B pronta (PR #3), com OAuth, Pix automático, estorno pela API e link de pagamento de balcão.
-4. **iCal, WhatsApp e jobs**: sincronização de calendários, mensagens e lembretes.
+4. **iCal e jobs**: pronta, com importação e exportação de calendários por quarto, sincronização
+   a cada 15 minutos, conflitos só por aviso e alertas em "Hoje". O WhatsApp passou para a Fase 5.
 5. **Check-in/out, governança e dashboard**: ficha, FNRH, folio, governança, exportação LGPD.
 6. **Assinatura, landing e onboarding**: planos e cobrança, landing, onboarding e deploy de produção.
