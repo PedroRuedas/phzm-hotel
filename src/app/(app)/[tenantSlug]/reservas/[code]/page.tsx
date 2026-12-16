@@ -7,6 +7,7 @@ import { forbidden, notFound } from 'next/navigation';
 import { getHotelFloorPlan } from '@/brands/floor-plan-registry';
 import { isLuxuryRoomType } from '@/components/room-3d/room-variant';
 import { Button } from '@/components/ui/button';
+import { diffDays } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 import { formatPhone } from '@/lib/phone';
 import { getReservationFolio, type ReservationFolio } from '@/modules/reservations/folio';
@@ -20,6 +21,7 @@ import { StatusBadge } from '../../mapa/bar-details';
 import { CHANNEL, nothingOwed, owedFor, shortDate } from '../../mapa/labels';
 import { dateTimeIn, refundMethodOptions } from '../_lib/labels';
 import { describePolicy } from '../_lib/policy-text';
+import { ChargesSection } from './charges-section';
 import { FolioActions } from './folio-actions';
 import { PaymentLinkCard } from './payment-link-card';
 import { PaymentsSection } from './payments-section';
@@ -89,7 +91,7 @@ export default async function ReservationFolioPage({
   const summary = first
     ? `Reserva ${folio.code} de ${folio.guest.name}, ${shortDate(first.checkIn)} a ${shortDate(first.checkOut)}`
     : `Reserva ${folio.code} de ${folio.guest.name}`;
-  const { total, paid, balance } = folio.balance;
+  const { total, extras, paid, balance } = folio.balance;
 
   return (
     <div className="flex flex-col gap-10">
@@ -132,7 +134,12 @@ export default async function ReservationFolioPage({
               <div className="flex flex-col gap-1">
                 <dt className="text-sm text-muted-foreground">Total</dt>
                 <dd className="text-lg font-semibold tabular-nums sm:text-xl">
-                  {formatBRL(total)}
+                  {formatBRL(total + extras)}
+                  {extras > 0 ? (
+                    <span className="block text-sm font-normal text-muted-foreground">
+                      com {formatBRL(extras)} em consumos
+                    </span>
+                  ) : null}
                 </dd>
               </div>
               <div className="flex flex-col gap-1">
@@ -238,6 +245,22 @@ export default async function ReservationFolioPage({
           </section>
 
           <StaysSection stays={folio.stays} />
+          <ChargesSection
+            tenantSlug={tenantSlug}
+            reservationId={folio.id}
+            stays={folio.stays.map((s) => ({
+              id: s.id,
+              roomName: s.roomName,
+              nights: diffDays(s.checkIn, s.checkOut),
+              total: s.total,
+            }))}
+            items={folio.items}
+            balance={folio.balance}
+            timezone={folio.timezone}
+            suggestions={folio.chargeSuggestions}
+            canCharge={folio.canCharge}
+            canVoid={canWrite}
+          />
           <PaymentsSection
             tenantSlug={tenantSlug}
             payments={folio.payments}

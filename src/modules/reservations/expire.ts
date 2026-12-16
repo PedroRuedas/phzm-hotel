@@ -38,7 +38,7 @@ async function expireOne(
   // Confirmada, cancelada ou já expirada por outro caminho entre a descoberta e a trava.
   if (!row) return 'gone';
 
-  // Mesma regra de "pago" de `paidByReservation` (payments.ts): `APPROVED`, estorno subtrai.
+  // Mesma regra de "pago" de `paidByReservation` (balance.ts): `APPROVED`, estorno subtrai.
   // Inline para o worker não importar o módulo de pagamentos (que puxa a sessão/auth).
   const sums = await tx.$queryRaw<{ paid: number }[]>`
     select coalesce(sum(case when kind = 'REFUND' then -amount else amount end), 0)::int as paid

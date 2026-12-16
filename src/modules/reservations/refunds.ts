@@ -27,8 +27,8 @@ import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
+import { paidByReservation } from './balance';
 import { ALL_PAYMENT_METHODS, DESK_PAYMENT_METHODS, refundMethodFor } from './payment-methods';
-import { paidByReservation } from './payments';
 import { lockReservation, mapped } from './shared';
 
 const DECIDED_LABEL: Record<Exclude<RefundRequestStatus, 'PENDING'>, string> = {

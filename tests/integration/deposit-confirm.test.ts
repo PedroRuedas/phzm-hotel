@@ -4,6 +4,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createRoomType } from '@/modules/inventory/inventory';
+import { reservationBalance } from '@/modules/reservations/balance';
 import { cancelReservation } from '@/modules/reservations/change';
 import {
   LateDepositPastCheckInError,
@@ -12,7 +13,6 @@ import {
 } from '@/modules/reservations/deposit';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { getReservationFolio, searchReservations } from '@/modules/reservations/folio';
-import { reservationBalance } from '@/modules/reservations/payments';
 import { InvalidTransitionError } from '@/modules/reservations/shared';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
@@ -235,7 +235,7 @@ describe('confirmDeposit', () => {
     const balance = await withTenant(h.tenantId, (tx) =>
       reservationBalance(tx, h.tenantId, reservationId),
     );
-    expect(balance).toEqual({ total: 50000, paid: 15000, balance: 35000 });
+    expect(balance).toEqual({ total: 50000, extras: 0, paid: 15000, balance: 35000 });
     const [audit] = await audits(h.tenantId, 'reservation.deposit_confirmed');
     expect(audit).toMatchObject({ reactivated: false, amount: 15000, method: 'PIX_MANUAL' });
   });

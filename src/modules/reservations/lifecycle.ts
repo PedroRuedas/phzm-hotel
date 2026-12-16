@@ -16,8 +16,8 @@ import { getSettings } from '@/modules/settings/settings';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
+import { paidByReservation } from './balance';
 import { release, reshape } from './occupancy';
-import { paidByReservation } from './payments';
 import { lockRooms } from './room-lock';
 import { InvalidTransitionError, lockReservation, mapped } from './shared';
 

@@ -3,17 +3,17 @@
  * transferência) e o saldo da reserva. O Pix do Mercado Pago (`PIX_MP`) e os estornos
  * (`REFUND`) não nascem aqui: chegam pelo fluxo do provedor e pela política (Fase 3).
  *
- * Saldo = total − Σ pagamentos `APPROVED` (estorno entra negativo). Pagar acima do saldo é
+ * O saldo sai da regra única (`balance.ts`: total + consumos − pago). Pagar acima do saldo é
  * aceito (o hóspede pode deixar crédito); a resposta traz `overpaid` para a interface avisar.
  */
 import { z } from 'zod';
 
 import type { ReservationStatus } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
-import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
-import { withTenant, type TenantTx } from '@/server/db/tenant';
+import { withTenant } from '@/server/db/tenant';
 
+import { reservationBalance } from './balance';
 import { DESK_PAYMENT_METHODS } from './payment-methods';
 import { InvalidTransitionError, lockReservation, mapped } from './shared';
 
@@ -44,68 +44,6 @@ const deskPaymentInput = z.object({
 });
 
 export type DeskPaymentInput = z.input<typeof deskPaymentInput>;
-
-export interface ReservationBalance {
-  total: number;
-  paid: number;
-  balance: number;
-}
-
-/**
- * Total, pago e saldo da reserva (centavos). Só conta pagamentos `APPROVED`; `REFUND`
- * subtrai. Reserva de outro hotel ou inexistente → `NotFoundError`.
- */
-export async function reservationBalance(
-  tx: TenantTx,
-  tenantId: string,
-  reservationId: string,
-): Promise<ReservationBalance> {
-  const reservation = await tx.reservation.findFirst({
-    where: { id: reservationId, tenantId },
-    select: { total: true },
-  });
-  if (!reservation) throw new NotFoundError();
-  const paid = (await paidByReservation(tx, tenantId, [reservationId])).get(reservationId) ?? 0;
-  return { total: reservation.total, paid, balance: reservation.total - paid };
-}
-
-/**
- * Σ pagamentos `APPROVED` de várias reservas, numa única consulta (sem N+1): soma no banco,
- * um grupo por reserva e tipo; `REFUND` subtrai. Reserva sem pagamento não aparece no mapa
- * (quem chama usa `?? 0`). Única fonte da regra de "pago", usada por `reservationBalance`.
- */
-export async function paidByReservation(
-  tx: TenantTx,
-  tenantId: string,
-  reservationIds: readonly string[],
-): Promise<Map<string, number>> {
-  const paid = new Map<string, number>();
-  if (reservationIds.length === 0) return paid;
-  const sums = await tx.payment.groupBy({
-    by: ['reservationId', 'kind'],
-    where: { tenantId, reservationId: { in: [...reservationIds] }, status: 'APPROVED' },
-    _sum: { amount: true },
-  });
-  for (const g of sums) {
-    const signed = (g.kind === 'REFUND' ? -1 : 1) * (g._sum.amount ?? 0);
-    paid.set(g.reservationId, (paid.get(g.reservationId) ?? 0) + signed);
-  }
-  return paid;
-}
-
-/** Saldo (centavos) de várias reservas de uma vez: `total − pago`. Mesma regra de `reservationBalance`. */
-export async function reservationBalances(
-  tx: TenantTx,
-  tenantId: string,
-  reservations: ReadonlyArray<{ id: string; total: number }>,
-): Promise<Map<string, number>> {
-  const paid = await paidByReservation(
-    tx,
-    tenantId,
-    reservations.map((r) => r.id),
-  );
-  return new Map(reservations.map((r) => [r.id, r.total - (paid.get(r.id) ?? 0)]));
-}
 
 /**
  * Lança um pagamento manual do balcão (exige `reservations.write`), já `APPROVED` e com
@@ -147,8 +85,9 @@ export async function recordDeskPayment(
         },
         select: { id: true },
       });
-      const { total, paid, balance } = await reservationBalance(tx, tenantId, input.reservationId);
-      const overpaid = paid > total;
+      const { balance } = await reservationBalance(tx, tenantId, input.reservationId);
+      // Pago acima de total + consumos: saldo negativo, o hóspede ficou com crédito.
+      const overpaid = balance < 0;
       await recordAudit(tx, {
         actorUserId: userId,
         action: 'payment.recorded',

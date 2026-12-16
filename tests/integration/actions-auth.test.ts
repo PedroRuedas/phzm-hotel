@@ -115,12 +115,20 @@ const MODULES = {
   'reservas/[code]': {
     load: () => import('@/app/(app)/[tenantSlug]/reservas/[code]/actions'),
     shape: 'result',
-    // A Recepção pede reembolso, mas não aprova nem recusa.
+    // A Recepção pede reembolso, mas não aprova nem recusa. Lançar e estornar consumo
+    // (Recepção pode) têm teste próprio com a Limpeza, abaixo.
     role: 'front_desk',
     permission: 'refunds.approve',
     denied: 'Só o gerente ou o dono podem aprovar ou recusar reembolsos.',
   },
 } as const;
+
+/** Actions de `reservas/[code]` que a Recepção pode usar: a recusa é testada com a Limpeza. */
+const FRONT_DESK_ALLOWED = new Set([
+  'createPaymentLinkAction',
+  'addFolioItemAction',
+  'voidFolioItemAction',
+]);
 
 const TENANT_APP = path.resolve(__dirname, '../../src/app/(app)/[tenantSlug]');
 
@@ -183,6 +191,7 @@ function plausibleForm(): FormData {
     'requestId',
     'refundPaymentId',
     'paymentId',
+    'itemId',
   ]) {
     form.set(key, id);
   }
@@ -212,6 +221,10 @@ function plausibleForm(): FormData {
   form.set('method', 'CASH');
   form.set('expectedAmount', '3000');
   form.set('code', 'ABC234');
+  // Consumo na conta (reservas/[code]/actions.ts).
+  form.set('description', 'Água mineral');
+  form.set('quantity', '2');
+  form.set('unitPrice', '12,00');
   return form;
 }
 
@@ -303,7 +316,7 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
     requestHeaders = deniedHeaders;
     const before = await writes();
     for (const [key, action] of await actionsOf(name)) {
-      if (name === 'reservas/[code]' && key === 'createPaymentLinkAction') continue;
+      if (name === 'reservas/[code]' && FRONT_DESK_ALLOWED.has(key)) continue;
       const result = await action(slug, shape.prev, plausibleForm());
       expect(shape.refusedResult(result, denied), `${key}: ${JSON.stringify(result)}`).toBe(true);
     }
@@ -311,14 +324,14 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
   });
 
   if (name === 'reservas/[code]') {
-    it('createPaymentLinkAction recusa a governança sem gravar audit', async () => {
+    it.each([...FRONT_DESK_ALLOWED])('%s recusa a governança sem gravar audit', async (key) => {
       requestHeaders = housekeepingHeaders;
       const actions = new Map(await actionsOf(name));
-      const action = actions.get('createPaymentLinkAction');
+      const action = actions.get(key);
       expect(action).toBeTypeOf('function');
       const before = await writes();
       const result = await action!(slug, shape.prev, plausibleForm());
-      expect(shape.refusedResult(result, NO_RESERVATIONS)).toBe(true);
+      expect(shape.refusedResult(result, NO_RESERVATIONS), JSON.stringify(result)).toBe(true);
       expect(await writes()).toEqual(before);
     });
   }

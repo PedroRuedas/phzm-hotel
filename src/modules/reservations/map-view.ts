@@ -20,7 +20,7 @@ import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
-import { reservationBalances } from './payments';
+import { reservationBalances } from './balance';
 import { localDate } from './shared';
 
 const mapViewInput = z.object({
@@ -166,7 +166,7 @@ export async function loadMapView(
         guestName: r.guest.name,
         status: r.status,
         channel: r.channel,
-        balance: balances.get(r.id) ?? r.total,
+        balance: balances.get(r.id)?.balance ?? r.total,
       };
     }
     if (o.kind === 'BLOCK' && o.block) {

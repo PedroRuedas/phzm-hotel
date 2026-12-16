@@ -357,6 +357,7 @@ describe('getMapView', () => {
     }
     const six = await count();
     expect(six).toBe(one);
-    expect(six).toBeLessThanOrEqual(3);
+    // Quartos, ocupações, pagamentos e consumos (`groupBy` de cada um, regra única de saldo).
+    expect(six).toBeLessThanOrEqual(4);
   });
 });

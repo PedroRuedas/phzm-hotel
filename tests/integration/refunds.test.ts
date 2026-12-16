@@ -5,9 +5,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createRoomType } from '@/modules/inventory/inventory';
 import { CANCELLATION_TEMPLATES } from '@/modules/rates/policy';
+import { reservationBalance } from '@/modules/reservations/balance';
 import { cancelReservation } from '@/modules/reservations/change';
 import { createDeskReservation } from '@/modules/reservations/desk';
-import { recordDeskPayment, reservationBalance } from '@/modules/reservations/payments';
+import { recordDeskPayment } from '@/modules/reservations/payments';
 import {
   RefundChangedError,
   RefundExceedsPaidError,
@@ -301,7 +302,12 @@ describe('cancelReservation com reembolso', () => {
       { amount: 3000, method: 'PIX_MANUAL', status: 'APPROVED', confirmed_by_user_id: h.managerId },
     ]);
     expect(after.requests).toEqual([]);
-    expect(await balance(h, reservationId)).toEqual({ total: 50000, paid: 0, balance: 50000 });
+    expect(await balance(h, reservationId)).toEqual({
+      total: 50000,
+      extras: 0,
+      paid: 0,
+      balance: 50000,
+    });
 
     const [cancelled] = await audits(h.tenantId, 'reservation.cancelled');
     expect(cancelled!.metadata).toMatchObject({
@@ -323,7 +329,12 @@ describe('cancelReservation com reembolso', () => {
     );
     expect(result).toEqual({ refundAmount: 1500, refund: 'recorded' });
     expect((await state(reservationId)).refunds).toMatchObject([{ amount: 1500 }]);
-    expect(await balance(h, reservationId)).toEqual({ total: 50000, paid: 1500, balance: 48500 });
+    expect(await balance(h, reservationId)).toEqual({
+      total: 50000,
+      extras: 0,
+      paid: 1500,
+      balance: 48500,
+    });
   });
 
   it('o método do estorno, sem escolha, é o do maior pagamento aprovado', async () => {

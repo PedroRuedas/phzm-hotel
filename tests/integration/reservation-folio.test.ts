@@ -285,7 +285,7 @@ describe('getReservationFolio', () => {
       channel: 'DESK',
       guest: { name: 'Joana Prado', phone: '+5511987654321', email: 'hospede@example.com' },
       policy: { kind: 'FLEXIBLE', freeUntilDays: 1, refundPctAfter: 0 },
-      balance: { total: 50000, paid: 20000, balance: 30000 },
+      balance: { total: 50000, extras: 0, paid: 20000, balance: 30000 },
       canPay: true,
       canCancel: true,
     });

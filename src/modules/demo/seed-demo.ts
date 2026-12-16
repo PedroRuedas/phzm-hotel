@@ -1,9 +1,10 @@
 import { addDays, todayIn, type LocalDate } from '@/lib/dates';
 import { createRoom, createRoomType } from '@/modules/inventory/inventory';
 import { addHoliday, createPriceRule, listRatePlans } from '@/modules/rates/rates';
+import { reservationBalance } from '@/modules/reservations/balance';
 import { createBlock } from '@/modules/reservations/blocks';
 import { createDeskReservation } from '@/modules/reservations/desk';
-import { recordDeskPayment, reservationBalance } from '@/modules/reservations/payments';
+import { recordDeskPayment } from '@/modules/reservations/payments';
 import { updateTenantSettings } from '@/modules/settings/settings';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';

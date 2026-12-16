@@ -5,13 +5,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 
 import { createRoomType } from '@/modules/inventory/inventory';
+import { reservationBalance } from '@/modules/reservations/balance';
 import { cancelReservation } from '@/modules/reservations/change';
 import { createDeskReservation } from '@/modules/reservations/desk';
-import {
-  recordDeskPayment,
-  reservationBalance,
-  type DeskPaymentInput,
-} from '@/modules/reservations/payments';
+import { recordDeskPayment, type DeskPaymentInput } from '@/modules/reservations/payments';
 import { InvalidTransitionError } from '@/modules/reservations/shared';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
@@ -147,7 +144,12 @@ describe('recordDeskPayment / reservationBalance', () => {
   it('two payments sum into paid; balance = total − paid', async () => {
     const h = await hotel('sum');
     const { reservationId, code } = await reservation(h);
-    expect(await balance(h, reservationId)).toEqual({ total: 50000, paid: 0, balance: 50000 });
+    expect(await balance(h, reservationId)).toEqual({
+      total: 50000,
+      extras: 0,
+      paid: 0,
+      balance: 50000,
+    });
 
     const first = await recordDeskPayment(h.headers, h.slug, cash(reservationId, 20000));
     expect(first.overpaid).toBe(false);
@@ -158,7 +160,12 @@ describe('recordDeskPayment / reservationBalance', () => {
       amount: 12500,
     });
     expect(second.overpaid).toBe(false);
-    expect(await balance(h, reservationId)).toEqual({ total: 50000, paid: 32500, balance: 17500 });
+    expect(await balance(h, reservationId)).toEqual({
+      total: 50000,
+      extras: 0,
+      paid: 32500,
+      balance: 17500,
+    });
 
     const { rows } = await owner.query(
       `select id, kind::text, method::text, amount, status::text, confirmed_by_user_id
@@ -275,7 +282,12 @@ describe('recordDeskPayment / reservationBalance', () => {
     );
     const extra = await recordDeskPayment(h.headers, h.slug, cash(reservationId, 1));
     expect(extra.overpaid).toBe(true);
-    expect(await balance(h, reservationId)).toEqual({ total: 50000, paid: 50001, balance: -1 });
+    expect(await balance(h, reservationId)).toEqual({
+      total: 50000,
+      extras: 0,
+      paid: 50001,
+      balance: -1,
+    });
   });
 
   it('housekeeping → ForbiddenError, nothing persisted', async () => {
@@ -293,7 +305,12 @@ describe('recordDeskPayment / reservationBalance', () => {
     const { reservationId } = await reservation(h);
     await recordDeskPayment(h.headers, h.slug, cash(reservationId, 30000));
     await rawPayment(h, reservationId, 'REFUND', 10000, 'APPROVED');
-    expect(await balance(h, reservationId)).toEqual({ total: 50000, paid: 20000, balance: 30000 });
+    expect(await balance(h, reservationId)).toEqual({
+      total: 50000,
+      extras: 0,
+      paid: 20000,
+      balance: 30000,
+    });
   });
 
   it('payments not APPROVED are ignored', async () => {
@@ -304,6 +321,11 @@ describe('recordDeskPayment / reservationBalance', () => {
       await rawPayment(h, reservationId, 'DEPOSIT', 7000, status);
     }
     await rawPayment(h, reservationId, 'REFUND', 3000, 'PENDING');
-    expect(await balance(h, reservationId)).toEqual({ total: 50000, paid: 5000, balance: 45000 });
+    expect(await balance(h, reservationId)).toEqual({
+      total: 50000,
+      extras: 0,
+      paid: 5000,
+      balance: 45000,
+    });
   });
 });

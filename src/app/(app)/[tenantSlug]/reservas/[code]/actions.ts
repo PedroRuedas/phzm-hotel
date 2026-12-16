@@ -3,6 +3,7 @@
 import type { ActionResult, ActionState } from '@/lib/action-result';
 import { formatBRL } from '@/lib/money';
 import { createPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
+import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
 import {
   approveRefund,
   refundOrphan,
@@ -14,6 +15,7 @@ import {
 
 import type { Guarded } from '../../_lib/member-action';
 import { FormReader } from '../../_lib/settings-action';
+import { readFolioItem, readVoidFolioItem, runChargeAction } from '../_lib/charge-action';
 import { readReservationId, runDeskAction } from '../_lib/desk-action';
 import { readApproveRefund, readRejectRefund, runRefundAction } from '../_lib/refund-action';
 
@@ -92,6 +94,30 @@ export async function refundOrphanAction(
   });
   return result.ok
     ? { ok: true, at: result.at, message: 'Acompanhe o estorno do Pix na ficha.' }
+    : result;
+}
+
+export async function addFolioItemAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runChargeAction(tenantSlug, 'frontdesk.operate', (h) =>
+    addFolioItem(h, tenantSlug, readFolioItem(form)),
+  );
+  return result.ok ? { ok: true, at: result.at, message: 'Consumo lançado na conta.' } : result;
+}
+
+export async function voidFolioItemAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runChargeAction(tenantSlug, 'reservations.write', (h) =>
+    voidFolioItem(h, tenantSlug, readVoidFolioItem(form)),
+  );
+  return result.ok
+    ? { ok: true, at: result.at, message: 'Consumo estornado. O motivo ficou registrado.' }
     : result;
 }
 

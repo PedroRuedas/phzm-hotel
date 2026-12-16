@@ -1,7 +1,8 @@
 /**
  * Ficha da reserva (por código, dentro do hotel) e a lista de reservas da recepção. Só
  * leitura, exige `frontdesk.operate` (quem vê o mapa). A ficha mostra telefone e e-mail do
- * hóspede: a recepção precisa deles. Saldo sai de `reservationBalance(s)`, a regra única.
+ * hóspede: a recepção precisa deles. Saldo sai de `reservationBalance(s)` (`balance.ts`), a
+ * regra única: total + consumos − pago.
  */
 import { z } from 'zod';
 
@@ -21,6 +22,8 @@ import { can } from '@/server/auth/permissions';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
+import { reservationBalance, reservationBalances, type Balance } from './balance';
+import { CHARGEABLE, recentChargeDescriptions } from './charges';
 import {
   checkInBlocker,
   checkOutBlocker,
@@ -28,12 +31,7 @@ import {
   lifecycleFacts,
   noShowBlocker,
 } from './lifecycle';
-import {
-  PAYABLE,
-  reservationBalance,
-  reservationBalances,
-  type ReservationBalance,
-} from './payments';
+import { PAYABLE } from './payments';
 import { mpRefundableByPayment, refundableCeiling } from './refunds';
 import { CHANGEABLE, localDate } from './shared';
 
@@ -74,6 +72,20 @@ export interface FolioPayment {
   canRetryRefund: boolean;
 }
 
+/** Consumo lançado na conta. Estornado continua na lista, fora do saldo. */
+export interface FolioCharge {
+  id: string;
+  stayId: string | null;
+  description: string;
+  quantity: number;
+  /** Centavos. */
+  unitPrice: number;
+  amount: number;
+  createdAt: Date;
+  voided: boolean;
+  voidReason: string | null;
+}
+
 export interface FolioRefundRequest {
   id: string;
   amount: number;
@@ -107,7 +119,13 @@ export interface ReservationFolio {
   mpRefundable: number;
   /** Pedidos de reembolso da Recepção, o mais antigo primeiro. */
   refundRequests: FolioRefundRequest[];
-  balance: ReservationBalance;
+  /** Consumos da conta, o mais antigo primeiro (estornados inclusive). */
+  items: FolioCharge[];
+  /** Atalhos de descrição: as últimas 10 lançadas no hotel. */
+  chargeSuggestions: string[];
+  /** O status aceita lançar consumo (o serviço confere de novo). */
+  canCharge: boolean;
+  balance: Balance;
   /** O status aceita pagamento (o serviço confere de novo). */
   canPay: boolean;
   /** O status aceita cancelamento. */
@@ -240,6 +258,20 @@ export async function getReservationFolio(
             retryOfRefundId: true,
           },
         },
+        folioItems: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            stayId: true,
+            description: true,
+            quantity: true,
+            unitPrice: true,
+            amount: true,
+            createdAt: true,
+            voidedAt: true,
+            voidReason: true,
+          },
+        },
         refundRequests: {
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
           select: {
@@ -334,6 +366,11 @@ export async function getReservationFolio(
       }),
       mpRefundable: sources.reduce((total, source) => total + source.refundable, 0),
       refundRequests: r.refundRequests,
+      items: r.folioItems.map(({ voidedAt, ...item }) => ({ ...item, voided: voidedAt !== null })),
+      chargeSuggestions: CHARGEABLE.includes(r.status)
+        ? await recentChargeDescriptions(tx, tenantId)
+        : [],
+      canCharge: CHARGEABLE.includes(r.status),
       balance: await reservationBalance(tx, tenantId, r.id),
       canPay: PAYABLE.includes(r.status),
       canCancel: CHANGEABLE.includes(r.status),
@@ -443,7 +480,7 @@ export async function searchReservations(
           checkIn: ins[0] ?? null,
           checkOut: outs.at(-1) ?? null,
           total: r.total,
-          balance: balances.get(r.id) ?? r.total,
+          balance: balances.get(r.id)?.balance ?? r.total,
         };
       }),
     };
