@@ -13,6 +13,7 @@ import type { LocalDate } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 
 import { shortDate } from '../../mapa/labels';
+import { fichaIncompleteText } from '../_lib/messages';
 import { checkInAction, checkOutAction, markNoShowAction } from '../actions';
 
 export type LifecycleKind = 'checkIn' | 'checkOut' | 'noShow';
@@ -174,6 +175,7 @@ export function LifecycleForm({
   early,
   today,
   paid,
+  fichaMissing = 0,
   money,
   onDone,
 }: {
@@ -186,6 +188,8 @@ export function LifecycleForm({
   today: LocalDate;
   /** Centavos já pagos (o que fica retido no no-show). */
   paid: number;
+  /** Dados que faltam na ficha do hóspede: o check-in avisa, mas não bloqueia. */
+  fichaMissing?: number;
   money: CheckOutMoney;
   onDone: () => void;
 }) {
@@ -206,6 +210,13 @@ export function LifecycleForm({
         <p className="text-sm text-muted-foreground">
           A reserva passa para hospedada e não pode mais ser movida nem cancelada.
         </p>
+      ) : null}
+
+      {kind === 'checkIn' && fichaMissing > 0 ? (
+        <Note>
+          {fichaIncompleteText(fichaMissing)}. Dá para fazer o check-in agora e completar a ficha
+          depois, na seção Hóspede.
+        </Note>
       ) : null}
 
       {kind === 'checkOut' ? (

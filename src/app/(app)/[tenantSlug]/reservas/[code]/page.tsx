@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/button';
 import { diffDays } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 import { formatPhone } from '@/lib/phone';
+import { getFicha } from '@/modules/guests/ficha';
+import { countryOptions } from '@/modules/guests/fnrh-domains';
 import { getReservationFolio, type ReservationFolio } from '@/modules/reservations/folio';
 import { refundMethodFor } from '@/modules/reservations/payment-methods';
 import { previewCancellation } from '@/modules/reservations/refunds';
@@ -20,9 +22,11 @@ import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 import { StatusBadge } from '../../mapa/bar-details';
 import { CHANNEL, nothingOwed, owedFor, shortDate } from '../../mapa/labels';
 import { dateTimeIn, refundMethodOptions } from '../_lib/labels';
+import { fichaIncompleteText } from '../_lib/messages';
 import { describePolicy } from '../_lib/policy-text';
 import { ChargesSection } from './charges-section';
 import { FolioActions } from './folio-actions';
+import { GuestFicha } from './guest-ficha-form';
 import { PaymentLinkCard } from './payment-link-card';
 import { creditRefundCeiling } from '@/modules/reservations/refunds';
 
@@ -56,6 +60,8 @@ export default async function ReservationFolioPage({
   const ctx = await getTenantContext(tenantSlug);
   if (!can(ctx.role, 'frontdesk.operate')) forbidden();
   const folio = await loadFolio(tenantSlug, code);
+  const ficha = await getFicha(await headers(), tenantSlug, code);
+  const fichaMissing = ficha.status.missing.length;
   const canWrite = can(ctx.role, 'reservations.write');
   const canApprove = can(ctx.role, 'refunds.approve');
   const methodsFor = (amount: number) => ({
@@ -221,7 +227,7 @@ export default async function ReservationFolioPage({
                     ? { amount: folio.depositAmount, expired: folio.status === 'EXPIRED' }
                     : null
                 }
-                lifecycle={{ ...folio.lifecycle, paid: Math.max(paid, 0) }}
+                lifecycle={{ ...folio.lifecycle, paid: Math.max(paid, 0), fichaMissing }}
               />
             ) : null}
             {folio.canCreatePaymentLink ? (
@@ -231,6 +237,12 @@ export default async function ReservationFolioPage({
                 reservationId={folio.id}
                 initialLink={folio.paymentLink}
               />
+            ) : null}
+            {canWrite && folio.lifecycle.canCheckIn && fichaMissing > 0 ? (
+              <p data-field="ficha-warning" className="text-sm text-muted-foreground">
+                {fichaIncompleteText(fichaMissing)}. O check-in não depende dela: complete na seção
+                Hóspede quando puder.
+              </p>
             ) : null}
             {canWrite && folio.lifecycle.checkInHint ? (
               <p className="text-sm text-muted-foreground">{folio.lifecycle.checkInHint}</p>
@@ -326,6 +338,7 @@ export default async function ReservationFolioPage({
                 <li className="text-sm text-muted-foreground">Sem WhatsApp nem e-mail.</li>
               ) : null}
             </ul>
+            <GuestFicha tenantSlug={tenantSlug} view={ficha} countries={countryOptions()} />
           </section>
           <section aria-labelledby="politica" className="flex flex-col gap-3">
             <h2 id="politica" className="text-xl font-semibold tracking-tight">

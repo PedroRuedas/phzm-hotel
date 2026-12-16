@@ -58,6 +58,8 @@ export function FolioActions({
     paid: number;
     unusedNights: number;
     canReleasePending: boolean;
+    /** Quantos dados faltam na ficha do hóspede (o check-in avisa, sem bloquear). */
+    fichaMissing: number;
   };
 }) {
   const [panel, setPanel] = useState<Panel>(null);
@@ -171,6 +173,7 @@ export function FolioActions({
             early={lifecycle.earlyCheckOut}
             today={lifecycle.today}
             paid={lifecycle.paid}
+            fichaMissing={lifecycle.fichaMissing}
             money={{
               balance,
               unusedNights: lifecycle.unusedNights,

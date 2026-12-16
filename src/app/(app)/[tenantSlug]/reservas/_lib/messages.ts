@@ -24,6 +24,13 @@ export function nightsLabel(n: number): string {
   return n === 1 ? '1 noite' : `${n} noites`;
 }
 
+/** "Ficha incompleta: faltam 3 dados" (1 → "falta 1 dado"). */
+export function fichaIncompleteText(missing: number): string {
+  return missing === 1
+    ? 'Ficha incompleta: falta 1 dado'
+    : `Ficha incompleta: faltam ${missing} dados`;
+}
+
 /** Depois de cancelar: o que aconteceu com o dinheiro do hóspede. */
 export function cancelledMessage(result: {
   refundAmount: number;

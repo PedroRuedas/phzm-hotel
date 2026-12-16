@@ -1,3 +1,4 @@
 docs/
 pnpm-lock.yaml
 .next/
+public/data/

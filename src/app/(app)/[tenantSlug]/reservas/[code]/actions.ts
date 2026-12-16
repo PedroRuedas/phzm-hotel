@@ -2,6 +2,7 @@
 
 import type { ActionResult, ActionState } from '@/lib/action-result';
 import { formatBRL } from '@/lib/money';
+import { saveFicha } from '@/modules/guests/ficha';
 import { createPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
 import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
 import {
@@ -18,6 +19,7 @@ import type { Guarded } from '../../_lib/member-action';
 import { FormReader } from '../../_lib/settings-action';
 import { readFolioItem, readVoidFolioItem, runChargeAction } from '../_lib/charge-action';
 import { readReservationId, runDeskAction } from '../_lib/desk-action';
+import { readFicha, runFichaAction } from '../_lib/ficha-action';
 import {
   readApproveRefund,
   readRefundCredit,
@@ -153,4 +155,18 @@ export async function createPaymentLinkAction(
   return runDeskAction(tenantSlug, 'reservas', (h) =>
     createPaymentLink(h, tenantSlug, readReservationId(form)),
   );
+}
+
+export async function saveFichaAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runFichaAction(tenantSlug, (h) => saveFicha(h, tenantSlug, readFicha(form)));
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    at: result.at,
+    message: result.value.fields.length > 0 ? 'Ficha do hóspede salva.' : 'Nada mudou na ficha.',
+  };
 }

@@ -463,7 +463,7 @@ enum PaymentStatus {
   @@map("payment_status")
 }
 
-/// Hóspede. `phone` em E.164. Campos FNRH chegam na Fase 5.
+/// Hóspede. `phone` em E.164. Ficha no formato FNRH (Fase 5A) nos campos abaixo do CPF.
 model Guest {
   id                  String    @id @default(uuid()) @db.Uuid
   tenantId            String    @map("tenant_id") @db.Uuid

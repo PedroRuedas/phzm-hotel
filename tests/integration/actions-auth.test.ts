@@ -116,7 +116,7 @@ const MODULES = {
     load: () => import('@/app/(app)/[tenantSlug]/reservas/[code]/actions'),
     shape: 'result',
     // A Recepção pede reembolso, mas não aprova nem recusa. Lançar e estornar consumo
-    // (Recepção pode) têm teste próprio com a Limpeza, abaixo.
+    // e a ficha do hóspede (Recepção pode) têm teste próprio com a Limpeza, abaixo.
     role: 'front_desk',
     permission: 'refunds.approve',
     denied: 'Só o gerente ou o dono podem aprovar ou recusar reembolsos.',
@@ -140,6 +140,7 @@ const FRONT_DESK_ALLOWED = new Set([
   'createPaymentLinkAction',
   'addFolioItemAction',
   'voidFolioItemAction',
+  'saveFichaAction',
 ]);
 
 const TENANT_APP = path.resolve(__dirname, '../../src/app/(app)/[tenantSlug]');
