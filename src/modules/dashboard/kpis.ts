@@ -5,6 +5,8 @@
  * - noites disponíveis = quartos ativos × dias − noites de manutenção;
  * - ocupação = (vendidas + externas) ÷ disponíveis;
  * - ADR = receita de diárias ÷ vendidas (sem as externas, que não têm receita conhecida);
+ * - receita de diárias = todas as noites do snapshot no período; vendidas = só as noites em
+ *   que o hóspede ficou (uma diária cobrada e não usada é receita, mas não ocupa o quarto);
  * - RevPAR = receita de diárias ÷ disponíveis;
  * - caixa = pagamentos aprovados no período − estornos aprovados no período.
  *
@@ -23,12 +25,19 @@ export interface KpiDataset {
   activeRooms: number;
   maintenanceNights: number;
   externalNights: number;
-  /** Uma linha por noite vendida (data da entrada da noite). */
-  soldNights: {
+  /**
+   * Uma linha por noite do snapshot de preço (`priceBreakdown`), pela data da noite. Toda
+   * noite entra na receita de diárias (competência), inclusive as cobradas e não usadas
+   * numa saída antecipada; `sold` marca só as noites em que o quarto ficou com o hóspede
+   * (dentro das datas atuais da estadia, ocupação não liberada) e conta em vendidas,
+   * ocupação, ADR e reservas por canal.
+   */
+  roomNights: {
     date: LocalDate;
     amount: number;
     channel: ReservationChannel;
     reservationId: string;
+    sold: boolean;
   }[];
   /** Consumos não estornados, pela data de lançamento no fuso do hotel. */
   extras: { date: LocalDate; amount: number }[];
@@ -69,16 +78,17 @@ export function computeKpis(d: KpiDataset): Kpis {
   const days = eachNight(d.from, d.to);
   const availableNights = Math.max(0, d.activeRooms * days.length - d.maintenanceNights);
 
-  const sold = d.soldNights.filter((n) => inPeriod(n.date));
-  const roomsRevenue = sold.reduce((sum, n) => sum + n.amount, 0);
+  const nights = d.roomNights.filter((n) => inPeriod(n.date));
+  const sold = nights.filter((n) => n.sold);
+  const roomsRevenue = nights.reduce((sum, n) => sum + n.amount, 0);
   const extrasRevenue = d.extras.reduce((sum, e) => (inPeriod(e.date) ? sum + e.amount : sum), 0);
   const cashIn = d.cash.reduce((sum, c) => sum + (c.isRefund ? -c.amount : c.amount), 0);
 
-  // Canais na ordem em que aparecem; reservas contadas uma vez por canal.
+  // Canais na ordem em que aparecem; reservas (com noite vendida) contadas uma vez por canal.
   const channels = new Map<ReservationChannel, { ids: Set<string>; revenue: number }>();
-  for (const n of sold) {
+  for (const n of nights) {
     const c = channels.get(n.channel) ?? { ids: new Set<string>(), revenue: 0 };
-    c.ids.add(n.reservationId);
+    if (n.sold) c.ids.add(n.reservationId);
     c.revenue += n.amount;
     channels.set(n.channel, c);
   }

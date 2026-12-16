@@ -11,15 +11,16 @@ const TO = '2034-03-31' as LocalDate; // 30 dias: [01/03, 31/03)
  * vendidas a R$ 200,00 (R$ 28.000,00) e 14 noites de calendário externo.
  */
 function fixed(): KpiDataset {
-  const soldNights: KpiDataset['soldNights'] = [];
+  const roomNights: KpiDataset['roomNights'] = [];
   // 7 reservas de 20 noites: 4 do site, 3 do Booking.
   for (let r = 0; r < 7; r++) {
     for (let n = 0; n < 20; n++) {
-      soldNights.push({
+      roomNights.push({
         date: addDays(FROM, n),
         amount: 20000,
         channel: r < 4 ? 'DIRECT' : 'BOOKING',
         reservationId: `res-${r}`,
+        sold: true,
       });
     }
   }
@@ -29,7 +30,7 @@ function fixed(): KpiDataset {
     activeRooms: 10,
     maintenanceNights: 20,
     externalNights: 14,
-    soldNights,
+    roomNights,
     extras: [
       { date: FROM, amount: 1000 },
       { date: addDays(FROM, 3), amount: 2000 },
@@ -82,11 +83,12 @@ describe('computeKpis', () => {
 
   it('ignora noites e consumos fora do período', () => {
     const d = fixed();
-    d.soldNights.push({
+    d.roomNights.push({
       date: TO,
       amount: 99999,
       channel: 'DESK',
       reservationId: 'fora',
+      sold: true,
     });
     d.extras.push({ date: addDays(FROM, -1), amount: 777 });
     const k = computeKpis(d);
@@ -95,13 +97,39 @@ describe('computeKpis', () => {
     expect(k.byChannel.map((c) => c.channel)).not.toContain('DESK');
   });
 
+  it('diária cobrada e não usada é receita, mas não noite vendida nem reserva do canal', () => {
+    const d = fixed();
+    d.roomNights.push(
+      { date: FROM, amount: 50000, channel: 'DESK', reservationId: 'saiu-antes', sold: false },
+      {
+        date: addDays(FROM, 1),
+        amount: 50000,
+        channel: 'DIRECT',
+        reservationId: 'res-0',
+        sold: false,
+      },
+    );
+    const k = computeKpis(d);
+    expect(k.soldNights).toBe(140);
+    expect(k.roomsRevenue).toBe(2_900_000);
+    expect(k.occupancy).toBeCloseTo(0.55, 10);
+    // ADR = receita de diárias ÷ vendidas.
+    expect(k.adr).toBe(Math.round(2_900_000 / 140));
+    expect(k.occupancyByDay[0]).toEqual({ date: FROM, pct: 0.7 });
+    expect(k.byChannel).toEqual([
+      { channel: 'DIRECT', reservations: 4, revenue: 1_650_000 },
+      { channel: 'BOOKING', reservations: 3, revenue: 1_200_000 },
+      { channel: 'DESK', reservations: 0, revenue: 50000 },
+    ]);
+  });
+
   it('período sem noites disponíveis: todas as razões são 0', () => {
     const k = computeKpis({
       ...fixed(),
       activeRooms: 0,
       maintenanceNights: 0,
       externalNights: 0,
-      soldNights: [],
+      roomNights: [],
     });
     expect(k.availableNights).toBe(0);
     expect(k.occupancy).toBe(0);

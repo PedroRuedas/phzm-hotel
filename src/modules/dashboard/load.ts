@@ -2,9 +2,14 @@
  * Leitura do banco para os Indicadores (`finance.view`). Monta o `KpiDataset` que
  * `computeKpis` calcula; nada de fórmula aqui.
  *
- * - Noites vendidas: noites do `Stay.priceBreakdown` (pelo leitor único `nightsOf`) com data
+ * - Noites de diária: noites do `Stay.priceBreakdown` (pelo leitor único `nightsOf`) com data
  *   no período, de reservas `CONFIRMED`, `CHECKED_IN` ou `CHECKED_OUT`; `NO_SHOW` só com
- *   pagamento retido (pago > 0, pela regra de `paidByReservation`).
+ *   pagamento retido (pago > 0, pela regra de `paidByReservation`). Toda noite do snapshot
+ *   é receita (competência), inclusive as cobradas e não usadas numa saída antecipada.
+ * - Vendida (`sold`) é só a noite em que o quarto ficou com o hóspede: dentro das datas
+ *   atuais da estadia (`checkOut` encurtado na saída antecipada) e com a ocupação ativa
+ *   (estadia liberada inteira não vende noite). O `NO_SHOW` retido conta como vendido pela
+ *   spec, mesmo com a ocupação liberada.
  * - Bloqueios: noites de `Block` dentro do período, em quartos ativos (manutenção tira das
  *   disponíveis; externo conta na ocupação, sem receita).
  * - Consumos e caixa: pelo instante (`createdAt`, `approvedAt`) entre a meia-noite de `from`
@@ -14,6 +19,7 @@ import { z } from 'zod';
 
 import type { ReservationChannel } from '@/generated/prisma/enums';
 import {
+  addDays,
   diffDays,
   eachNight,
   fromDbDate,
@@ -82,12 +88,20 @@ export async function loadKpiDataset(
       where: {
         tenantId,
         checkIn: { lt: toDbDate(to) },
-        checkOut: { gt: toDbDate(from) },
+        // A saída antecipada encurta o `checkOut`, mas as noites cobradas continuam no
+        // snapshot: busca também as estadias que entraram até 366 dias antes do período.
+        OR: [
+          { checkOut: { gt: toDbDate(from) } },
+          { checkIn: { gte: toDbDate(addDays(from, -MAX_PERIOD_DAYS)) } },
+        ],
         reservation: { status: { in: [...SOLD_STATUSES, 'NO_SHOW'] } },
       },
       select: {
         reservationId: true,
+        checkIn: true,
+        checkOut: true,
         priceBreakdown: true,
+        occupancies: { select: { active: true } },
         reservation: { select: { channel: true, status: true } },
       },
     });
@@ -124,19 +138,24 @@ export async function loadKpiDataset(
       }
     }
 
-    const soldNights: KpiDataset['soldNights'] = [];
+    const roomNights: KpiDataset['roomNights'] = [];
     for (const s of stays) {
-      if (s.reservation.status === 'NO_SHOW' && (paid.get(s.reservationId) ?? 0) <= 0) continue;
+      const noShow = s.reservation.status === 'NO_SHOW';
+      if (noShow && (paid.get(s.reservationId) ?? 0) <= 0) continue;
       const channel: ReservationChannel = s.reservation.channel;
+      const stayIn = fromDbDate(s.checkIn);
+      const stayOut = fromDbDate(s.checkOut);
+      const released = s.occupancies.length > 0 && s.occupancies.every((o) => !o.active);
       for (const n of nightsOf(s.priceBreakdown)) {
-        if (inPeriod(n.date)) {
-          soldNights.push({
-            date: n.date,
-            amount: n.total,
-            channel,
-            reservationId: s.reservationId,
-          });
-        }
+        if (!inPeriod(n.date)) continue;
+        const stayed = n.date >= stayIn && n.date < stayOut;
+        roomNights.push({
+          date: n.date,
+          amount: n.total,
+          channel,
+          reservationId: s.reservationId,
+          sold: stayed && (noShow || !released),
+        });
       }
     }
 
@@ -146,7 +165,7 @@ export async function loadKpiDataset(
       activeRooms,
       maintenanceNights,
       externalNights,
-      soldNights,
+      roomNights,
       extras: items.map((i) => ({ date: todayIn(timezone, i.createdAt), amount: i.amount })),
       cash: payments.map((p) => ({ amount: p.amount, isRefund: p.kind === 'REFUND' })),
       byDay: [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date)),

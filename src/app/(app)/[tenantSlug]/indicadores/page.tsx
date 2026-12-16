@@ -73,7 +73,7 @@ export default async function IndicadoresPage({
     {
       label: 'Diárias',
       value: formatBRL(k.roomsRevenue),
-      hint: 'Noites do período, pela data da noite',
+      hint: 'Noites do período, inclusive as cobradas e não usadas',
     },
     {
       label: 'Consumos',

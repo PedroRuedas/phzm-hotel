@@ -5,9 +5,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 
 import { eachNight, type LocalDate } from '@/lib/dates';
+import { computeKpis } from '@/modules/dashboard/kpis';
 import { loadKpiDataset, loadTodayMovements } from '@/modules/dashboard/load';
 import { createRoomType } from '@/modules/inventory/inventory';
 import { createDeskReservation } from '@/modules/reservations/desk';
+import { checkIn, checkOut } from '@/modules/reservations/lifecycle';
+import { recordDeskPayment } from '@/modules/reservations/payments';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { ForbiddenError } from '@/server/auth/errors';
@@ -214,12 +217,12 @@ describe('loadKpiDataset', () => {
     expect(d.activeRooms).toBe(2);
     expect(d.maintenanceNights).toBe(3);
     expect(d.externalNights).toBe(1);
-    const sold = [...d.soldNights].sort((a, b) => a.date.localeCompare(b.date));
-    expect(sold.map((n) => [n.date, n.amount, n.channel])).toEqual([
-      ['2034-05-02', 30000, 'DESK'],
-      ['2034-05-03', 31000, 'DESK'],
-      ['2034-05-05', 25000, 'BOOKING'],
-      ['2034-05-10', 25000, 'DESK'],
+    const sold = [...d.roomNights].sort((a, b) => a.date.localeCompare(b.date));
+    expect(sold.map((n) => [n.date, n.amount, n.channel, n.sold])).toEqual([
+      ['2034-05-02', 30000, 'DESK', true],
+      ['2034-05-03', 31000, 'DESK', true],
+      ['2034-05-05', 25000, 'BOOKING', true],
+      ['2034-05-10', 25000, 'DESK', true],
     ]);
     expect(d.extras).toEqual([{ date: '2034-05-03', amount: 3000 }]);
     expect(d.cash.sort((a, b) => b.amount - a.amount)).toEqual([
@@ -227,6 +230,125 @@ describe('loadKpiDataset', () => {
       { amount: 5000, isRefund: true },
     ]);
     expect(d.byDay).toContainEqual({ date: '2034-05-08', maintenance: 1, external: 1 });
+  });
+
+  it('saída antecipada cobrada: diárias não usadas são receita, mas não noite vendida', async () => {
+    const h = await hotel('early');
+    const [r1, r2] = h.rooms as [string, string];
+    const sp = (date: string, time: string) => {
+      const at = new Date(`${date}T${time}:00-03:00`);
+      return { now: () => at };
+    };
+    const payAll = async (reservationId: string) => {
+      const { rows } = await owner.query<{ total: number }>(
+        'select total from reservation where id = $1',
+        [reservationId],
+      );
+      await recordDeskPayment(h.headers, h.slug, {
+        reservationId,
+        method: 'CASH',
+        kind: 'BALANCE',
+        amount: rows[0]!.total,
+      });
+    };
+
+    // 28/11–05/12 (7 noites, R$ 100,00 a R$ 160,00), sai em 30/11 cobrando tudo (padrão).
+    const { reservationId: early } = await createDeskReservation(h.headers, h.slug, {
+      guest: { name: 'Joana Lima' },
+      stays: [
+        {
+          roomId: r1,
+          ratePlanId: h.ratePlanId,
+          checkIn: '2034-11-28',
+          checkOut: '2034-12-05',
+          adults: 2,
+        },
+      ],
+    });
+    const priced = eachNight('2034-11-28' as LocalDate, '2034-12-05' as LocalDate).map(
+      (date, i) => ({ date, total: 10000 + i * 1000 }),
+    );
+    await owner.query('update stay set price_breakdown = $2 where reservation_id = $1', [
+      early,
+      JSON.stringify(priced),
+    ]);
+    await checkIn(h.headers, h.slug, { reservationId: early }, sp('2034-11-28', '15:00'));
+    await payAll(early);
+    await checkOut(h.headers, h.slug, { reservationId: early }, sp('2034-11-30', '10:00'));
+
+    // Outro hóspede no mesmo quarto, 01–03/12 (o quarto foi liberado).
+    const second = await book(h, r1, '2034-12-01', '2034-12-03', 'CONFIRMED');
+
+    // Sai no próprio dia da entrada, cobrando: a estadia inteira é liberada.
+    const { reservationId: sameDay } = await createDeskReservation(h.headers, h.slug, {
+      guest: { name: 'Pedro Alves' },
+      stays: [
+        {
+          roomId: r2,
+          ratePlanId: h.ratePlanId,
+          checkIn: '2034-12-10',
+          checkOut: '2034-12-12',
+          adults: 2,
+        },
+      ],
+    });
+    await owner.query('update stay set price_breakdown = $2 where reservation_id = $1', [
+      sameDay,
+      JSON.stringify([
+        { date: '2034-12-10', total: 20000 },
+        { date: '2034-12-11', total: 20000 },
+      ]),
+    ]);
+    await checkIn(h.headers, h.slug, { reservationId: sameDay }, sp('2034-12-10', '15:00'));
+    await payAll(sameDay);
+    await checkOut(h.headers, h.slug, { reservationId: sameDay }, sp('2034-12-10', '18:00'));
+
+    const nov = await loadKpiDataset(
+      h.manager,
+      h.slug,
+      { from: '2034-11-01', to: '2034-12-01' },
+      NOW,
+    );
+    expect(nov.roomNights.map((n) => [n.date, n.amount, n.sold])).toEqual([
+      ['2034-11-28', 10000, true],
+      ['2034-11-29', 11000, true],
+      ['2034-11-30', 12000, false],
+    ]);
+    const novKpis = computeKpis(nov);
+    expect(novKpis.soldNights).toBe(2);
+    expect(novKpis.roomsRevenue).toBe(33000);
+
+    const dec = await loadKpiDataset(
+      h.manager,
+      h.slug,
+      { from: '2034-12-01', to: '2035-01-01' },
+      NOW,
+    );
+    const byReservation = (id: string) =>
+      dec.roomNights
+        .filter((n) => n.reservationId === id)
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .map((n) => [n.date, n.amount, n.sold]);
+    expect(byReservation(early)).toEqual([
+      ['2034-12-01', 13000, false],
+      ['2034-12-02', 14000, false],
+      ['2034-12-03', 15000, false],
+      ['2034-12-04', 16000, false],
+    ]);
+    expect(byReservation(second.reservationId)).toEqual([
+      ['2034-12-01', 25000, true],
+      ['2034-12-02', 25000, true],
+    ]);
+    expect(byReservation(sameDay)).toEqual([
+      ['2034-12-10', 20000, false],
+      ['2034-12-11', 20000, false],
+    ]);
+    const decKpis = computeKpis(dec);
+    expect(decKpis.soldNights).toBe(2);
+    expect(decKpis.roomsRevenue).toBe(58000 + 50000 + 40000);
+    // 01/12: um quarto vendido (o segundo hóspede) de dois, sem contar a noite cobrada.
+    expect(decKpis.occupancyByDay[0]).toEqual({ date: '2034-12-01', pct: 0.5 });
+    expect(decKpis.occupancyByDay.every((d) => d.pct <= 1)).toBe(true);
   });
 
   it('Limpeza e Recepção não veem os indicadores', async () => {
