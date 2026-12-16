@@ -6,6 +6,7 @@ import {
   eachNight,
   fromDbDate,
   parseLocalDate,
+  startOfDayIn,
   todayIn,
   toDbDate,
   weekday,
@@ -131,6 +132,27 @@ describe('toDbDate / fromDbDate', () => {
 
       expect(fromDbDate(toDbDate(d('2026-12-02')))).toBe('2026-12-02');
       expect(weekday(d('2026-12-04'))).toBe(5);
+    });
+  });
+
+  describe('startOfDayIn', () => {
+    it('meia-noite no fuso do hotel, como instante UTC', () => {
+      expect(startOfDayIn('America/Sao_Paulo', d('2034-05-01')).toISOString()).toBe(
+        '2034-05-01T03:00:00.000Z',
+      );
+      expect(startOfDayIn('UTC', d('2034-05-01')).toISOString()).toBe('2034-05-01T00:00:00.000Z');
+      expect(startOfDayIn('Asia/Tokyo', d('2034-05-01')).toISOString()).toBe(
+        '2034-04-30T15:00:00.000Z',
+      );
+    });
+
+    it('acompanha o horário de verão do fuso', () => {
+      expect(startOfDayIn('America/New_York', d('2026-07-01')).toISOString()).toBe(
+        '2026-07-01T04:00:00.000Z',
+      );
+      expect(startOfDayIn('America/New_York', d('2026-01-01')).toISOString()).toBe(
+        '2026-01-01T05:00:00.000Z',
+      );
     });
   });
 });

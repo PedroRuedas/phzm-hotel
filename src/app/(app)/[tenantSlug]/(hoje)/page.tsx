@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 
 import { Button } from '@/components/ui/button';
 import { todayIn, toDbDate } from '@/lib/dates';
+import { arrivalsWhere, departuresWhere } from '@/modules/reservations/today';
 import { trialDaysRemaining } from '@/modules/tenants/trial';
 import { can } from '@/server/auth/permissions';
 import { withTenant } from '@/server/db/tenant';
@@ -38,20 +39,8 @@ export default async function TodayPage({ params }: PageProps<'/[tenantSlug]'>) 
   const today = toDbDate(todayIn(ctx.tenant.timezone, new Date()));
   const [arrivals, departures, pendingRooms] = await withTenant(tenantId, (tx) =>
     Promise.all([
-      tx.stay.count({
-        where: {
-          tenantId,
-          checkIn: today,
-          reservation: { status: { in: ['PENDING', 'CONFIRMED'] } },
-        },
-      }),
-      tx.stay.count({
-        where: {
-          tenantId,
-          checkOut: today,
-          reservation: { status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] } },
-        },
-      }),
+      tx.stay.count({ where: arrivalsWhere(tenantId, today) }),
+      tx.stay.count({ where: departuresWhere(tenantId, today) }),
       tx.room.count({
         where: { tenantId, active: true, housekeepingStatus: { in: ['DIRTY', 'CLEANING'] } },
       }),

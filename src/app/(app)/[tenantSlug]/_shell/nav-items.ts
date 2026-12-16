@@ -1,6 +1,7 @@
 import {
   BedDouble,
   CalendarDays,
+  ChartColumn,
   KeyRound,
   LayoutGrid,
   Landmark,
@@ -49,6 +50,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
     segment: 'governanca',
     icon: BedDouble,
     action: 'housekeeping.update',
+    available: true,
+  },
+  {
+    key: 'indicadores',
+    label: 'Indicadores',
+    segment: 'indicadores',
+    icon: ChartColumn,
+    action: 'finance.view',
     available: true,
   },
   { key: 'equipe', label: 'Equipe', segment: 'equipe', icon: UsersRound, available: true },

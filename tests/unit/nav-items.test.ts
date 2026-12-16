@@ -9,7 +9,14 @@ describe('bottomBarFor', () => {
     const { bar, more } = bottomBarFor('owner');
     expect(keys(bar)).toEqual(['hoje', 'mapa', 'reservas', 'governanca']);
     expect(bar.every((i) => i.available)).toBe(true);
-    expect(keys(more)).toEqual(['equipe', 'quartos', 'tarifas', 'configuracoes', 'pagamentos']);
+    expect(keys(more)).toEqual([
+      'indicadores',
+      'equipe',
+      'quartos',
+      'tarifas',
+      'configuracoes',
+      'pagamentos',
+    ]);
     expect(more.filter((i) => !i.available)).toEqual([]);
   });
 
@@ -35,6 +42,19 @@ describe('bottomBarFor', () => {
     for (const role of ['owner', 'manager', 'front_desk', 'housekeeping'] as const) {
       const { bar } = bottomBarFor(role);
       expect(bar.length + 1).toBeLessThanOrEqual(BOTTOM_BAR_LIMIT);
+    }
+  });
+});
+
+describe('Indicadores', () => {
+  it('dono e gerente veem; recepção e limpeza não', () => {
+    for (const role of ['owner', 'manager'] as const) {
+      const { bar, more } = bottomBarFor(role);
+      expect(keys([...bar, ...more])).toContain('indicadores');
+    }
+    for (const role of ['front_desk', 'housekeeping'] as const) {
+      const { bar, more } = bottomBarFor(role);
+      expect(keys([...bar, ...more])).not.toContain('indicadores');
     }
   });
 });

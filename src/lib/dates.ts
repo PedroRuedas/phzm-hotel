@@ -70,6 +70,39 @@ export function todayIn(timezone: string, now: Date): LocalDate {
   return parseLocalDate(s);
 }
 
+/** Diferença (ms) entre o relógio de parede do fuso e o UTC no instante dado. */
+function zoneOffsetMs(timezone: string, instant: number): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(new Date(instant));
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((p) => p.type === type)?.value);
+  const wall = Date.UTC(
+    get('year'),
+    get('month') - 1,
+    get('day'),
+    get('hour'),
+    get('minute'),
+    get('second'),
+  );
+  return wall - Math.floor(instant / 1000) * 1000;
+}
+
+/** Instante da meia-noite de `d` no fuso do hotel (início do dia para filtrar `timestamptz`). */
+export function startOfDayIn(timezone: string, d: LocalDate): Date {
+  const wallMidnight = toUtcMs(d);
+  // Duas passadas: o deslocamento é o do próprio instante (muda em horário de verão).
+  const first = wallMidnight - zoneOffsetMs(timezone, wallMidnight);
+  return new Date(wallMidnight - zoneOffsetMs(timezone, first));
+}
+
 /** Formato que o Prisma usa para `@db.Date`: meia-noite UTC. */
 export function toDbDate(d: LocalDate): Date {
   return new Date(toUtcMs(d));
