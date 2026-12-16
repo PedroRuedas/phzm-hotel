@@ -121,7 +121,19 @@ const MODULES = {
     permission: 'refunds.approve',
     denied: 'Só o gerente ou o dono podem aprovar ou recusar reembolsos.',
   },
+  governanca: {
+    load: () => import('@/app/(app)/[tenantSlug]/governanca/actions'),
+    shape: 'result',
+    // Os quatro papéis têm `housekeeping.update`: quem é recusado é quem não é do hotel
+    // (teste próprio, abaixo, com um usuário sem vínculo).
+    role: 'housekeeping',
+    permission: 'housekeeping.update',
+    denied: 'Você não tem permissão para mudar o status dos quartos.',
+  },
 } as const;
+
+/** Módulos em que todo papel pode: a recusa vale para quem não é membro do hotel. */
+const NON_MEMBER_MODULES = new Set<string>(['governanca']);
 
 /** Actions de `reservas/[code]` que a Recepção pode usar: a recusa é testada com a Limpeza. */
 const FRONT_DESK_ALLOWED = new Set([
@@ -275,7 +287,15 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
       );
       return signInHeaders(email, PASSWORD);
     }
-    deniedHeaders = await headersFor(role);
+    if (NON_MEMBER_MODULES.has(name)) {
+      const email = `actions-auth-outsider-${safeName}-${tag}@example.com`;
+      await getAuth().api.signUpEmail({
+        body: { name: 'Sem vínculo', email, password: PASSWORD },
+      });
+      deniedHeaders = await signInHeaders(email, PASSWORD);
+    } else {
+      deniedHeaders = await headersFor(role);
+    }
     if (name === 'reservas/[code]') housekeepingHeaders = await headersFor('housekeeping');
     auditBefore = (await writes()).audit;
   });
@@ -311,8 +331,12 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
     expect(await writes()).toEqual(before);
   });
 
-  it(`papel sem ${permission} recebe recusa e nada é gravado`, async () => {
-    expect(can(role, permission), `${role} não deveria ter ${permission}`).toBe(false);
+  it(`${NON_MEMBER_MODULES.has(name) ? 'quem não é do hotel' : `papel sem ${permission}`} recebe recusa e nada é gravado`, async () => {
+    if (NON_MEMBER_MODULES.has(name)) {
+      expect(can(role, permission), 'o papel pode; a recusa é por não ser membro').toBe(true);
+    } else {
+      expect(can(role, permission), `${role} não deveria ter ${permission}`).toBe(false);
+    }
     requestHeaders = deniedHeaders;
     const before = await writes();
     for (const [key, action] of await actionsOf(name)) {

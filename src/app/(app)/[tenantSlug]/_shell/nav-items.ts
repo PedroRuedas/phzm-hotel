@@ -49,7 +49,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     segment: 'governanca',
     icon: BedDouble,
     action: 'housekeeping.update',
-    available: false,
+    available: true,
   },
   { key: 'equipe', label: 'Equipe', segment: 'equipe', icon: UsersRound, available: true },
   {
@@ -87,8 +87,12 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
-/** Itens que o papel pode ver, na ordem do menu. */
+/**
+ * Itens que o papel pode ver, na ordem do menu. A Limpeza vê só a Governança (a tela dela é
+ * a única; as demais abas seguem recusando o papel no servidor).
+ */
 export function navItemsFor(role: Role): NavItem[] {
+  if (role === 'housekeeping') return NAV_ITEMS.filter((item) => item.key === 'governanca');
   return NAV_ITEMS.filter((item) => !item.action || can(role, item.action));
 }
 

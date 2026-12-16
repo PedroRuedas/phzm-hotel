@@ -1,6 +1,7 @@
 import { ArrowRight, ArrowUpRight, BedDouble, DoorOpen, LogIn } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 
 import { Button } from '@/components/ui/button';
 import { todayIn, toDbDate } from '@/lib/dates';
@@ -29,6 +30,8 @@ const TODAY_FORMAT = new Intl.DateTimeFormat('pt-BR', {
 export default async function TodayPage({ params }: PageProps<'/[tenantSlug]'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  // A Limpeza só usa a Governança: é para onde ela cai ao entrar.
+  if (ctx.role === 'housekeeping') redirect(`/${tenantSlug}/governanca`);
   const { tenantId } = ctx;
   const days = trialDaysRemaining(ctx.tenant.trialEndsAt);
   const firstName = ctx.userName.split(' ')[0];

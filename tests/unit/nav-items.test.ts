@@ -5,19 +5,19 @@ import { BOTTOM_BAR_LIMIT, bottomBarFor } from '@/app/(app)/[tenantSlug]/_shell/
 const keys = (items: Array<{ key: string }>) => items.map((i) => i.key);
 
 describe('bottomBarFor', () => {
-  it('dono: 4 itens disponíveis na barra, o resto em "Mais" (disponíveis antes de "em breve")', () => {
+  it('dono: 4 itens disponíveis na barra, o resto em "Mais"', () => {
     const { bar, more } = bottomBarFor('owner');
-    expect(keys(bar)).toEqual(['hoje', 'mapa', 'reservas', 'equipe']);
+    expect(keys(bar)).toEqual(['hoje', 'mapa', 'reservas', 'governanca']);
     expect(bar.every((i) => i.available)).toBe(true);
-    expect(keys(more)).toEqual(['quartos', 'tarifas', 'configuracoes', 'pagamentos', 'governanca']);
-    expect(more.filter((i) => !i.available).map((i) => i.key)).toEqual(['governanca']);
+    expect(keys(more)).toEqual(['equipe', 'quartos', 'tarifas', 'configuracoes', 'pagamentos']);
+    expect(more.filter((i) => !i.available)).toEqual([]);
   });
 
-  it('recepção: Quartos e Tarifas nunca aparecem; "em breve" fica fora da barra', () => {
+  it('recepção: Quartos e Tarifas nunca aparecem', () => {
     const { bar, more } = bottomBarFor('front_desk');
-    expect(keys(bar)).toEqual(['hoje', 'mapa', 'reservas', 'equipe']);
+    expect(keys(bar)).toEqual(['hoje', 'mapa', 'reservas', 'governanca']);
     expect(keys([...bar, ...more])).not.toContain('quartos');
-    expect(keys(more)).toEqual(['governanca']);
+    expect(keys(more)).toEqual(['equipe']);
   });
 
   it('Pagamentos: dono e gerente veem; recepção e governança não', () => {
