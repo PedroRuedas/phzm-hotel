@@ -45,7 +45,10 @@ export function FolioActions({
   } | null;
   /** Presente quando o sinal pode ser confirmado (reserva aguardando sinal ou expirada). */
   deposit: { amount: number; expired: boolean } | null;
-  /** Check-in, check-out e no-show válidos agora; `paid` é o que fica retido no no-show. */
+  /**
+   * Check-in, check-out e no-show válidos agora; `paid` é o que fica retido no no-show;
+   * `unusedNights` e `canReleasePending` alimentam o dinheiro do check-out.
+   */
   lifecycle: {
     canCheckIn: boolean;
     canCheckOut: boolean;
@@ -53,6 +56,8 @@ export function FolioActions({
     earlyCheckOut: boolean;
     today: LocalDate;
     paid: number;
+    unusedNights: number;
+    canReleasePending: boolean;
   };
 }) {
   const [panel, setPanel] = useState<Panel>(null);
@@ -166,6 +171,11 @@ export function FolioActions({
             early={lifecycle.earlyCheckOut}
             today={lifecycle.today}
             paid={lifecycle.paid}
+            money={{
+              balance,
+              unusedNights: lifecycle.unusedNights,
+              canReleasePending: lifecycle.canReleasePending,
+            }}
             onDone={close}
           />
         </Overlay>

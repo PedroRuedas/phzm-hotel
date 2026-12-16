@@ -1,10 +1,12 @@
 'use client';
 
 import { TriangleAlert } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 
 import { FormAlert } from '@/components/form/form-alert';
+import { SelectField } from '@/components/form/select-field';
 import { SubmitButton } from '@/components/form/submit-button';
+import { TextareaField } from '@/components/form/textarea-field';
 import { useActionForm } from '@/components/form/use-action-form';
 import { Button } from '@/components/ui/button';
 import type { LocalDate } from '@/lib/dates';
@@ -20,6 +22,8 @@ export const LIFECYCLE_TITLE: Record<LifecycleKind, string> = {
   checkOut: 'Fazer check-out',
   noShow: 'Marcar não comparecimento',
 };
+
+const FIELDS = ['pendingReason'] as const;
 
 const ACTION = { checkIn: checkInAction, checkOut: checkOutAction, noShow: markNoShowAction };
 
@@ -41,11 +45,126 @@ function Note({ children }: { children: ReactNode }) {
   );
 }
 
+export interface CheckOutMoney {
+  /** Saldo pela regra única (centavos); negativo é crédito do hóspede. */
+  balance: number;
+  /** Na saída antecipada, quanto somam as noites não usadas (sai do valor se não cobrar). */
+  unusedNights: number;
+  /** Pode liberar a saída com saldo a receber como pendência (gerente ou dono). */
+  canReleasePending: boolean;
+}
+
+const CHARGE_OPTIONS = [
+  { value: 'sim', label: 'Sim, cobrar' },
+  { value: 'nao', label: 'Não cobrar' },
+] as const;
+
+/** O dinheiro da saída: saldo, a escolha das noites não usadas e a pendência do gerente. */
+function CheckOutMoneyFields({
+  money,
+  early,
+  today,
+  error,
+}: {
+  money: CheckOutMoney;
+  early: boolean;
+  today: LocalDate;
+  error?: string;
+}) {
+  const [charge, setCharge] = useState<'sim' | 'nao'>('sim');
+  const askCharge = early && money.unusedNights > 0;
+  const removed = askCharge && charge === 'nao' ? money.unusedNights : 0;
+  const balance = money.balance - removed;
+
+  return (
+    <>
+      {early ? (
+        <Note>
+          Saída antecipada: as noites a partir de hoje,{' '}
+          <strong className="tabular-nums">{shortDate(today)}</strong>, ficam livres para outras
+          reservas.
+          {askCharge ? null : ' O valor da reserva não muda.'}
+        </Note>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          A reserva será encerrada e os quartos vão para a limpeza.
+        </p>
+      )}
+
+      {askCharge ? (
+        <SelectField
+          label="Cobrar as noites não usadas?"
+          name="chargeUnusedNights"
+          value={charge}
+          onChange={(event) => setCharge(event.currentTarget.value as 'sim' | 'nao')}
+          options={CHARGE_OPTIONS}
+          description={
+            charge === 'nao'
+              ? `${formatBRL(money.unusedNights)} saem do valor da reserva.`
+              : `As noites não usadas somam ${formatBRL(money.unusedNights)} e continuam no valor.`
+          }
+        />
+      ) : null}
+
+      <dl aria-live="polite" className="flex flex-col gap-0.5 rounded-xl bg-muted/60 px-4 py-3">
+        <dt className="text-sm text-muted-foreground">
+          {balance < 0 ? 'Crédito do hóspede' : 'Saldo a receber'}
+        </dt>
+        <dd data-field="checkout-balance" className="text-lg font-semibold tabular-nums">
+          {formatBRL(Math.abs(balance))}
+        </dd>
+      </dl>
+
+      {balance < 0 ? (
+        <Note>
+          Hóspede tem <strong className="tabular-nums">{formatBRL(-balance)}</strong> a receber de
+          volta.
+        </Note>
+      ) : null}
+
+      {balance > 0 && money.canReleasePending ? (
+        <>
+          <Note>
+            Falta receber <strong className="tabular-nums">{formatBRL(balance)}</strong>. Registre o
+            pagamento antes ou libere a saída como pendência: o valor fica na lista &ldquo;Com
+            pendência&rdquo; até ser pago.
+          </Note>
+          <TextareaField
+            label="Motivo da pendência"
+            name="pendingReason"
+            required
+            minLength={3}
+            maxLength={200}
+            placeholder="Ex.: a empresa paga na sexta"
+            error={error}
+          />
+        </>
+      ) : null}
+
+      {balance > 0 && !money.canReleasePending ? (
+        <Note>
+          Falta receber <strong className="tabular-nums">{formatBRL(balance)}</strong>. Registre o
+          pagamento ou peça ao gerente para liberar como pendência.
+        </Note>
+      ) : null}
+    </>
+  );
+}
+
+/** O check-out vai ser recusado (saldo a receber e quem confirma não libera pendência). */
+function blockedByBalance(money: CheckOutMoney, early: boolean): boolean {
+  if (money.canReleasePending) return false;
+  // Sem cobrar as noites não usadas o saldo pode zerar: aí a escolha decide, e o serviço confere.
+  const lowest = early ? money.balance - money.unusedNights : money.balance;
+  return lowest > 0;
+}
+
 /**
  * Confirmação de check-in, check-out ou não comparecimento. Diz o que vai acontecer antes
- * de gravar: na saída antecipada, que as noites seguintes ficam livres e o valor não muda;
- * no no-show, que os quartos são liberados e o pago fica retido. O serviço confere tudo de
- * novo (data, horário de corte, status).
+ * de gravar: no check-out, o saldo (saída só com a conta zerada, ou com pendência liberada
+ * pelo gerente) e, na saída antecipada, se as noites não usadas são cobradas; no no-show, que
+ * os quartos são liberados e o pago fica retido. O serviço confere tudo de novo (data,
+ * horário de corte, status, saldo).
  */
 export function LifecycleForm({
   tenantSlug,
@@ -55,6 +174,7 @@ export function LifecycleForm({
   early,
   today,
   paid,
+  money,
   onDone,
 }: {
   tenantSlug: string;
@@ -66,34 +186,37 @@ export function LifecycleForm({
   today: LocalDate;
   /** Centavos já pagos (o que fica retido no no-show). */
   paid: number;
+  money: CheckOutMoney;
   onDone: () => void;
 }) {
-  const { pending, formAlert, formProps } = useActionForm(ACTION[kind].bind(null, tenantSlug), {
-    onSuccess: onDone,
-  });
+  const { pending, fieldErrors, formAlert, formProps } = useActionForm(
+    ACTION[kind].bind(null, tenantSlug),
+    { onSuccess: onDone, fields: FIELDS },
+  );
   const submit = SUBMIT[kind];
+  const blocked = kind === 'checkOut' && blockedByBalance(money, early);
 
   return (
     <form {...formProps} aria-label={LIFECYCLE_TITLE[kind]} className="flex flex-col gap-5">
       {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="reservationId" value={reservationId} />
       <p className="text-sm">{summary}.</p>
+
       {kind === 'checkIn' ? (
         <p className="text-sm text-muted-foreground">
           A reserva passa para hospedada e não pode mais ser movida nem cancelada.
         </p>
       ) : null}
+
       {kind === 'checkOut' ? (
-        early ? (
-          <Note>
-            Saída antecipada: as noites a partir de hoje,{' '}
-            <strong className="tabular-nums">{shortDate(today)}</strong>, ficam livres para outras
-            reservas. O valor da reserva não muda.
-          </Note>
-        ) : (
-          <p className="text-sm text-muted-foreground">A reserva será encerrada.</p>
-        )
+        <CheckOutMoneyFields
+          money={money}
+          early={early}
+          today={today}
+          error={fieldErrors.pendingReason}
+        />
       ) : null}
+
       {kind === 'noShow' ? (
         <Note>
           Os quartos desta reserva são liberados.{' '}
@@ -108,6 +231,7 @@ export function LifecycleForm({
           Isso não pode ser desfeito.
         </Note>
       ) : null}
+
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
         <Button type="button" variant="outline" onClick={onDone}>
           Voltar
@@ -116,6 +240,7 @@ export function LifecycleForm({
           pending={pending}
           pendingLabel={submit.pending}
           variant={kind === 'noShow' ? 'destructive' : 'default'}
+          disabled={pending || blocked}
         >
           {submit.label}
         </SubmitButton>

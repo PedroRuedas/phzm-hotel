@@ -17,6 +17,7 @@ import type { DeskReservationInput } from '@/modules/reservations/desk';
 import { ReservationCodeExhaustedError } from '@/modules/reservations/desk';
 import { MAX_STAYS } from '@/modules/reservations/limits';
 import { RoomInactiveError, RoomUnavailableError } from '@/modules/reservations/occupancy';
+import type { CheckOutInput } from '@/modules/reservations/lifecycle';
 import type { DeskPaymentInput } from '@/modules/reservations/payments';
 import { RefundChangedError } from '@/modules/reservations/refunds';
 import { MinStayError } from '@/modules/reservations/shared';
@@ -29,6 +30,7 @@ import { ROOM_TAKEN, minStayMessage } from './messages';
 
 const CHECK_FIELDS = 'Confira os campos destacados.';
 const DATE = 'Informe a data.';
+const PENDING_REASON = 'Escreva o motivo da pendência, de 3 a 200 caracteres.';
 export const PHONE = 'Informe o WhatsApp com DDD, como (11) 98765-4321.';
 /** Quarto, tipo ou plano sumiu do hotel (ou desativou) entre abrir a tela e salvar. */
 export const OPTION_GONE = 'Esse quarto ou plano não está mais disponível. Atualize a página.';
@@ -50,6 +52,7 @@ const FIELD_MESSAGES: Record<string, string> = {
   method: 'Escolha a forma de pagamento.',
   kind: 'Escolha o tipo do pagamento.',
   reason: 'O motivo pode ter até 500 caracteres.',
+  pendingReason: PENDING_REASON,
 };
 
 function fromZod(error: ZodError): Record<string, string> {
@@ -253,4 +256,23 @@ export function roomIdsOf(form: FormData): string[] {
 /** Check-in, check-out e no-show: só a reserva (o serviço valida o id). */
 export function readReservationId(form: FormData): { reservationId: string } {
   return { reservationId: new FormReader(form).text('reservationId') };
+}
+
+/**
+ * Check-out: a reserva, a escolha "Cobrar as noites não usadas?" (`nao` = não cobrar; sem o
+ * campo, cobra) e o motivo da pendência, que só o formulário do gerente traz.
+ */
+export function readCheckOut(form: FormData): CheckOutInput {
+  const f = new FormReader(form);
+  const hasReason = form.has('pendingReason');
+  const pendingReason = f.text('pendingReason');
+  if (hasReason && (pendingReason.length < 3 || pendingReason.length > 200)) {
+    f.fail('pendingReason', PENDING_REASON);
+  }
+  f.done();
+  return {
+    reservationId: f.text('reservationId'),
+    chargeUnusedNights: f.text('chargeUnusedNights') !== 'nao',
+    ...(hasReason ? { pendingReason } : {}),
+  };
 }

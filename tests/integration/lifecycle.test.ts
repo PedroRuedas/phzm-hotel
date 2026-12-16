@@ -5,7 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createRoomType } from '@/modules/inventory/inventory';
 import { cancelReservation } from '@/modules/reservations/change';
+import { reservationBalance } from '@/modules/reservations/balance';
 import { createDeskReservation } from '@/modules/reservations/desk';
+import { searchReservations } from '@/modules/reservations/folio';
 import { checkIn, checkOut, markNoShow } from '@/modules/reservations/lifecycle';
 import { recordDeskPayment } from '@/modules/reservations/payments';
 import { InvalidTransitionError } from '@/modules/reservations/shared';
@@ -14,6 +16,7 @@ import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 import { db } from '@/server/db/client';
+import { withTenant } from '@/server/db/tenant';
 
 import { signInHeaders } from '../setup/auth';
 import { ownerUrl } from '../setup/db';
@@ -29,6 +32,8 @@ interface Hotel {
   headers: Headers;
   desk: Headers;
   deskId: string;
+  manager: Headers;
+  managerId: string;
   cleaning: Headers;
   roomTypeId: string;
   ratePlanId: string;
@@ -70,12 +75,15 @@ async function hotel(tag: string): Promise<Hotel> {
   );
   const desk = await member(reg.tenantId, `${suffix}-recepcao`, 'front_desk');
   const cleaning = await member(reg.tenantId, `${suffix}-limpeza`, 'housekeeping');
+  const manager = await member(reg.tenantId, `${suffix}-gerente`, 'manager');
   return {
     tenantId: reg.tenantId,
     slug,
     headers,
     desk: desk.headers,
     deskId: desk.userId,
+    manager: manager.headers,
+    managerId: manager.userId,
     cleaning: cleaning.headers,
     roomTypeId: type.id,
     ratePlanId: rows[0]!.id,
@@ -141,9 +149,31 @@ async function bookAgain(h: Hotel, roomId: string, from: string, to: string) {
   );
 }
 
+/** Saldo pela regra única (total + consumos − pago). */
+async function balanceOf(h: Hotel, reservationId: string): Promise<number> {
+  return (await withTenant(h.tenantId, (tx) => reservationBalance(tx, h.tenantId, reservationId)))
+    .balance;
+}
+
+/** Paga em dinheiro `amount` centavos (padrão: o saldo inteiro). */
+async function pay(h: Hotel, reservationId: string, amount?: number) {
+  return recordDeskPayment(h.desk, h.slug, {
+    reservationId,
+    method: 'CASH',
+    kind: 'BALANCE',
+    amount: amount ?? (await balanceOf(h, reservationId)),
+  });
+}
+
 async function state(reservationId: string) {
-  const r = await owner.query<{ status: string; total: number }>(
-    'select status::text as status, total from reservation where id = $1',
+  const r = await owner.query<{
+    status: string;
+    total: number;
+    pending_balance: number | null;
+    pending_reason: string | null;
+  }>(
+    `select status::text as status, total, pending_balance, pending_reason
+       from reservation where id = $1`,
     [reservationId],
   );
   const stays = await owner.query<{
@@ -170,6 +200,8 @@ async function state(reservationId: string) {
   return {
     status: r.rows[0]!.status,
     total: r.rows[0]!.total,
+    pendingBalance: r.rows[0]!.pending_balance,
+    pendingReason: r.rows[0]!.pending_reason,
     stays: stays.rows,
     payments: payments.rows,
   };
@@ -261,6 +293,7 @@ describe('checkOut', () => {
     const h = await hotel('out');
     const { reservationId } = await booked(h, FEB);
     await checkIn(h.desk, h.slug, { reservationId }, { now: sp('2034-02-10', '14:00') });
+    await pay(h, reservationId);
     await checkOut(h.desk, h.slug, { reservationId }, { now: sp('2034-02-12', '11:00') });
 
     const after = await state(reservationId);
@@ -276,6 +309,7 @@ describe('checkOut', () => {
     const h = await hotel('out-over');
     const { reservationId } = await booked(h, FEB);
     await checkIn(h.desk, h.slug, { reservationId }, { now: sp('2034-02-10', '14:00') });
+    await pay(h, reservationId);
     await checkOut(h.desk, h.slug, { reservationId }, { now: sp('2034-02-14', '11:00') });
 
     const after = await state(reservationId);
@@ -294,6 +328,7 @@ describe('checkOut', () => {
     ]);
     const before = await state(reservationId);
     await checkIn(h.desk, h.slug, { reservationId }, { now: sp('2034-02-10', '14:00') });
+    await pay(h, reservationId);
     await checkOut(h.desk, h.slug, { reservationId }, { now: sp('2034-02-11', '09:00') });
 
     const after = await state(reservationId);
@@ -321,8 +356,11 @@ describe('checkOut', () => {
     const { reservationId, rooms } = await booked(h, FEB);
     const now = sp('2034-02-10', '14:00');
     await checkIn(h.desk, h.slug, { reservationId }, { now });
+    await pay(h, reservationId);
     await expect(checkOut(h.desk, h.slug, { reservationId }, { now })).resolves.toEqual({
       early: true,
+      pending: null,
+      removedAmount: 0,
     });
     const after = await state(reservationId);
     expect(after.status).toBe('CHECKED_OUT');
@@ -339,6 +377,7 @@ describe('checkOut', () => {
       { checkIn: '2034-02-12', checkOut: '2034-02-14' },
     ]);
     await checkIn(h.desk, h.slug, { reservationId }, { now: sp('2034-02-10', '14:00') });
+    await pay(h, reservationId);
     await checkOut(h.desk, h.slug, { reservationId }, { now: sp('2034-02-11', '09:00') });
 
     const after = await state(reservationId);
@@ -357,6 +396,171 @@ describe('checkOut', () => {
     await expect(refused).rejects.toBeInstanceOf(InvalidTransitionError);
     await expect(refused).rejects.toThrow('Faça o check-in antes do check-out.');
     expect((await state(reservationId)).status).toBe('CONFIRMED');
+  });
+});
+
+/** Quarto (governança) e os eventos de governança dele. */
+async function housekeeping(roomId: string) {
+  const room = await owner.query<{ status: string }>(
+    'select housekeeping_status::text as status from room where id = $1',
+    [roomId],
+  );
+  const events = await owner.query<{
+    from: string;
+    to: string;
+    source: string;
+    actor_user_id: string | null;
+  }>(
+    `select "from"::text as "from", "to"::text as "to", source::text as source, actor_user_id
+       from housekeeping_event where room_id = $1 order by created_at`,
+    [roomId],
+  );
+  return { status: room.rows[0]!.status, events: events.rows };
+}
+
+describe('check-out e o saldo', () => {
+  it('com saldo a receber a Recepção é recusada; pendência só pelo gerente, e o pagamento a limpa', async () => {
+    const h = await hotel('out-bal');
+    const { reservationId } = await booked(h, FEB);
+    await checkIn(h.desk, h.slug, { reservationId }, { now: sp('2034-02-10', '14:00') });
+    const now = sp('2034-02-12', '11:00');
+    const owed = await balanceOf(h, reservationId);
+    expect(owed).toBeGreaterThan(0);
+
+    const refused = checkOut(h.desk, h.slug, { reservationId }, { now });
+    await expect(refused).rejects.toBeInstanceOf(InvalidTransitionError);
+    await expect(refused).rejects.toThrow(/^Falta receber R\$\s[\d.]+,\d\d\. Registre o pagamento/);
+
+    await expect(
+      checkOut(h.desk, h.slug, { reservationId, pendingReason: 'Empresa paga na sexta' }, { now }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect((await state(reservationId)).status).toBe('CHECKED_IN');
+
+    await expect(
+      checkOut(
+        h.manager,
+        h.slug,
+        { reservationId, pendingReason: 'Empresa paga na sexta' },
+        { now },
+      ),
+    ).resolves.toEqual({ early: false, pending: owed, removedAmount: 0 });
+    let after = await state(reservationId);
+    expect(after).toMatchObject({
+      status: 'CHECKED_OUT',
+      pendingBalance: owed,
+      pendingReason: 'Empresa paga na sexta',
+    });
+    const [audit] = await audits(h.tenantId, 'reservation.checked_out');
+    expect(audit).toMatchObject({ actor_user_id: h.managerId });
+    expect(audit!.metadata).toMatchObject({ pending: owed });
+
+    // A lista filtra "Com pendência".
+    const pendingList = await searchReservations(h.desk, h.slug, { pending: true });
+    expect(pendingList.items.map((i) => i.code)).toEqual([audit!.metadata.code]);
+
+    // Pagamento parcial não limpa; o que zera o saldo limpa na mesma transação.
+    await pay(h, reservationId, 1000);
+    expect((await state(reservationId)).pendingBalance).toBe(owed);
+    await pay(h, reservationId);
+    after = await state(reservationId);
+    expect(after.pendingBalance).toBeNull();
+    expect((await searchReservations(h.desk, h.slug, { pending: true })).items).toEqual([]);
+  });
+
+  it('o check-out suja todos os quartos da última noite, com evento de origem CHECKOUT', async () => {
+    const h = await hotel('out-dirty');
+    const { reservationId, rooms } = await booked(h, [
+      { checkIn: '2034-02-10', checkOut: '2034-02-12' },
+      { checkIn: '2034-02-10', checkOut: '2034-02-12' },
+      { checkIn: '2034-02-08', checkOut: '2034-02-10' },
+    ]);
+    await checkIn(h.desk, h.slug, { reservationId }, { now: sp('2034-02-08', '14:00') });
+    await pay(h, reservationId);
+    await checkOut(h.desk, h.slug, { reservationId }, { now: sp('2034-02-12', '11:00') });
+
+    for (const roomId of [rooms[0]!, rooms[1]!]) {
+      expect(await housekeeping(roomId)).toEqual({
+        status: 'DIRTY',
+        events: [{ from: 'CLEAN', to: 'DIRTY', source: 'CHECKOUT', actor_user_id: h.deskId }],
+      });
+    }
+    // O quarto das duas primeiras noites não é da última noite: fica como estava.
+    expect(await housekeeping(rooms[2]!)).toEqual({ status: 'CLEAN', events: [] });
+  });
+
+  it('antecipado: suja o quarto da noite anterior a hoje', async () => {
+    const h = await hotel('out-dirty-early');
+    const { reservationId, rooms } = await booked(h, [
+      { checkIn: '2034-02-10', checkOut: '2034-02-14' },
+    ]);
+    await checkIn(h.desk, h.slug, { reservationId }, { now: sp('2034-02-10', '14:00') });
+    await pay(h, reservationId);
+    await checkOut(h.desk, h.slug, { reservationId }, { now: sp('2034-02-12', '09:00') });
+    expect((await housekeeping(rooms[0]!)).status).toBe('DIRTY');
+  });
+});
+
+describe('saída antecipada: cobrar as noites não usadas?', () => {
+  /** Reserva de 4 noites (10 a 14/02) com o snapshot curto antigo `{date, price}`. */
+  async function legacy(tag: string) {
+    const h = await hotel(tag);
+    const { reservationId } = await booked(
+      h,
+      [{ checkIn: '2034-02-10', checkOut: '2034-02-14' }],
+      0,
+    );
+    const breakdown = [
+      { date: '2034-02-10', price: 20000 },
+      { date: '2034-02-11', price: 21000 },
+      { date: '2034-02-12', price: 22000 },
+      { date: '2034-02-13', price: 23000 },
+    ];
+    await owner.query(
+      'update stay set price_breakdown = $2, total = 86000 where reservation_id = $1',
+      [reservationId, JSON.stringify(breakdown)],
+    );
+    await owner.query('update reservation set total = 86000 where id = $1', [reservationId]);
+    await checkIn(h.desk, h.slug, { reservationId }, { now: sp('2034-02-10', '14:00') });
+    return { h, reservationId, breakdown };
+  }
+
+  it('"não cobrar" no 3º dia tira exatamente as noites 3 e 4 do snapshot e do total', async () => {
+    const { h, reservationId, breakdown } = await legacy('early-free');
+    await pay(h, reservationId, 41000);
+    const result = await checkOut(
+      h.desk,
+      h.slug,
+      { reservationId, chargeUnusedNights: false },
+      { now: sp('2034-02-12', '09:00') },
+    );
+    expect(result).toEqual({ early: true, pending: null, removedAmount: 45000 });
+    const after = await state(reservationId);
+    expect(after.total).toBe(41000);
+    expect(after.stays).toMatchObject([{ check_out: '2034-02-12', total: 41000 }]);
+    const { rows } = await owner.query<{ price_breakdown: unknown }>(
+      'select price_breakdown from stay where reservation_id = $1',
+      [reservationId],
+    );
+    expect(rows[0]!.price_breakdown).toEqual(breakdown.slice(0, 2));
+    const [audit] = await audits(h.tenantId, 'reservation.checked_out');
+    expect(audit!.metadata).toMatchObject({ early: true, removedAmount: 45000 });
+    expect(await balanceOf(h, reservationId)).toBe(0);
+  });
+
+  it('por padrão cobra: o total não muda e o saldo conta as noites não usadas', async () => {
+    const { h, reservationId } = await legacy('early-charge');
+    await pay(h, reservationId, 41000);
+    const now = sp('2034-02-12', '09:00');
+    await expect(checkOut(h.desk, h.slug, { reservationId }, { now })).rejects.toThrow(
+      /^Falta receber R\$\s450,00\./,
+    );
+    await pay(h, reservationId);
+    await expect(checkOut(h.desk, h.slug, { reservationId }, { now })).resolves.toEqual({
+      early: true,
+      pending: null,
+      removedAmount: 0,
+    });
+    expect((await state(reservationId)).total).toBe(86000);
   });
 });
 

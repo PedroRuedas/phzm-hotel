@@ -16,6 +16,7 @@ import {
   readConfirmDeposit,
   readDeskReservation,
   readPayment,
+  readCheckOut,
   readReservationId,
   readStayCheck,
   roomIdsOf,
@@ -111,7 +112,7 @@ export async function checkOutAction(
   form: FormData,
 ): Promise<ActionResult> {
   const result = await runDeskAction(tenantSlug, 'reservas', (h) =>
-    checkOut(h, tenantSlug, readReservationId(form)),
+    checkOut(h, tenantSlug, readCheckOut(form)),
   );
   return result.ok ? { ok: true, at: result.at, message: checkedOutMessage(result.value) } : result;
 }

@@ -44,11 +44,28 @@ export function cancelledMessage(result: {
 
 export const CHECKED_IN = 'Check-in feito. O hóspede está hospedado.';
 
-/** Depois do check-out: na saída antecipada, as noites seguintes voltaram a ser vendáveis. */
-export function checkedOutMessage(result: { early: boolean }): string {
-  return result.early
-    ? 'Check-out feito. As noites seguintes ficaram livres no mapa; o valor da reserva não mudou.'
-    : 'Check-out feito.';
+/**
+ * Depois do check-out: na saída antecipada, as noites seguintes voltaram a ser vendáveis (e,
+ * sem cobrar, saíram do valor); com pendência, quanto ficou a receber.
+ */
+export function checkedOutMessage(result: {
+  early: boolean;
+  pending: number | null;
+  removedAmount: number;
+}): string {
+  const parts = ['Check-out feito.'];
+  if (result.early) {
+    parts.push(
+      result.removedAmount > 0
+        ? `As noites seguintes ficaram livres no mapa e ${formatBRL(result.removedAmount)} saíram do valor da reserva.`
+        : 'As noites seguintes ficaram livres no mapa; o valor da reserva não mudou.',
+    );
+  }
+  if (result.pending !== null) {
+    parts.push(`Ficou uma pendência de ${formatBRL(result.pending)} a receber.`);
+  }
+  parts.push('Os quartos foram para a limpeza.');
+  return parts.join(' ');
 }
 
 /** Depois do no-show: o quarto foi liberado e o que foi pago fica com o hotel. */

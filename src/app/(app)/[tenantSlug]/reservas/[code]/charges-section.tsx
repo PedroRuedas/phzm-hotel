@@ -9,10 +9,12 @@ import { TextField } from '@/components/form/text-field';
 import { TextareaField } from '@/components/form/textarea-field';
 import { useActionForm } from '@/components/form/use-action-form';
 import { Button } from '@/components/ui/button';
+import type { ReservationStatus } from '@/generated/prisma/enums';
 import { formatBRL } from '@/lib/money';
 import type { Balance } from '@/modules/reservations/balance';
 import type { FolioCharge } from '@/modules/reservations/folio';
 
+import { nothingOwed, owedFor } from '../../mapa/labels';
 import { Overlay, type Surface, surfaceForViewport } from '../../mapa/overlay';
 import { dateTimeIn } from '../_lib/labels';
 import { nightsLabel } from '../_lib/messages';
@@ -148,6 +150,7 @@ export function ChargesSection({
   stays,
   items,
   balance,
+  status,
   timezone,
   suggestions,
   canCharge,
@@ -158,6 +161,8 @@ export function ChargesSection({
   stays: readonly ChargeStayLine[];
   items: readonly FolioCharge[];
   balance: Balance;
+  /** Cancelada ou expirada não deve nada: o rodapé diz o mesmo que o resumo. */
+  status: ReservationStatus;
   timezone: string;
   suggestions: readonly string[];
   canCharge: boolean;
@@ -264,7 +269,11 @@ export function ChargesSection({
               {balance.balance < 0 ? 'Crédito do hóspede' : 'Saldo'}
             </th>
             <td data-field="account-balance" className="pt-2.5 text-right tabular-nums">
-              {formatBRL(Math.abs(balance.balance))}
+              {balance.balance < 0
+                ? formatBRL(-balance.balance)
+                : nothingOwed(status)
+                  ? 'Sem saldo a receber'
+                  : formatBRL(owedFor(status, balance.balance))}
             </td>
             {canVoid ? <td aria-hidden="true" /> : null}
           </tr>

@@ -5,6 +5,7 @@
  *
  * O saldo sai da regra única (`balance.ts`: total + consumos − pago). Pagar acima do saldo é
  * aceito (o hóspede pode deixar crédito); a resposta traz `overpaid` para a interface avisar.
+ * O pagamento que zera o saldo de uma saída com pendência limpa a pendência.
  */
 import { z } from 'zod';
 
@@ -88,6 +89,15 @@ export async function recordDeskPayment(
       const { balance } = await reservationBalance(tx, tenantId, input.reservationId);
       // Pago acima de total + consumos: saldo negativo, o hóspede ficou com crédito.
       const overpaid = balance < 0;
+      // Saída com pendência: o pagamento que zera o saldo a encerra, na mesma transação.
+      const pendingCleared =
+        balance <= 0 &&
+        (
+          await tx.reservation.updateMany({
+            where: { id: input.reservationId, tenantId, pendingBalance: { not: null } },
+            data: { pendingBalance: null, pendingReason: null },
+          })
+        ).count > 0;
       await recordAudit(tx, {
         actorUserId: userId,
         action: 'payment.recorded',
@@ -101,6 +111,7 @@ export async function recordDeskPayment(
           kind: input.kind,
           balance,
           overpaid,
+          ...(pendingCleared ? { pendingCleared } : {}),
         },
       });
       return { paymentId: payment.id, overpaid };

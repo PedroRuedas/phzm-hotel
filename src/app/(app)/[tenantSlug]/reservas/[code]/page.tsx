@@ -180,6 +180,20 @@ export default async function ReservationFolioPage({
                 </span>
               </p>
             ) : null}
+            {folio.pending ? (
+              <p
+                role="status"
+                className="flex items-start gap-2 rounded-lg border border-warning bg-warning-soft px-3.5 py-3 text-sm"
+              >
+                <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                <span>
+                  Saiu com pendência de{' '}
+                  <strong className="tabular-nums">{formatBRL(folio.pending.amount)}</strong>
+                  {folio.pending.reason ? `: ${folio.pending.reason}` : ''}. O pagamento que zerar o
+                  saldo encerra a pendência.
+                </span>
+              </p>
+            ) : null}
             {balance < 0 ? (
               <p
                 role="status"
@@ -256,6 +270,7 @@ export default async function ReservationFolioPage({
             }))}
             items={folio.items}
             balance={folio.balance}
+            status={folio.status}
             timezone={folio.timezone}
             suggestions={folio.chargeSuggestions}
             canCharge={folio.canCharge}

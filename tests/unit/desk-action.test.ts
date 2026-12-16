@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { FormInputError } from '@/app/(app)/[tenantSlug]/_lib/settings-action';
 import {
+  readCheckOut,
   readDeskReservation,
   readPayment,
   translateDeskError,
@@ -81,6 +82,35 @@ describe('readPayment', () => {
     expect(() =>
       readPayment(form({ reservationId: ROOM, method: 'CASH', kind: 'BALANCE', amount: '0' })),
     ).toThrow(FormInputError);
+  });
+});
+
+describe('readCheckOut', () => {
+  it('sem os campos novos: cobra as noites e não há pendência', () => {
+    expect(readCheckOut(form({ reservationId: ROOM }))).toEqual({
+      reservationId: ROOM,
+      chargeUnusedNights: true,
+    });
+  });
+
+  it('"Não cobrar" e o motivo da pendência', () => {
+    expect(
+      readCheckOut(
+        form({ reservationId: ROOM, chargeUnusedNights: 'nao', pendingReason: ' Empresa paga ' }),
+      ),
+    ).toEqual({ reservationId: ROOM, chargeUnusedNights: false, pendingReason: 'Empresa paga' });
+  });
+
+  it('motivo da pendência curto demais é erro no campo', () => {
+    try {
+      readCheckOut(form({ reservationId: ROOM, pendingReason: 'ok' }));
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(FormInputError);
+      expect((error as FormInputError).fieldErrors).toEqual({
+        pendingReason: 'Escreva o motivo da pendência, de 3 a 200 caracteres.',
+      });
+    }
   });
 });
 

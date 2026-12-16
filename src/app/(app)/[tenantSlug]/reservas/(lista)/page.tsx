@@ -18,17 +18,26 @@ import { StatusBadge } from '../../mapa/bar-details';
 import { balanceLabel, nothingOwed, shortDate } from '../../mapa/labels';
 import { refundBasisLabel } from '../_lib/labels';
 
-/** `?q=&pagina=&sinal=1`: valor inválido cai no padrão, nunca lança. */
+/** `?q=&pagina=&sinal=1&pendencia=1`: valor inválido cai no padrão, nunca lança. */
 const listQuery = z.object({
   q: z.string().trim().max(120).optional().catch(undefined),
   pagina: z.coerce.number().int().min(1).max(10_000).optional().catch(undefined),
   sinal: z.literal('1').optional().catch(undefined),
+  pendencia: z.literal('1').optional().catch(undefined),
 });
 
-function listHref(slug: string, q: string | undefined, page: number, sinal = false): string {
+/** Filtro da lista: um por vez. */
+type ListFilter = 'sinal' | 'pendencia' | null;
+
+function listHref(
+  slug: string,
+  q: string | undefined,
+  page: number,
+  filter: ListFilter = null,
+): string {
   const qs = new URLSearchParams();
   if (q) qs.set('q', q);
-  if (sinal) qs.set('sinal', '1');
+  if (filter) qs.set(filter, '1');
   if (page > 1) qs.set('pagina', String(page));
   const s = qs.toString();
   return `/${slug}/reservas${s ? `?${s}` : ''}`;
@@ -55,11 +64,15 @@ export default async function ReservationsPage({
   if (!can(ctx.role, 'frontdesk.operate')) forbidden();
   const query = listQuery.parse(await searchParams);
   const q = query.q || undefined;
-  const sinal = query.sinal === '1';
+  const filter: ListFilter =
+    query.sinal === '1' ? 'sinal' : query.pendencia === '1' ? 'pendencia' : null;
+  const sinal = filter === 'sinal';
+  const pendencia = filter === 'pendencia';
   const requestHeaders = await headers();
   const list = await searchReservations(requestHeaders, tenantSlug, {
     q,
     awaitingDeposit: sinal,
+    pending: pendencia,
     page: query.pagina ?? 1,
   });
   // Só quem aprova vê a fila de reembolsos pedidos pela Recepção.
@@ -70,8 +83,9 @@ export default async function ReservationsPage({
       ])
     : [{ items: [], total: 0 }, 0];
   const filters = [
-    { label: 'Todas', href: listHref(tenantSlug, q, 1), active: !sinal },
-    { label: 'Aguardando sinal', href: listHref(tenantSlug, q, 1, true), active: sinal },
+    { label: 'Todas', href: listHref(tenantSlug, q, 1), active: filter === null },
+    { label: 'Aguardando sinal', href: listHref(tenantSlug, q, 1, 'sinal'), active: sinal },
+    { label: 'Com pendência', href: listHref(tenantSlug, q, 1, 'pendencia'), active: pendencia },
   ];
 
   return (
@@ -146,7 +160,7 @@ export default async function ReservationsPage({
       ) : null}
 
       <form role="search" action={`/${tenantSlug}/reservas`} className="flex flex-col gap-2">
-        {sinal ? <input type="hidden" name="sinal" value="1" /> : null}
+        {filter ? <input type="hidden" name={filter} value="1" /> : null}
         <Label htmlFor="busca" className="text-foreground">
           Buscar reserva
         </Label>
@@ -191,14 +205,18 @@ export default async function ReservationsPage({
               ? 'Nenhuma reserva encontrada'
               : sinal
                 ? 'Nenhuma reserva aguardando sinal'
-                : 'Nenhuma reserva ainda'}
+                : pendencia
+                  ? 'Nenhuma reserva com pendência'
+                  : 'Nenhuma reserva ainda'}
           </h2>
           <p className="max-w-xl text-base leading-relaxed text-muted-foreground">
             {q
               ? 'Confira o código (6 letras e números) ou tente parte do nome do hóspede.'
               : sinal
                 ? 'Todas as reservas com sinal pendente já foram confirmadas ou expiraram.'
-                : 'As reservas do balcão aparecem aqui assim que forem criadas, com o saldo de cada uma.'}
+                : pendencia
+                  ? 'Toda saída liberada com saldo a receber já foi paga.'
+                  : 'As reservas do balcão aparecem aqui assim que forem criadas, com o saldo de cada uma.'}
           </p>
         </section>
       ) : (
@@ -236,7 +254,7 @@ export default async function ReservationsPage({
         <nav aria-label="Páginas" className="flex items-center justify-between gap-3">
           {list.page > 1 ? (
             <Button asChild variant="outline">
-              <Link href={listHref(tenantSlug, q, list.page - 1, sinal)}>
+              <Link href={listHref(tenantSlug, q, list.page - 1, filter)}>
                 <ChevronLeft aria-hidden="true" />
                 Anteriores
               </Link>
@@ -247,7 +265,7 @@ export default async function ReservationsPage({
           <span className="text-sm text-muted-foreground tabular-nums">Página {list.page}</span>
           {list.hasNext ? (
             <Button asChild variant="outline">
-              <Link href={listHref(tenantSlug, q, list.page + 1, sinal)}>
+              <Link href={listHref(tenantSlug, q, list.page + 1, filter)}>
                 Próximas
                 <ChevronRight aria-hidden="true" />
               </Link>

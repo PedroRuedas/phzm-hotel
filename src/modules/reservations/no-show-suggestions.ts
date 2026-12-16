@@ -59,6 +59,8 @@ export async function getNoShowSuggestions(
             today,
             time,
             noShowCutoffTime,
+            // O no-show não olha o saldo.
+            balance: 0,
           }) === null
         );
       })

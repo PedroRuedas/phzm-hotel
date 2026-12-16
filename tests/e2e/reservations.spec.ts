@@ -293,11 +293,17 @@ test('check-in no dia, barra "Hospedada" no mapa e check-out antecipado libera a
   await page.getByRole('button', { name: 'Fazer check-out' }).click();
   const outDialog = page.getByRole('dialog', { name: 'Fazer check-out' });
   await expect(outDialog.getByText(/Saída antecipada/)).toBeVisible();
+  // Nada foi pago: o dono só sai liberando o saldo como pendência (cobrando as noites).
+  await expect(outDialog.getByLabel('Cobrar as noites não usadas?')).toHaveValue('sim');
+  await expect(outDialog.locator('[data-field="checkout-balance"]')).toHaveText(/R\$\s750,00/);
+  await outDialog.getByLabel('Motivo da pendência').fill('Empresa paga na sexta');
   await page.screenshot({ path: path.join(SHOTS, 'v8-checkout-antecipado.png') });
   await outDialog.getByRole('button', { name: 'Confirmar check-out' }).click();
   await expect(outDialog).toBeHidden();
   await expect(
-    page.getByText(/Check-out feito\. As noites seguintes ficaram livres/),
+    page.getByText(
+      /Check-out feito\. As noites seguintes ficaram livres.*pendência de R\$\s750,00/,
+    ),
   ).toBeVisible();
   await expect(header.getByText('Encerrada', { exact: true })).toBeVisible();
 

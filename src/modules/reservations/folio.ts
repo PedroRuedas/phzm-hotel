@@ -30,19 +30,18 @@ import {
   isEarlyCheckOut,
   lifecycleFacts,
   noShowBlocker,
+  unusedNightsAmount,
 } from './lifecycle';
 import { PAYABLE } from './payments';
+import { nightsOf, type BreakdownNight } from './price-breakdown';
 import { mpRefundableByPayment, refundableCeiling } from './refunds';
-import { CHANGEABLE, localDate } from './shared';
+import { CHANGEABLE } from './shared';
 
 /** Código como o `generateReservationCode` sorteia (6 caracteres), já em maiúsculas. */
 const CODE = /^[A-Z0-9]{6}$/;
 
-export interface FolioNight {
-  date: LocalDate;
-  /** Centavos, já com extras e desconto. */
-  total: number;
-}
+/** Noite do snapshot da estadia (centavos, já com extras e desconto). */
+export type FolioNight = BreakdownNight;
 
 export interface FolioStay {
   id: string;
@@ -126,6 +125,8 @@ export interface ReservationFolio {
   /** O status aceita lançar consumo (o serviço confere de novo). */
   canCharge: boolean;
   balance: Balance;
+  /** Saldo deixado como pendência no check-out (centavos); `null` sem pendência. */
+  pending: { amount: number; reason: string | null } | null;
   /** O status aceita pagamento (o serviço confere de novo). */
   canPay: boolean;
   /** O status aceita cancelamento. */
@@ -149,6 +150,10 @@ export interface FolioLifecycle {
   canMarkNoShow: boolean;
   /** O check-out de hoje encurta a estadia (a saída marcada ainda não chegou). */
   earlyCheckOut: boolean;
+  /** Na saída antecipada: quanto as noites não usadas somam (sai do total se não cobrar). */
+  unusedNights: number;
+  /** Quem pode liberar a saída com saldo a receber como pendência (`refunds.approve`). */
+  canReleasePending: boolean;
   /** "Hoje" no fuso do hotel. */
   today: LocalDate;
   /** Reserva confirmada que ainda não aceita check-in: o motivo (ex.: "a partir de 15/03"). */
@@ -158,27 +163,6 @@ export interface FolioLifecycle {
 export interface FolioOptions {
   /** Relógio injetável: decide quais ações do dia (check-in, no-show) aparecem. */
   now?: () => Date;
-}
-
-/** Noite do snapshot: `QuoteNight` (total) ou o formato curto antigo (price). */
-const night = z
-  .object({
-    date: localDate,
-    total: z.number().int().optional(),
-    price: z.number().int().optional(),
-  })
-  .transform((n, ctx) => {
-    const total = n.total ?? n.price;
-    if (total === undefined) {
-      ctx.addIssue({ code: 'custom', message: 'noite sem valor' });
-      return z.NEVER;
-    }
-    return { date: n.date, total };
-  });
-
-function nightsOf(breakdown: unknown): FolioNight[] {
-  const parsed = z.array(night).safeParse(breakdown);
-  return parsed.success ? parsed.data : [];
 }
 
 /**
@@ -228,6 +212,8 @@ export async function getReservationFolio(
         depositAmount: true,
         publicToken: true,
         holdExpiresAt: true,
+        pendingBalance: true,
+        pendingReason: true,
         guest: { select: { name: true, phone: true, email: true } },
         stays: {
           orderBy: [{ checkIn: 'asc' }, { id: 'asc' }],
@@ -296,16 +282,24 @@ export async function getReservationFolio(
     const canCreatePaymentLink = r.status === 'PENDING' && can(role, 'reservations.write');
     const publicToken = canCreatePaymentLink ? r.publicToken || null : null;
     const policy = CancellationPolicy.safeParse(r.policySnapshot);
+    const balance = await reservationBalance(tx, tenantId, r.id);
+    const stayDates = r.stays.map((s) => ({
+      checkIn: fromDbDate(s.checkIn),
+      checkOut: fromDbDate(s.checkOut),
+      total: s.total,
+      priceBreakdown: s.priceBreakdown,
+    }));
     const facts = await lifecycleFacts(tx, {
       tenantId,
       status: r.status,
-      stays: r.stays.map((s) => ({
-        checkIn: fromDbDate(s.checkIn),
-        checkOut: fromDbDate(s.checkOut),
-      })),
+      stays: stayDates,
       now: (options.now ?? (() => new Date()))(),
+      balance: balance.balance,
     });
-    const canCheckOut = checkOutBlocker(facts) === null;
+    // O botão aparece com saldo a receber: o formulário mostra quanto falta e, para o gerente,
+    // a pendência. O serviço confere o saldo de novo.
+    const canCheckOut = checkOutBlocker(facts, { pending: true }) === null;
+    const earlyCheckOut = canCheckOut && isEarlyCheckOut(facts);
     const checkInRefusal = checkInBlocker(facts);
     const sources = await mpRefundableByPayment(tx, tenantId, r.id);
     const amounts = new Map(sources.map((source) => [source.paymentId, source.refundable]));
@@ -371,7 +365,9 @@ export async function getReservationFolio(
         ? await recentChargeDescriptions(tx, tenantId)
         : [],
       canCharge: CHARGEABLE.includes(r.status),
-      balance: await reservationBalance(tx, tenantId, r.id),
+      balance,
+      pending:
+        r.pendingBalance === null ? null : { amount: r.pendingBalance, reason: r.pendingReason },
       canPay: PAYABLE.includes(r.status),
       canCancel: CHANGEABLE.includes(r.status),
       depositAmount: r.depositAmount,
@@ -390,7 +386,9 @@ export async function getReservationFolio(
         canCheckIn: checkInRefusal === null,
         canCheckOut,
         canMarkNoShow: noShowBlocker(facts) === null,
-        earlyCheckOut: canCheckOut && isEarlyCheckOut(facts),
+        earlyCheckOut,
+        unusedNights: earlyCheckOut ? unusedNightsAmount(stayDates, facts.today) : 0,
+        canReleasePending: can(role, 'refunds.approve'),
         today: facts.today,
         checkInHint: r.status === 'CONFIRMED' ? (checkInRefusal?.message ?? null) : null,
       },
@@ -402,6 +400,8 @@ const searchInput = z.object({
   q: z.string().trim().max(120).optional(),
   /** Só as reservas `PENDING` (aguardando o sinal). */
   awaitingDeposit: z.boolean().default(false),
+  /** Só as que saíram com saldo liberado como pendência e ainda não pago. */
+  pending: z.boolean().default(false),
   page: z.number().int().min(1).max(10_000).default(1),
   pageSize: z.number().int().min(1).max(100).default(20),
 });
@@ -427,7 +427,8 @@ export interface ReservationList {
 /**
  * Reservas do hotel, as criadas por último primeiro, paginadas no banco. `q` busca no
  * código (sem diferença de maiúsculas) ou no nome do hóspede (trecho, sem diferença de
- * maiúsculas); `awaitingDeposit` deixa só as que aguardam o sinal.
+ * maiúsculas); `awaitingDeposit` deixa só as que aguardam o sinal e `pending`, só as que
+ * saíram com pendência ainda aberta.
  */
 export async function searchReservations(
   headers: Headers,
@@ -435,12 +436,13 @@ export async function searchReservations(
   rawInput: z.input<typeof searchInput>,
 ): Promise<ReservationList> {
   const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
-  const { q, awaitingDeposit, page, pageSize } = searchInput.parse(rawInput);
+  const { q, awaitingDeposit, pending, page, pageSize } = searchInput.parse(rawInput);
   return withTenant(tenantId, async (tx) => {
     const rows = await tx.reservation.findMany({
       where: {
         tenantId,
         ...(awaitingDeposit ? { status: 'PENDING' as const } : {}),
+        ...(pending ? { pendingBalance: { not: null } } : {}),
         ...(q
           ? {
               OR: [
