@@ -116,3 +116,27 @@ export async function reservationBalance(
   if (!reservation) throw new NotFoundError();
   return (await reservationBalances(tx, tenantId, [reservation])).get(reservationId)!;
 }
+
+/**
+ * Pendência de saída acompanha o saldo. Chamada na mesma transação, depois de toda mudança de
+ * saldo (pagamento, Pix do MP, sinal, consumo, estorno). Sem pendência (`pendingBalance`
+ * nulo), nada muda. Com saldo ainda a receber, a pendência passa a ser o que falta (o motivo
+ * fica); saldo zerado ou crédito encerra a pendência (valor e motivo nulos).
+ */
+export async function syncPendingBalance(
+  tx: TenantTx,
+  tenantId: string,
+  reservationId: string,
+): Promise<void> {
+  const reservation = await tx.reservation.findFirst({
+    where: { id: reservationId, tenantId },
+    select: { pendingBalance: true },
+  });
+  if (reservation?.pendingBalance == null) return;
+  const { balance } = await reservationBalance(tx, tenantId, reservationId);
+  if (balance === reservation.pendingBalance) return;
+  await tx.reservation.updateMany({
+    where: { id: reservationId, tenantId },
+    data: balance > 0 ? { pendingBalance: balance } : { pendingBalance: null, pendingReason: null },
+  });
+}

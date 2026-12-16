@@ -15,6 +15,7 @@ import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
+import { syncPendingBalance } from './balance';
 import { InvalidTransitionError, lockReservation, mapped } from './shared';
 
 /** Status em que a recepção lança consumo. */
@@ -89,6 +90,7 @@ export async function addFolioItem(
         },
         select: { id: true },
       });
+      await syncPendingBalance(tx, tenantId, input.reservationId);
       await recordAudit(tx, {
         actorUserId: userId,
         action: 'folio.item_added',
@@ -138,6 +140,7 @@ export async function voidFolioItem(
           'Este consumo já foi estornado.',
         );
       }
+      await syncPendingBalance(tx, tenantId, item.reservationId);
       await recordAudit(tx, {
         actorUserId: userId,
         action: 'folio.item_voided',

@@ -17,6 +17,7 @@ import { withTenant, type TenantTx } from '@/server/db/tenant';
 import type { PaymentMethod } from '@/generated/prisma/enums';
 import { closeOpenPix } from '@/modules/payments/open-pix';
 
+import { syncPendingBalance } from './balance';
 import { RoomInactiveError, RoomUnavailableError, occupy } from './occupancy';
 import { DESK_PAYMENT_METHODS, MAX_AMOUNT } from './payments';
 import { lockRooms } from './room-lock';
@@ -136,9 +137,10 @@ export async function applyDepositApproved(
   actorUserId: string | null,
   deps: { now?: () => Date } = {},
 ): Promise<{ reactivated: boolean; paymentId: string | null }> {
+  const now = (deps.now ?? (() => new Date()))();
   const reactivated = reservation.status === 'EXPIRED';
   if (reactivated) {
-    await reoccupy(tx, tenantId, reservation.id, (deps.now ?? (() => new Date()))());
+    await reoccupy(tx, tenantId, reservation.id, now);
   }
   let paymentId: string | null;
   if (payment.kind === 'existing') {
@@ -156,6 +158,7 @@ export async function applyDepositApproved(
                 method: payment.method,
                 amount: payment.amount,
                 status: 'APPROVED',
+                approvedAt: now,
                 confirmedByUserId: payment.confirmedByUserId,
               },
               select: { id: true },
@@ -226,6 +229,7 @@ export async function confirmDeposit(
         userId,
         { now: options.now },
       );
+      await syncPendingBalance(tx, tenantId, input.reservationId);
       return { reactivated };
     }),
   );

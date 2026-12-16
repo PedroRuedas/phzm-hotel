@@ -776,7 +776,13 @@ describe('corridas e travas', () => {
     const { reservationId } = await booked(h); // 3000 pagos
     const attempt = (amount: number) =>
       withTenant(h.tenantId, (tx) =>
-        recordRefund(tx, { tenantId: h.tenantId, reservationId, userId: h.managerId, amount }),
+        recordRefund(tx, {
+          tenantId: h.tenantId,
+          reservationId,
+          userId: h.managerId,
+          amount,
+          now: new Date(),
+        }),
       );
     await expect(attempt(3001)).rejects.toBeInstanceOf(RefundExceedsPaidError);
     await expect(attempt(0)).rejects.toBeInstanceOf(RefundExceedsPaidError);

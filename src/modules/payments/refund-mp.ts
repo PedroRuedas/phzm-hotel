@@ -1,5 +1,6 @@
 import type { PaymentStatus } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
+import { syncPendingBalance } from '@/modules/reservations/balance';
 import { lockReservation } from '@/modules/reservations/shared';
 import { withTenant } from '@/server/db/tenant';
 
@@ -19,6 +20,8 @@ interface RefundResult {
   providerStatus?: string;
   providerRefundId?: string;
   lastError: string | null;
+  /** Só no `APPROVED`: quando o MP confirmou o estorno (vale no saldo a partir daí). */
+  approvedAt?: Date;
 }
 
 async function claimRefund(tenantId: string, refundPaymentId: string, startedAt: Date) {
@@ -55,7 +58,8 @@ export async function executeRefund(
   refundPaymentId: string,
   deps: MpAccessDeps = {},
 ): Promise<boolean> {
-  const startedAt = (deps.now ?? (() => new Date()))();
+  const clock = deps.now ?? (() => new Date());
+  const startedAt = clock();
   const refund = await claimRefund(tenantId, refundPaymentId, startedAt);
   if (!refund) return false;
   const {
@@ -127,7 +131,7 @@ export async function executeRefund(
     }
     if (result.status === 'approved') {
       return result.id && result.amountCents === amount
-        ? { ...provider, status: 'APPROVED', lastError: null }
+        ? { ...provider, status: 'APPROVED', approvedAt: clock(), lastError: null }
         : { ...provider, status: 'PENDING', lastError: CHECK_PENDING };
     }
     return { ...provider, status: 'PENDING', lastError: null };
@@ -144,6 +148,7 @@ export async function executeRefund(
         data: { ...result, lastSyncedAt: null },
       });
       if (count === 0 || !result || result.status === 'PENDING') return;
+      if (result.status === 'APPROVED') await syncPendingBalance(tx, tenantId, reservationId);
       await recordAudit(tx, {
         actorUserId: confirmedByUserId,
         action: result.status === 'APPROVED' ? 'refund.sent' : 'refund.failed',

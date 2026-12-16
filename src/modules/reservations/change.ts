@@ -403,6 +403,7 @@ export async function cancelReservation(
             userId,
             amount: refund.amount,
             ...(refundMethod ? { method: refundMethod } : {}),
+            now,
           });
           paymentId = recorded.paymentId;
           refundPaymentIds = recorded.refundPaymentIds;

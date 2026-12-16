@@ -458,9 +458,13 @@ describe('check-out e o saldo', () => {
     const pendingList = await searchReservations(h.desk, h.slug, { pending: true });
     expect(pendingList.items.map((i) => i.code)).toEqual([audit!.metadata.code]);
 
-    // Pagamento parcial não limpa; o que zera o saldo limpa na mesma transação.
+    // Pagamento parcial não limpa: a pendência passa a ser o que falta (o motivo fica). O que
+    // zera o saldo limpa, na mesma transação.
     await pay(h, reservationId, 1000);
-    expect((await state(reservationId)).pendingBalance).toBe(owed);
+    expect(await state(reservationId)).toMatchObject({
+      pendingBalance: owed - 1000,
+      pendingReason: 'Empresa paga na sexta',
+    });
     await pay(h, reservationId);
     after = await state(reservationId);
     expect(after.pendingBalance).toBeNull();

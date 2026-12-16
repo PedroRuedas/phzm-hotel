@@ -5,7 +5,8 @@
  *
  * O saldo sai da regra única (`balance.ts`: total + consumos − pago). Pagar acima do saldo é
  * aceito (o hóspede pode deixar crédito); a resposta traz `overpaid` para a interface avisar.
- * O pagamento que zera o saldo de uma saída com pendência limpa a pendência.
+ * Saída com pendência: a pendência acompanha o saldo (`syncPendingBalance`) e o pagamento que
+ * o zera a encerra.
  */
 import { z } from 'zod';
 
@@ -14,7 +15,7 @@ import { recordAudit } from '@/modules/audit/audit';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
-import { reservationBalance } from './balance';
+import { reservationBalance, syncPendingBalance } from './balance';
 import { DESK_PAYMENT_METHODS } from './payment-methods';
 import { InvalidTransitionError, lockReservation, mapped } from './shared';
 
@@ -46,6 +47,11 @@ const deskPaymentInput = z.object({
 
 export type DeskPaymentInput = z.input<typeof deskPaymentInput>;
 
+export interface DeskPaymentOptions {
+  /** Relógio injetável (data de aprovação do pagamento). */
+  now?: () => Date;
+}
+
 /**
  * Lança um pagamento manual do balcão (exige `reservations.write`), já `APPROVED` e com
  * `confirmedByUserId` = quem lançou, e audita `payment.recorded` na mesma transação.
@@ -56,9 +62,11 @@ export async function recordDeskPayment(
   headers: Headers,
   tenantSlug: string,
   rawInput: DeskPaymentInput,
+  options: DeskPaymentOptions = {},
 ): Promise<{ paymentId: string; overpaid: boolean }> {
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
   const input = deskPaymentInput.parse(rawInput);
+  const now = (options.now ?? (() => new Date()))();
   return mapped(() =>
     withTenant(tenantId, async (tx) => {
       // FOR UPDATE: pagamento e cancelamento simultâneos se enfileiram; quem vem depois vê
@@ -82,6 +90,7 @@ export async function recordDeskPayment(
           method: input.method,
           amount: input.amount,
           status: 'APPROVED',
+          approvedAt: now,
           confirmedByUserId: userId,
         },
         select: { id: true },
@@ -89,15 +98,13 @@ export async function recordDeskPayment(
       const { balance } = await reservationBalance(tx, tenantId, input.reservationId);
       // Pago acima de total + consumos: saldo negativo, o hóspede ficou com crédito.
       const overpaid = balance < 0;
-      // Saída com pendência: o pagamento que zera o saldo a encerra, na mesma transação.
-      const pendingCleared =
-        balance <= 0 &&
-        (
-          await tx.reservation.updateMany({
-            where: { id: input.reservationId, tenantId, pendingBalance: { not: null } },
-            data: { pendingBalance: null, pendingReason: null },
-          })
-        ).count > 0;
+      // Saída com pendência: acompanha o saldo; o pagamento que o zera a encerra.
+      const { pendingBalance } = await tx.reservation.findFirstOrThrow({
+        where: { id: input.reservationId, tenantId },
+        select: { pendingBalance: true },
+      });
+      await syncPendingBalance(tx, tenantId, input.reservationId);
+      const pendingCleared = pendingBalance !== null && balance <= 0;
       await recordAudit(tx, {
         actorUserId: userId,
         action: 'payment.recorded',

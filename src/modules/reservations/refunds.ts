@@ -27,7 +27,7 @@ import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
-import { paidByReservation, reservationBalance, type Balance } from './balance';
+import { paidByReservation, reservationBalance, syncPendingBalance, type Balance } from './balance';
 import { ALL_PAYMENT_METHODS, DESK_PAYMENT_METHODS, refundMethodFor } from './payment-methods';
 import { InvalidTransitionError, lockReservation, mapped } from './shared';
 
@@ -218,9 +218,11 @@ export async function recordRefund(
     method?: PaymentMethod;
     sourcePaymentId?: string;
     retryOfRefundId?: string;
+    /** Data de aprovação do estorno manual (o do MP ganha a sua quando o MP confirma). */
+    now: Date;
   },
 ): Promise<{ paymentId: string; method: PaymentMethod; refundPaymentIds: string[] }> {
-  const { tenantId, reservationId, amount, sourcePaymentId, retryOfRefundId } = args;
+  const { tenantId, reservationId, amount, sourcePaymentId, retryOfRefundId, now } = args;
   const ceiling = await refundableCeiling(tx, tenantId, reservationId);
   if (amount <= 0 || amount > ceiling) throw new RefundExceedsPaidError(amount, ceiling);
 
@@ -260,9 +262,16 @@ export async function recordRefund(
   };
   if (method !== 'PIX_MP') {
     const { id } = await tx.payment.create({
-      data: { ...data, amount, status: 'APPROVED', refundOfPaymentId: sourcePaymentId },
+      data: {
+        ...data,
+        amount,
+        status: 'APPROVED',
+        approvedAt: now,
+        refundOfPaymentId: sourcePaymentId,
+      },
       select: { id: true },
     });
+    await syncPendingBalance(tx, tenantId, reservationId);
     return { paymentId: id, method, refundPaymentIds: [] };
   }
 
@@ -355,6 +364,7 @@ export async function approveRefund(
         userId,
         amount: request.amount,
         ...(input.method ? { method: input.method } : {}),
+        now,
       });
       await tx.refundRequest.updateMany({
         where: { id: input.requestId, tenantId },
@@ -446,6 +456,7 @@ async function replaceFailedRefund(
   userId: string,
   refundId: string,
   method: PaymentMethod,
+  now: Date,
 ) {
   const ref = await tx.payment.findFirst({
     where: {
@@ -472,6 +483,7 @@ async function replaceFailedRefund(
     method,
     sourcePaymentId: ref.refundOfPaymentId ?? undefined,
     retryOfRefundId: refundId,
+    now,
   });
   await recordAudit(tx, {
     actorUserId: userId,
@@ -491,9 +503,10 @@ export async function retryRefund(
 ): Promise<void> {
   const { tenantId, userId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
   const { refundPaymentId } = retryInput.parse(rawInput);
+  const now = (options.now ?? (() => new Date()))();
   const { refundPaymentIds } = await mapped(() =>
     withTenant(tenantId, (tx) =>
-      replaceFailedRefund(tx, tenantId, userId, refundPaymentId, 'PIX_MP'),
+      replaceFailedRefund(tx, tenantId, userId, refundPaymentId, 'PIX_MP', now),
     ),
   );
   await executeRefunds(tenantId, refundPaymentIds, options);
@@ -503,12 +516,14 @@ export async function registerManualRefund(
   headers: Headers,
   tenantSlug: string,
   rawInput: ManualRefundInput,
+  options: RefundOptions = {},
 ): Promise<void> {
   const { tenantId, userId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
   const { refundPaymentId, method } = manualInput.parse(rawInput);
+  const now = (options.now ?? (() => new Date()))();
   await mapped(() =>
     withTenant(tenantId, (tx) =>
-      replaceFailedRefund(tx, tenantId, userId, refundPaymentId, method),
+      replaceFailedRefund(tx, tenantId, userId, refundPaymentId, method, now),
     ),
   );
 }
@@ -521,6 +536,7 @@ export async function refundOrphan(
 ): Promise<void> {
   const { tenantId, userId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
   const { paymentId, expectedAmount } = orphanInput.parse(rawInput);
+  const now = (options.now ?? (() => new Date()))();
   const { refundPaymentIds } = await mapped(() =>
     withTenant(tenantId, async (tx) => {
       const payment = await tx.payment.findFirst({
@@ -567,6 +583,7 @@ export async function refundOrphan(
         amount,
         method: 'PIX_MP',
         sourcePaymentId: paymentId,
+        now,
       });
     }),
   );
@@ -668,6 +685,7 @@ export async function refundCredit(
 ): Promise<{ paymentId: string }> {
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
   const input = creditInput.parse(rawInput);
+  const now = (options.now ?? (() => new Date()))();
   const { paymentId, refundPaymentIds } = await mapped(() =>
     withTenant(tenantId, async (tx) => {
       const reservation = await lockReservation(tx, tenantId, input.reservationId);
@@ -697,6 +715,7 @@ export async function refundCredit(
         amount: input.amount,
         ...(input.method ? { method: input.method } : {}),
         ...(input.sourcePaymentId ? { sourcePaymentId: input.sourcePaymentId } : {}),
+        now,
       });
       await recordAudit(tx, {
         actorUserId: userId,

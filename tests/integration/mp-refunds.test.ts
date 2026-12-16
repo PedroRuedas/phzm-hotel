@@ -388,6 +388,7 @@ describe('estornos do Mercado Pago', () => {
             userId: 'gerente',
             method: 'CASH',
             amount: 1,
+            now: NOW,
           });
         }),
       ).rejects.toBeInstanceOf(RefundExceedsPaidError);

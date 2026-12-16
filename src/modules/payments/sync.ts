@@ -25,6 +25,7 @@ import {
   LateDepositRoomTakenError,
   applyDepositApproved,
 } from '@/modules/reservations/deposit';
+import { syncPendingBalance } from '@/modules/reservations/balance';
 import { inSavepoint } from '@/modules/reservations/occupancy';
 import { lockReservation } from '@/modules/reservations/shared';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
@@ -191,8 +192,14 @@ async function approve(
     });
     await tx.payment.updateMany({
       where: { id: payment.id, tenantId, status: 'PENDING' },
-      data: { status: 'APPROVED', orphan: true, amount: remote.amountCents },
+      data: {
+        status: 'APPROVED',
+        approvedAt: ctx.now(),
+        orphan: true,
+        amount: remote.amountCents,
+      },
     });
+    await syncPendingBalance(tx, tenantId, reservation.id);
     await alert(tx, 'payment.orphaned', payment, {
       code: reservation.code,
       reservationStatus: reservation.status,
@@ -207,8 +214,9 @@ async function approve(
   // encerrado localmente antes). O destino da reserva decide o resto.
   await tx.payment.updateMany({
     where: { id: payment.id, tenantId },
-    data: { status: 'APPROVED' },
+    data: { status: 'APPROVED', approvedAt: ctx.now() },
   });
+  await syncPendingBalance(tx, tenantId, reservation.id);
 
   if (reservation.status === 'PENDING' || reservation.status === 'EXPIRED') {
     const target = { ...reservation, status: reservation.status };
@@ -245,15 +253,16 @@ async function approve(
           reservation,
           payment,
           error.reason === 'inactive' ? 'room_inactive' : 'room_taken',
+          ctx.now,
         );
       }
       if (error instanceof LateDepositPastCheckInError) {
-        return orphan(tx, tenantId, reservation, payment, 'past_check_in');
+        return orphan(tx, tenantId, reservation, payment, 'past_check_in', ctx.now);
       }
       throw error;
     }
   }
-  return orphan(tx, tenantId, reservation, payment, 'reservation_closed');
+  return orphan(tx, tenantId, reservation, payment, 'reservation_closed', ctx.now);
 }
 
 /** "Pix sem quarto": APPROVED + orphan, com alerta; o estorno é decisão do hotel. */
@@ -263,11 +272,13 @@ async function orphan(
   reservation: { id: string; code: string; status: ReservationStatus },
   payment: LocalPayment,
   reason: string,
+  now: () => Date,
 ): Promise<SyncOutcome> {
   await tx.payment.updateMany({
     where: { id: payment.id, tenantId },
-    data: { status: 'APPROVED', orphan: true },
+    data: { status: 'APPROVED', approvedAt: now(), orphan: true },
   });
+  await syncPendingBalance(tx, tenantId, reservation.id);
   await alert(tx, 'payment.orphaned', payment, {
     code: reservation.code,
     reservationStatus: reservation.status,
