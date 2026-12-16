@@ -4,7 +4,11 @@
  */
 import { revalidatePath } from 'next/cache';
 
-import type { ApproveRefundInput, RejectRefundInput } from '@/modules/reservations/refunds';
+import type {
+  ApproveRefundInput,
+  RefundCreditInput,
+  RejectRefundInput,
+} from '@/modules/reservations/refunds';
 
 import { type Guarded, runMemberAction } from '../../_lib/member-action';
 import { FormReader } from '../../_lib/settings-action';
@@ -45,4 +49,18 @@ export function readRejectRefund(form: FormData): RejectRefundInput {
   if (!reason) f.fail('reason', 'Conte por que o reembolso foi recusado.');
   f.done();
   return { requestId: f.text('requestId'), reason };
+}
+
+/** Devolver crédito: a reserva, o valor em reais e a forma (vazia: a do maior pagamento). */
+export function readRefundCredit(form: FormData): RefundCreditInput {
+  const f = new FormReader(form);
+  const amount = f.money('amount', { required: true });
+  if (amount === 0) f.fail('amount', 'Informe um valor maior que zero.');
+  const method = f.text('method');
+  f.done();
+  return {
+    reservationId: f.text('reservationId'),
+    amount: amount ?? 0,
+    ...(method ? { method: method as NonNullable<RefundCreditInput['method']> } : {}),
+  };
 }

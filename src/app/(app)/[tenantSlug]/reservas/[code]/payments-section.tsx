@@ -2,7 +2,7 @@ import { formatBRL } from '@/lib/money';
 import type { FolioPayment } from '@/modules/reservations/folio';
 
 import { PAYMENT_KINDS, PAYMENT_METHODS, PAYMENT_STATUS, dateTimeIn } from '../_lib/labels';
-import { FailedRefundForms, OrphanRefundForm } from './mp-refund-forms';
+import { CreditRefundForm, FailedRefundForms, OrphanRefundForm } from './mp-refund-forms';
 
 const REFUND_STATUS = {
   PENDING: 'Estorno em processamento',
@@ -18,17 +18,35 @@ export function PaymentsSection({
   payments,
   timezone,
   canApprove,
+  reservationId,
+  creditCeiling,
 }: {
   tenantSlug: string;
   payments: readonly FolioPayment[];
   canApprove: boolean;
   timezone: string;
+  reservationId: string;
+  /** Crédito devolvível agora (centavos); 0 quando não cabe devolver. */
+  creditCeiling: number;
 }) {
   return (
     <section aria-labelledby="pagamentos" className="flex flex-col gap-4">
       <h2 id="pagamentos" className="text-xl font-semibold tracking-tight sm:text-2xl">
         Pagamentos
       </h2>
+      {canApprove && creditCeiling > 0 ? (
+        <div className="flex flex-col gap-3 rounded-lg border border-warning bg-warning-soft p-4">
+          <p className="text-sm">
+            <strong>Hóspede tem {formatBRL(creditCeiling)} a receber de volta.</strong> Devolva o
+            valor ou use em consumo.
+          </p>
+          <CreditRefundForm
+            tenantSlug={tenantSlug}
+            reservationId={reservationId}
+            ceiling={creditCeiling}
+          />
+        </div>
+      ) : null}
       {payments
         .filter((p) => p.orphanRefundable > 0)
         .map((p) => (

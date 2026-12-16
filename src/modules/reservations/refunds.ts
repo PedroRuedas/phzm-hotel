@@ -27,9 +27,9 @@ import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
-import { paidByReservation } from './balance';
+import { paidByReservation, reservationBalance, type Balance } from './balance';
 import { ALL_PAYMENT_METHODS, DESK_PAYMENT_METHODS, refundMethodFor } from './payment-methods';
-import { lockReservation, mapped } from './shared';
+import { InvalidTransitionError, lockReservation, mapped } from './shared';
 
 const DECIDED_LABEL: Record<Exclude<RefundRequestStatus, 'PENDING'>, string> = {
   APPROVED: 'aprovado',
@@ -640,4 +640,80 @@ export async function listPendingRefunds(
       })),
     };
   });
+}
+
+/** Crédito que pode voltar ao hóspede: o pago além de diárias + consumos (nunca negativo). */
+export function creditRefundCeiling(balance: Balance): number {
+  return Math.max(0, balance.paid - (balance.total + balance.extras));
+}
+
+const creditInput = z.object({
+  reservationId: z.uuid(),
+  amount: z.number().int().positive(),
+  method: refundMethod.optional(),
+  sourcePaymentId: z.uuid().optional(),
+});
+export type RefundCreditInput = z.input<typeof creditInput>;
+
+/**
+ * Devolve ao hóspede o que ele pagou a mais (exige `refunds.approve`). Só reserva em
+ * hospedagem ou encerrada; o valor não passa do crédito (`creditRefundCeiling`). A gravação
+ * e o Mercado Pago são os de `recordRefund`; audita `reservation.credit_refunded`.
+ */
+export async function refundCredit(
+  headers: Headers,
+  tenantSlug: string,
+  rawInput: RefundCreditInput,
+  options: RefundOptions = {},
+): Promise<{ paymentId: string }> {
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
+  const input = creditInput.parse(rawInput);
+  const { paymentId, refundPaymentIds } = await mapped(() =>
+    withTenant(tenantId, async (tx) => {
+      const reservation = await lockReservation(tx, tenantId, input.reservationId);
+      if (reservation.status !== 'CHECKED_IN' && reservation.status !== 'CHECKED_OUT') {
+        throw new InvalidTransitionError(
+          reservation.status,
+          null,
+          'Só dá para devolver crédito de reserva em hospedagem ou encerrada.',
+        );
+      }
+      const ceiling = creditRefundCeiling(
+        await reservationBalance(tx, tenantId, input.reservationId),
+      );
+      if (input.amount > ceiling) {
+        throw new RefundExceedsPaidError(
+          input.amount,
+          ceiling,
+          ceiling === 0
+            ? 'Esta reserva não tem crédito a devolver.'
+            : `O crédito do hóspede é de ${formatBRL(ceiling)}. Confira o valor.`,
+        );
+      }
+      const result = await recordRefund(tx, {
+        tenantId,
+        reservationId: input.reservationId,
+        userId,
+        amount: input.amount,
+        ...(input.method ? { method: input.method } : {}),
+        ...(input.sourcePaymentId ? { sourcePaymentId: input.sourcePaymentId } : {}),
+      });
+      await recordAudit(tx, {
+        actorUserId: userId,
+        action: 'reservation.credit_refunded',
+        entity: 'reservation',
+        entityId: input.reservationId,
+        metadata: {
+          reservationId: input.reservationId,
+          code: reservation.code,
+          amount: input.amount,
+          method: result.method,
+          paymentId: result.paymentId,
+        },
+      });
+      return result;
+    }),
+  );
+  await executeRefunds(tenantId, refundPaymentIds, options);
+  return { paymentId };
 }

@@ -6,6 +6,7 @@ import { createPaymentLink, type PaymentLink } from '@/modules/payments/payment-
 import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
 import {
   approveRefund,
+  refundCredit,
   refundOrphan,
   registerManualRefund,
   rejectRefund,
@@ -17,7 +18,12 @@ import type { Guarded } from '../../_lib/member-action';
 import { FormReader } from '../../_lib/settings-action';
 import { readFolioItem, readVoidFolioItem, runChargeAction } from '../_lib/charge-action';
 import { readReservationId, runDeskAction } from '../_lib/desk-action';
-import { readApproveRefund, readRejectRefund, runRefundAction } from '../_lib/refund-action';
+import {
+  readApproveRefund,
+  readRefundCredit,
+  readRejectRefund,
+  runRefundAction,
+} from '../_lib/refund-action';
 
 export async function approveRefundAction(
   tenantSlug: string,
@@ -94,6 +100,24 @@ export async function refundOrphanAction(
   });
   return result.ok
     ? { ok: true, at: result.at, message: 'Acompanhe o estorno do Pix na ficha.' }
+    : result;
+}
+
+export async function refundCreditAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runRefundAction(tenantSlug, (h) =>
+    refundCredit(h, tenantSlug, readRefundCredit(form)),
+  );
+  return result.ok
+    ? {
+        ok: true,
+        at: result.at,
+        message:
+          'Crédito devolvido. Se foi em dinheiro ou Pix manual, confira que o hóspede recebeu.',
+      }
     : result;
 }
 

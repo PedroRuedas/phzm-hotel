@@ -24,6 +24,8 @@ import { describePolicy } from '../_lib/policy-text';
 import { ChargesSection } from './charges-section';
 import { FolioActions } from './folio-actions';
 import { PaymentLinkCard } from './payment-link-card';
+import { creditRefundCeiling } from '@/modules/reservations/refunds';
+
 import { PaymentsSection } from './payments-section';
 import { RefundRequests } from './refund-requests';
 import { ReservationRoom3D } from './reservation-room-3d';
@@ -281,6 +283,12 @@ export default async function ReservationFolioPage({
             payments={folio.payments}
             timezone={folio.timezone}
             canApprove={canApprove}
+            reservationId={folio.id}
+            creditCeiling={
+              folio.status === 'CHECKED_IN' || folio.status === 'CHECKED_OUT'
+                ? creditRefundCeiling(folio.balance)
+                : 0
+            }
           />
         </div>
         <aside className="flex flex-col gap-10">

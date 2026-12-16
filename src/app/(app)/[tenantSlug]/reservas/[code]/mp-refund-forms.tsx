@@ -5,11 +5,17 @@ import { useEffect } from 'react';
 
 import { FormAlert } from '@/components/form/form-alert';
 import { SelectField } from '@/components/form/select-field';
+import { TextField } from '@/components/form/text-field';
 import { SubmitButton } from '@/components/form/submit-button';
 import { useActionForm } from '@/components/form/use-action-form';
 
 import { refundMethodOptions } from '../_lib/labels';
-import { refundOrphanAction, registerManualRefundAction, retryRefundAction } from './actions';
+import {
+  refundCreditAction,
+  refundOrphanAction,
+  registerManualRefundAction,
+  retryRefundAction,
+} from './actions';
 
 export function OrphanRefundForm({
   tenantSlug,
@@ -91,5 +97,54 @@ export function FailedRefundForms({
         </form>
       </details>
     </div>
+  );
+}
+
+/** "Devolver crédito": o hóspede pagou mais que diárias + consumos. */
+export function CreditRefundForm({
+  tenantSlug,
+  reservationId,
+  ceiling,
+}: {
+  tenantSlug: string;
+  reservationId: string;
+  ceiling: number;
+}) {
+  const { pending, fieldErrors, formAlert, formProps } = useActionForm(
+    refundCreditAction.bind(null, tenantSlug),
+    { fields: ['amount', 'method'] },
+  );
+  return (
+    <details className="w-full">
+      <summary className="inline-flex min-h-11 w-fit cursor-pointer items-center rounded-lg border border-border px-4 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
+        Devolver crédito
+      </summary>
+      <form {...formProps} className="flex max-w-sm flex-col items-start gap-3 py-3">
+        <input type="hidden" name="reservationId" value={reservationId} />
+        {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
+        <TextField
+          label="Valor a devolver"
+          name="amount"
+          prefix="R$"
+          inputMode="decimal"
+          autoComplete="off"
+          defaultValue={(ceiling / 100).toFixed(2).replace('.', ',')}
+          description="No máximo o crédito do hóspede."
+          error={fieldErrors.amount}
+          className="tabular-nums"
+        />
+        <SelectField
+          label="Forma da devolução"
+          name="method"
+          defaultValue="PIX_MANUAL"
+          options={refundMethodOptions()}
+          description="Registre depois de devolver o valor ao hóspede."
+          error={fieldErrors.method}
+        />
+        <SubmitButton pending={pending} pendingLabel="Devolvendo...">
+          Confirmar devolução
+        </SubmitButton>
+      </form>
+    </details>
   );
 }
