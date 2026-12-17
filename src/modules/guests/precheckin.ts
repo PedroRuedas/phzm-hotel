@@ -34,6 +34,9 @@ import { completeFichaSchema, type FichaInput } from './ficha-rules';
 /** Versão do texto de consentimento mostrado na página pública (muda quando o texto muda). */
 export const PRECHECKIN_CONSENT_VERSION = '2026-12-16';
 
+export const PRECHECKIN_ALREADY_SUBMITTED =
+  'O hóspede já enviou a ficha pelo link. Para corrigir algum dado, edite a ficha aqui.';
+
 const WINDOW_SECONDS = 10 * 60;
 const LIMIT_PER_IP = 10;
 const LIMIT_PER_TOKEN = 5;
@@ -42,10 +45,15 @@ const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** Reserva que já acabou ou não vai acontecer: não faz sentido pedir a ficha. */
 const CLOSED_STATUSES = new Set(['CHECKED_OUT', 'CANCELLED', 'NO_SHOW', 'EXPIRED']);
 
-/** O hóspede já enviou a ficha por este link: não dá para enviar de novo. */
+/**
+ * O hóspede já enviou a ficha: não dá para enviar de novo nem gerar link novo. A mensagem
+ * padrão é para o hóspede; a recepção recebe a sua (`PRECHECKIN_ALREADY_SUBMITTED`).
+ */
 export class PrecheckinClosedError extends Error {
-  constructor() {
-    super('Recebemos sua ficha. Se precisar corrigir algo, fale com a recepção na chegada.');
+  constructor(
+    message = 'Recebemos sua ficha. Se precisar corrigir algo, fale com a recepção na chegada.',
+  ) {
+    super(message);
     this.name = 'PrecheckinClosedError';
   }
 }
@@ -113,10 +121,14 @@ export async function issuePrecheckinLink(
           guest: { select: { phone: true, anonymizedAt: true } },
           tenant: { select: { name: true, timezone: true, brandKey: true } },
           stays: { orderBy: { checkOut: 'desc' }, take: 1, select: { checkOut: true } },
-          preCheckins: { select: { id: true } },
+          preCheckins: { select: { id: true, submittedAt: true } },
         },
       });
       if (r.guest.anonymizedAt) throw new GuestAnonymizedError();
+      // Já enviado: link novo não serve para nada (correções são na recepção).
+      if (r.preCheckins[0]?.submittedAt) {
+        throw new PrecheckinClosedError(PRECHECKIN_ALREADY_SUBMITTED);
+      }
       const last = r.stays[0];
       if (!last) throw new NotFoundError();
       const expiresAt = expiryFor(r.tenant.timezone, fromDbDate(last.checkOut));
@@ -194,12 +206,16 @@ export async function findPrecheckin(
       where: { tenantId, id: found.reservation_id },
       select: {
         code: true,
+        status: true,
         guest: { select: { name: true, anonymizedAt: true } },
         tenant: { select: { name: true, brandKey: true } },
         stays: { select: { checkIn: true, checkOut: true } },
       },
     });
-    if (!r || r.guest.anonymizedAt || r.stays.length === 0) return null;
+    // Reserva que deixou de valer depois do link (cancelada, não compareceu...): 404 igual.
+    if (!r || r.guest.anonymizedAt || CLOSED_STATUSES.has(r.status) || r.stays.length === 0) {
+      return null;
+    }
     const checkIns = r.stays.map((s) => fromDbDate(s.checkIn)).sort();
     const checkOuts = r.stays.map((s) => fromDbDate(s.checkOut)).sort();
     const brand = r.tenant.brandKey ? getBrand(r.tenant.brandKey) : null;
@@ -260,9 +276,19 @@ export async function submitPrecheckin(
     const row = rows[0];
     if (!row || row.token_hash !== tokenHash) throw new NotFoundError();
     if (row.submitted_at) throw new PrecheckinClosedError();
+    const reservation = await tx.reservation.findFirst({
+      where: { tenantId, id: reservationId },
+      select: { status: true },
+    });
+    if (!reservation || CLOSED_STATUSES.has(reservation.status)) throw new NotFoundError();
 
-    const { guestId, fields } = await writeFicha(tx, tenantId, reservationId, (checkIn) =>
-      completeFichaSchema(checkIn).parse(data),
+    const { guestId, fields } = await writeFicha(
+      tx,
+      tenantId,
+      reservationId,
+      (checkIn) => completeFichaSchema(checkIn).parse(data),
+      // O formulário público começa vazio: contato em branco não apaga o da reserva.
+      { keepBlank: ['phone', 'email'] },
     );
     await tx.preCheckin.update({
       where: { reservationId },

@@ -214,14 +214,16 @@ function sameSecret(sealed: string | null, plain: string): boolean {
  * Grava a ficha do hóspede principal da reserva, dentro da transação de quem chama (a recepção
  * em `saveFicha` e o hóspede em `submitPrecheckin`). `parse` recebe a chegada e devolve os
  * dados validados (cada chamador tem a sua regra: formato só, ou ficha completa). Campos em
- * branco ficam vazios, menos os documentos: em branco mantém o já gravado. Não audita: devolve
- * o hóspede e os campos que mudaram (vazio: nada gravado) para o chamador auditar.
+ * branco ficam vazios, menos os documentos: em branco mantém o já gravado. `keepBlank` estende
+ * isso a outros campos (o pré-check-in mantém o telefone e o e-mail da reserva). Não audita:
+ * devolve o hóspede e os campos que mudaram (vazio: nada gravado) para o chamador auditar.
  */
 export async function writeFicha(
   tx: TenantTx,
   tenantId: string,
   reservationId: string,
   parse: (checkIn: LocalDate) => FichaData,
+  { keepBlank = [] }: { keepBlank?: readonly (typeof PLAIN_GUEST_FIELDS)[number][] } = {},
 ): Promise<{ guestId: string; fields: string[] }> {
   const r = await loadReservation(tx, { tenantId, id: reservationId });
   const g = r.guest;
@@ -237,6 +239,7 @@ export async function writeFicha(
   const guestData: Record<string, string | Date | null> = {};
   for (const field of PLAIN_GUEST_FIELDS) {
     const next = (data[field] ?? null) as string | null;
+    if (next === null && keepBlank.includes(field)) continue;
     if (next !== (g[field] ?? null)) {
       guestData[field] = next;
       fields.push(field);

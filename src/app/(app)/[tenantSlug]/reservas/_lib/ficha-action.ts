@@ -9,6 +9,7 @@ import { ZodError } from 'zod';
 import { normalizeBrPhone } from '@/lib/phone';
 import { GuestAnonymizedError, type SaveFichaInput } from '@/modules/guests/ficha';
 import { BIRTH_AFTER_CHECK_IN } from '@/modules/guests/ficha-rules';
+import { PrecheckinClosedError } from '@/modules/guests/precheckin';
 
 import { type ActionFailure, type Guarded, runMemberAction } from '../../_lib/member-action';
 import { FormInputError, FormReader } from '../../_lib/settings-action';
@@ -64,7 +65,9 @@ function translateFichaError(error: unknown, at: number): ActionFailure {
       return { ok: false, at, error: CHECK_FIELDS, fieldErrors };
     }
   }
-  if (error instanceof GuestAnonymizedError) return { ok: false, at, error: error.message };
+  if (error instanceof GuestAnonymizedError || error instanceof PrecheckinClosedError) {
+    return { ok: false, at, error: error.message };
+  }
   return translateDeskError(error, at);
 }
 

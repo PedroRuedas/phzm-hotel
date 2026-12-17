@@ -10,6 +10,7 @@ vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
 import { submitPrecheckinAction } from '@/app/pre-checkin/[token]/actions';
 import { createRoomType } from '@/modules/inventory/inventory';
 import {
+  PRECHECKIN_ALREADY_SUBMITTED,
   PRECHECKIN_CONSENT_VERSION,
   PrecheckinClosedError,
   findPrecheckin,
@@ -92,10 +93,10 @@ async function hotel(tag: string): Promise<Hotel> {
   };
 }
 
-async function reservation(h: Hotel, phone?: string) {
+async function reservation(h: Hotel, phone?: string, email?: string) {
   const roomId = (await createRoomAsOwner(owner, h.tenantId, h.roomTypeId)).id;
   return createDeskReservation(h.headers, h.slug, {
-    guest: { name: 'Carlos Pereira', ...(phone ? { phone } : {}) },
+    guest: { name: 'Carlos Pereira', ...(phone ? { phone } : {}), ...(email ? { email } : {}) },
     stays: [
       {
         roomId,
@@ -367,5 +368,59 @@ describe('pré-check-in por link', () => {
     expect(sent.ok).toBe(true);
     const again = await submitPrecheckinAction(token, null, okForm);
     expect(!again.ok && again.error).toMatch(/Recebemos sua ficha/);
+  });
+
+  it('telefone ou e-mail em branco no link mantém o contato da reserva', async () => {
+    const h = await hotel('contact');
+    const BOOKED_PHONE = '+5521912345678';
+    const BOOKED_EMAIL = 'reserva@example.com';
+    const contact = async (reservationId: string) =>
+      (
+        await owner.query<{ phone: string | null; email: string | null }>(
+          `select g.phone, g.email from reservation r join guest g on g.id = r.guest_id
+            where r.id = $1`,
+          [reservationId],
+        )
+      ).rows[0]!;
+
+    // Só o telefone: o e-mail da reserva fica.
+    const a = await reservation(h, BOOKED_PHONE, BOOKED_EMAIL);
+    const ta = tokenOf((await issuePrecheckinLink(h.desk, h.slug, a, NOW)).url);
+    await submitPrecheckin(ta, { ...full, email: '' }, true, ip(), NOW);
+    expect(await contact(a.reservationId)).toEqual({ phone: full.phone, email: BOOKED_EMAIL });
+
+    // Só o e-mail: o telefone da reserva fica.
+    const b = await reservation(h, BOOKED_PHONE, BOOKED_EMAIL);
+    const tb = tokenOf((await issuePrecheckinLink(h.desk, h.slug, b, NOW)).url);
+    await submitPrecheckin(tb, { ...full, phone: null }, true, ip(), NOW);
+    expect(await contact(b.reservationId)).toEqual({ phone: BOOKED_PHONE, email: full.email });
+  });
+
+  it('reserva cancelada depois do link: a página dá 404 e o envio é recusado', async () => {
+    const h = await hotel('cancel');
+    const r = await reservation(h);
+    const token = tokenOf((await issuePrecheckinLink(h.desk, h.slug, r, NOW)).url);
+    await owner.query(`update reservation set status = 'CANCELLED' where id = $1`, [
+      r.reservationId,
+    ]);
+    expect(await findPrecheckin(token, NOW)).toBeNull();
+    await expect(submitPrecheckin(token, full, true, ip(), NOW)).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
+  });
+
+  it('depois que o hóspede enviou, não se gera link novo', async () => {
+    const h = await hotel('afterSubmit'.toLowerCase());
+    const r = await reservation(h);
+    const token = tokenOf((await issuePrecheckinLink(h.desk, h.slug, r, NOW)).url);
+    await submitPrecheckin(token, full, true, ip(), NOW);
+    await expect(issuePrecheckinLink(h.desk, h.slug, r, NOW)).rejects.toBeInstanceOf(
+      PrecheckinClosedError,
+    );
+    await expect(issuePrecheckinLink(h.desk, h.slug, r, NOW)).rejects.toThrow(
+      PRECHECKIN_ALREADY_SUBMITTED,
+    );
+    // O link enviado continua o mesmo (mostra "Recebido").
+    expect((await findPrecheckin(token, NOW))!.submitted).toBe(true);
   });
 });

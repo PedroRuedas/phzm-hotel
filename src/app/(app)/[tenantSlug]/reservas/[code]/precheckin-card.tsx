@@ -17,12 +17,15 @@ export function PrecheckinCard({
   tenantSlug,
   reservationId,
   expiresLabel,
+  expired,
   submittedLabel,
 }: {
   tenantSlug: string;
   reservationId: string;
   /** "13/02/2034 23:59": link emitido e ainda não enviado. */
   expiresLabel: string | null;
+  /** O link emitido venceu sem o hóspede enviar. */
+  expired: boolean;
   /** Quando o hóspede enviou a ficha pelo link. */
   submittedLabel: string | null;
 }) {
@@ -47,7 +50,7 @@ export function PrecheckinCard({
     }
   }
 
-  const issued = expiresLabel !== null;
+  const issued = expiresLabel !== null && !expired;
 
   return (
     <div
@@ -60,6 +63,10 @@ export function PrecheckinCard({
           <p className="flex items-center gap-2 text-sm">
             <CircleCheck aria-hidden="true" className="size-4 shrink-0 text-primary" />
             Ficha enviada pelo hóspede em {submittedLabel}.
+          </p>
+        ) : expired ? (
+          <p className="text-sm text-muted-foreground">
+            Link vencido. Gere um novo se o hóspede ainda precisar preencher.
           </p>
         ) : expiresLabel ? (
           <p className="text-sm text-muted-foreground">
@@ -101,7 +108,11 @@ export function PrecheckinCard({
           <input type="hidden" name="reservationId" value={reservationId} />
           <Button type="submit" variant="outline" className="w-fit" disabled={pending}>
             <Link2 aria-hidden="true" />
-            {pending ? 'Gerando link…' : issued ? 'Gerar novo link' : 'Gerar link do pré-check-in'}
+            {pending
+              ? 'Gerando link…'
+              : issued || expired
+                ? 'Gerar novo link'
+                : 'Gerar link do pré-check-in'}
           </Button>
           {issued ? (
             <p className="text-sm text-muted-foreground">O link anterior deixa de valer.</p>

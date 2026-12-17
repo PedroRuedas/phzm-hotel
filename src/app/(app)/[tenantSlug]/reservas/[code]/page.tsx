@@ -36,6 +36,11 @@ import { RefundRequests } from './refund-requests';
 import { ReservationRoom3D } from './reservation-room-3d';
 import { StaysSection } from './stays-section';
 
+/** Instante já passou, na hora desta renderização (o link do pré-check-in venceu). */
+function isPast(instant: Date): boolean {
+  return instant.getTime() <= Date.now();
+}
+
 async function loadFolio(tenantSlug: string, code: string): Promise<ReservationFolio> {
   try {
     return await getReservationFolio(await headers(), tenantSlug, code);
@@ -357,6 +362,11 @@ export default async function ReservationFolioPage({
                         folio.timezone,
                       )
                     : null
+                }
+                expired={
+                  ficha.precheckin !== null &&
+                  !ficha.precheckin.submittedAt &&
+                  isPast(ficha.precheckin.expiresAt)
                 }
               />
             )}
