@@ -24,6 +24,7 @@ import {
   birthAfterCheckIn,
   fichaSchema,
   fichaStatus,
+  type FichaData,
   type FichaStatus,
 } from './ficha-rules';
 
@@ -81,6 +82,7 @@ const RESERVATION_SELECT = {
   transportMode: true,
   guest: { select: GUEST_SELECT },
   stays: { orderBy: { checkIn: 'asc' }, take: 1, select: { checkIn: true } },
+  preCheckins: { take: 1, select: { expiresAt: true, submittedAt: true } },
 } as const;
 
 async function loadReservation(
@@ -157,6 +159,8 @@ export interface FichaView {
   /** O que já está gravado de cada documento, mascarado (null: nada gravado). */
   documents: { cpf: string | null; documentNumber: string | null; guardianDocument: string | null };
   status: FichaStatus;
+  /** O último link de pré-check-in emitido (o token não volta: só existe no link enviado). */
+  precheckin: { expiresAt: Date; submittedAt: Date | null } | null;
 }
 
 /** A ficha do hóspede da reserva `code`, para a tela da recepção. */
@@ -188,6 +192,7 @@ export async function getFicha(
         guardianDocument: tail(g.guardianDocumentEnc),
       },
       status: fichaStatus(g, r, r.checkIn),
+      precheckin: r.preCheckins[0] ?? null,
     };
   });
 }
@@ -206,8 +211,72 @@ function sameSecret(sealed: string | null, plain: string): boolean {
 }
 
 /**
- * Grava a ficha do hóspede principal da reserva. Campos em branco ficam vazios, menos os
- * documentos: em branco mantém o já gravado. Devolve os campos que mudaram (vazio: nada
+ * Grava a ficha do hóspede principal da reserva, dentro da transação de quem chama (a recepção
+ * em `saveFicha` e o hóspede em `submitPrecheckin`). `parse` recebe a chegada e devolve os
+ * dados validados (cada chamador tem a sua regra: formato só, ou ficha completa). Campos em
+ * branco ficam vazios, menos os documentos: em branco mantém o já gravado. Não audita: devolve
+ * o hóspede e os campos que mudaram (vazio: nada gravado) para o chamador auditar.
+ */
+export async function writeFicha(
+  tx: TenantTx,
+  tenantId: string,
+  reservationId: string,
+  parse: (checkIn: LocalDate) => FichaData,
+): Promise<{ guestId: string; fields: string[] }> {
+  const r = await loadReservation(tx, { tenantId, id: reservationId });
+  const g = r.guest;
+  if (g.anonymizedAt) throw new GuestAnonymizedError();
+  const data = parse(r.checkIn);
+  if (birthAfterCheckIn(data.birthDate, r.checkIn)) {
+    throw new ZodError([
+      { code: 'custom', path: ['data', 'birthDate'], message: BIRTH_AFTER_CHECK_IN, input: '' },
+    ]);
+  }
+
+  const fields: string[] = [];
+  const guestData: Record<string, string | Date | null> = {};
+  for (const field of PLAIN_GUEST_FIELDS) {
+    const next = (data[field] ?? null) as string | null;
+    if (next !== (g[field] ?? null)) {
+      guestData[field] = next;
+      fields.push(field);
+    }
+  }
+  const birth = data.birthDate ?? null;
+  if (birth !== (g.birthDate ? fromDbDate(g.birthDate) : null)) {
+    guestData.birthDate = birth ? toDbDate(parseLocalDate(birth)) : null;
+    fields.push('birthDate');
+  }
+  for (const [field, column] of SEALED_FIELDS) {
+    const plain = data[field];
+    if (!plain || sameSecret(g[column], plain)) continue;
+    guestData[column] = sealSecret(plain);
+    fields.push(field);
+  }
+
+  const reservationData: Record<string, string | null> = {};
+  for (const field of ['travelReason', 'transportMode'] as const) {
+    const next = data[field] ?? null;
+    if (next !== r[field]) {
+      reservationData[field] = next;
+      fields.push(field);
+    }
+  }
+
+  if (Object.keys(guestData).length > 0) {
+    await tx.guest.update({ where: { tenantId_id: { tenantId, id: g.id } }, data: guestData });
+  }
+  if (Object.keys(reservationData).length > 0) {
+    await tx.reservation.update({
+      where: { tenantId_id: { tenantId, id: r.id } },
+      data: reservationData,
+    });
+  }
+  return { guestId: g.id, fields };
+}
+
+/**
+ * A recepção grava a ficha (`frontdesk.operate`). Devolve os campos que mudaram (vazio: nada
  * gravado, nada auditado).
  */
 export async function saveFicha(
@@ -218,60 +287,13 @@ export async function saveFicha(
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
   const { reservationId, data } = saveInput.parse(rawInput);
   return withTenant(tenantId, async (tx) => {
-    const r = await loadReservation(tx, { tenantId, id: reservationId });
-    const g = r.guest;
-    if (g.anonymizedAt) throw new GuestAnonymizedError();
-    if (birthAfterCheckIn(data.birthDate, r.checkIn)) {
-      throw new ZodError([
-        { code: 'custom', path: ['data', 'birthDate'], message: BIRTH_AFTER_CHECK_IN, input: '' },
-      ]);
-    }
-
-    const fields: string[] = [];
-    const guestData: Record<string, string | Date | null> = {};
-    for (const field of PLAIN_GUEST_FIELDS) {
-      const next = (data[field] ?? null) as string | null;
-      if (next !== (g[field] ?? null)) {
-        guestData[field] = next;
-        fields.push(field);
-      }
-    }
-    const birth = data.birthDate ?? null;
-    if (birth !== (g.birthDate ? fromDbDate(g.birthDate) : null)) {
-      guestData.birthDate = birth ? toDbDate(parseLocalDate(birth)) : null;
-      fields.push('birthDate');
-    }
-    for (const [field, column] of SEALED_FIELDS) {
-      const plain = data[field];
-      if (!plain || sameSecret(g[column], plain)) continue;
-      guestData[column] = sealSecret(plain);
-      fields.push(field);
-    }
-
-    const reservationData: Record<string, string | null> = {};
-    for (const field of ['travelReason', 'transportMode'] as const) {
-      const next = data[field] ?? null;
-      if (next !== r[field]) {
-        reservationData[field] = next;
-        fields.push(field);
-      }
-    }
-
+    const { guestId, fields } = await writeFicha(tx, tenantId, reservationId, () => data);
     if (fields.length === 0) return { fields };
-    if (Object.keys(guestData).length > 0) {
-      await tx.guest.update({ where: { tenantId_id: { tenantId, id: g.id } }, data: guestData });
-    }
-    if (Object.keys(reservationData).length > 0) {
-      await tx.reservation.update({
-        where: { tenantId_id: { tenantId, id: r.id } },
-        data: reservationData,
-      });
-    }
     await recordAudit(tx, {
       actorUserId: userId,
       action: 'guest.ficha_updated',
       entity: 'guest',
-      entityId: g.id,
+      entityId: guestId,
       metadata: { fields },
     });
     return { fields };
