@@ -1,6 +1,7 @@
 import { hotelLiderFloorPlan } from '@/brands/hotel-lider/floor-plan';
-import { addDays, todayIn } from '@/lib/dates';
+import { addDays, type LocalDate, startOfDayIn, todayIn, toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
+import { markRoomsDirty } from '@/modules/housekeeping/status';
 import { createDefaultRatePlan, DEFAULT_RATE_PLAN_NAME } from '@/modules/rates/policy';
 import { writeMaintenanceBlock } from '@/modules/reservations/blocks';
 import { bookDeskReservation } from '@/modules/reservations/desk';
@@ -236,5 +237,238 @@ export async function seedLiderInventory(tenantId: string, userId: string, now: 
       entityId: tenantId,
     });
     return true;
+  });
+}
+
+const OPERATIONS_SEEDED = 'pilot.operations_seeded';
+
+/** Os 7 apartamentos da demo de hoje (HLP001, HLP002 e a manutenção): ficam de fora. */
+const TODAY_FIXTURES = new Set(['02', '08', '16', '33', '48', '76', '82']);
+
+interface PastCharge {
+  description: string;
+  quantity: number;
+  unitPrice: number;
+  /** Dia da estadia em que foi lançado (0 = dia da chegada). */
+  day: number;
+}
+
+interface PastStay {
+  code: string;
+  guest: string;
+  /** Índice em `hotelLiderFloorPlan.categories`. */
+  category: number;
+  /** Chegada relativa a hoje (negativo = no passado). */
+  from: number;
+  nights: number;
+  method: 'PIX_MANUAL' | 'CASH' | 'CARD_DESK';
+  charges: PastCharge[];
+}
+
+/**
+ * Hospedagens já encerradas nos últimos 12 dias, para os Indicadores e a Governança terem o
+ * que mostrar: diárias, consumos, pagamentos aprovados e os quartos que saíram hoje, sujos.
+ */
+const PAST_STAYS: PastStay[] = [
+  {
+    code: 'HLP101',
+    guest: 'Mariana Albuquerque',
+    category: 0,
+    from: -12,
+    nights: 3,
+    method: 'PIX_MANUAL',
+    charges: [
+      { description: 'Frigobar', quantity: 2, unitPrice: 800, day: 0 },
+      { description: 'Jantar', quantity: 1, unitPrice: 6200, day: 1 },
+    ],
+  },
+  {
+    code: 'HLP102',
+    guest: 'Rafael Tavares',
+    category: 1,
+    from: -9,
+    nights: 3,
+    method: 'CARD_DESK',
+    charges: [{ description: 'Lavanderia', quantity: 1, unitPrice: 3500, day: 1 }],
+  },
+  {
+    code: 'HLP103',
+    guest: 'Beatriz Nogueira',
+    category: 0,
+    from: -6,
+    nights: 3,
+    method: 'CASH',
+    charges: [{ description: 'Café da manhã extra', quantity: 2, unitPrice: 2500, day: 0 }],
+  },
+  {
+    code: 'HLP104',
+    guest: 'Carlos Menezes',
+    category: 1,
+    from: -3,
+    nights: 3,
+    method: 'PIX_MANUAL',
+    charges: [{ description: 'Frigobar', quantity: 1, unitPrice: 1200, day: 1 }],
+  },
+  {
+    code: 'HLP105',
+    guest: 'Juliana Prado',
+    category: 0,
+    from: -2,
+    nights: 2,
+    method: 'CARD_DESK',
+    charges: [{ description: 'Estacionamento', quantity: 2, unitPrice: 3000, day: 0 }],
+  },
+  {
+    code: 'HLP106',
+    guest: 'Otávio Lacerda',
+    category: 1,
+    from: -1,
+    nights: 1,
+    method: 'CASH',
+    charges: [],
+  },
+];
+
+export const PILOT_PAST_GUESTS = PAST_STAYS.map((s) => s.guest);
+
+const HOUR_MS = 3600 * 1000;
+
+/**
+ * Operação de exemplo do Hotel Líder (Fase 5A): seis hospedagens encerradas nos últimos 12
+ * dias, com consumos na conta e pagamento aprovado na saída, e os quartos que saíram hoje
+ * marcados como sujos. Só grava (nada é apagado). Cada estadia vai para o primeiro apartamento
+ * livre da categoria; sem nenhum livre, ela fica de fora. Um marcador no audit faz rodar uma
+ * vez só. Devolve quantas reservas criou (0 se já tinha rodado).
+ */
+export async function seedLiderOperations(
+  tenantId: string,
+  userId: string,
+  now: Date,
+): Promise<number> {
+  return withTenant(tenantId, async (tx) => {
+    await tx.$queryRaw`select pg_advisory_xact_lock(hashtextextended(${tenantId}, 0))::text`;
+    const seeded = await tx.auditLog.findFirst({
+      where: { tenantId, action: OPERATIONS_SEEDED },
+      select: { id: true },
+    });
+    if (seeded) return 0;
+
+    const { timezone } = await tx.tenant.findUniqueOrThrow({
+      where: { id: tenantId },
+      select: { timezone: true },
+    });
+    const today = todayIn(timezone, now);
+    // Nunca no futuro: rodando de madrugada, o "10h de hoje" ainda não chegou.
+    const at = (date: LocalDate, hour: number) =>
+      new Date(Math.min(startOfDayIn(timezone, date).getTime() + hour * HOUR_MS, now.getTime()));
+
+    const used = new Set<string>();
+    const dirty: string[] = [];
+    let created = 0;
+    for (const past of PAST_STAYS) {
+      const checkIn = addDays(today, past.from);
+      const checkOut = addDays(checkIn, past.nights);
+      const category = hotelLiderFloorPlan.categories[past.category]!.name;
+      const candidates = await tx.room.findMany({
+        where: { tenantId, active: true, roomType: { name: category } },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+        select: { id: true, name: true, roomTypeId: true },
+      });
+      let room: (typeof candidates)[number] | undefined;
+      for (const candidate of candidates) {
+        if (TODAY_FIXTURES.has(candidate.name) || used.has(candidate.id)) continue;
+        const busy = await tx.roomOccupancy.count({
+          where: {
+            tenantId,
+            roomId: candidate.id,
+            active: true,
+            startDate: { lt: toDbDate(checkOut) },
+            endDate: { gt: toDbDate(checkIn) },
+          },
+        });
+        if (busy === 0) {
+          room = candidate;
+          break;
+        }
+      }
+      if (!room) continue;
+      const plan = await tx.ratePlan.findUnique({
+        where: {
+          tenantId_roomTypeId_name: {
+            tenantId,
+            roomTypeId: room.roomTypeId,
+            name: DEFAULT_RATE_PLAN_NAME,
+          },
+        },
+        select: { id: true },
+      });
+      if (!plan) continue;
+      used.add(room.id);
+
+      const { reservationId } = await bookDeskReservation(tx, {
+        tenantId,
+        userId,
+        code: past.code,
+        now,
+        input: {
+          guest: { name: past.guest },
+          stays: [{ roomId: room.id, ratePlanId: plan.id, checkIn, checkOut, adults: 2 }],
+        },
+      });
+      const { total } = await tx.reservation.update({
+        where: { id: reservationId, tenantId },
+        data: { status: 'CHECKED_OUT', createdAt: at(addDays(checkIn, -7), 15) },
+        select: { total: true },
+      });
+      const stay = await tx.stay.findFirstOrThrow({
+        where: { tenantId, reservationId },
+        select: { id: true },
+      });
+      let extras = 0;
+      for (const charge of past.charges) {
+        const amount = charge.quantity * charge.unitPrice;
+        extras += amount;
+        await tx.folioItem.create({
+          data: {
+            tenantId,
+            reservationId,
+            stayId: stay.id,
+            description: charge.description,
+            quantity: charge.quantity,
+            unitPrice: charge.unitPrice,
+            amount,
+            createdBy: userId,
+            createdAt: at(addDays(checkIn, charge.day), 20),
+          },
+        });
+      }
+      const paidAt = at(checkOut, 10);
+      await tx.payment.create({
+        data: {
+          tenantId,
+          reservationId,
+          kind: 'BALANCE',
+          method: past.method,
+          amount: total + extras,
+          status: 'APPROVED',
+          confirmedByUserId: userId,
+          createdAt: paidAt,
+          approvedAt: paidAt,
+        },
+      });
+      if (checkOut === today) dirty.push(room.id);
+      created++;
+    }
+
+    // Saíram hoje: os quartos esperam a limpeza, como depois de um check-out de verdade.
+    await markRoomsDirty(tx, { tenantId, roomIds: dirty, actorUserId: userId, source: 'CHECKOUT' });
+    await recordAudit(tx, {
+      actorUserId: userId,
+      action: OPERATIONS_SEEDED,
+      entity: 'tenant',
+      entityId: tenantId,
+      metadata: { reservations: created, dirtyRooms: dirty.length },
+    });
+    return created;
   });
 }

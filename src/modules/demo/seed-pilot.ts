@@ -13,7 +13,11 @@ import { getPublicBrand } from '@/modules/tenants/public-brand';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 
 import { type SeedDemoOptions, type SeedDemoResult, seedDemo, signIn } from './seed-demo';
-import { pruneLegacyLiderInventory, seedLiderInventory } from './seed-lider-inventory';
+import {
+  pruneLegacyLiderInventory,
+  seedLiderInventory,
+  seedLiderOperations,
+} from './seed-lider-inventory';
 
 export const PILOT = {
   slug: 'hotel-lider',
@@ -92,6 +96,16 @@ export async function seedPilot(
     }
     const seeded = await seedLiderInventory(hotel.tenantId, hotel.userId!, demo.now ?? new Date());
     if (seeded) demo.log?.('Inventário do Hotel Líder preparado com 48 apartamentos.');
+    const operated = await seedLiderOperations(
+      hotel.tenantId,
+      hotel.userId!,
+      demo.now ?? new Date(),
+    );
+    if (operated > 0) {
+      demo.log?.(
+        `${operated} hospedagens encerradas de exemplo, com consumos e pagamentos; quartos de quem saiu hoje estão sujos.`,
+      );
+    }
     result = { created: !existing, slug: demo.slug, email: demo.email };
   } else {
     result = await seedDemo(demo);

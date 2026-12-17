@@ -8,7 +8,8 @@ import { PILOT, seedPilot } from '../src/modules/demo/seed-pilot';
 
 /**
  * Uso: `pnpm db:seed:pilot` (lê o .env). Cria o hotel piloto "Hotel Líder" (slug `hotel-lider`,
- * dono `lider@phzm.local`) com 48 apartamentos, ocupações de exemplo e a marca `hotel-lider`.
+ * dono `lider@phzm.local`) com 48 apartamentos, ocupações de exemplo, hospedagens encerradas
+ * com consumos e pagamentos (para os Indicadores), quartos sujos e a marca `hotel-lider`.
  * Rodar de novo não duplica nada; se o slug já for de outro dono, recusa sem mexer na marca.
  * Senha: SEED_PILOT_PASSWORD. O padrão `lider-phzm-2026` só vale com banco local (localhost,
  * 127.0.0.1 ou ::1). Com NODE_ENV=production, exige `--force` e a senha do ambiente.

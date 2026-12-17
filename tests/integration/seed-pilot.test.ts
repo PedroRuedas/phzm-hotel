@@ -8,7 +8,11 @@ import { hotelLiderFloorPlan } from '@/brands/hotel-lider/floor-plan';
 import { addDays, todayIn } from '@/lib/dates';
 import { createPublicReservation } from '@/modules/booking/public-booking';
 import { seedDemo } from '@/modules/demo/seed-demo';
-import { pruneLegacyLiderInventory, seedLiderInventory } from '@/modules/demo/seed-lider-inventory';
+import {
+  PILOT_PAST_GUESTS,
+  pruneLegacyLiderInventory,
+  seedLiderInventory,
+} from '@/modules/demo/seed-lider-inventory';
 import { PILOT, PILOT_SAMPLE_GUEST_EMAIL, seedPilot } from '@/modules/demo/seed-pilot';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
 import { bookDeskReservation } from '@/modules/reservations/desk';
@@ -269,6 +273,9 @@ describe('seedPilot no slug canônico com o inventário antigo da demo', () => {
            (select count(*)::int from reservation where tenant_id = t.id) as reservations,
            (select count(*)::int from block where tenant_id = t.id) as blocks,
            (select count(*)::int from room_occupancy where tenant_id = t.id) as occupancies,
+           (select count(*)::int from folio_item where tenant_id = t.id) as charges,
+           (select count(*)::int from payment where tenant_id = t.id) as payments,
+           (select count(*)::int from housekeeping_event where tenant_id = t.id) as housekeeping,
            (select count(*)::int from audit_log where tenant_id = t.id) as audits
          from tenant t where t.id = ${ofTenant}`,
         [PILOT.slug],
@@ -399,8 +406,57 @@ describe('seedPilot no slug canônico com o inventário antigo da demo', () => {
       [tenant.id],
     );
     expect(names.rows.map((r) => r.name).sort()).toEqual(
-      ['Hóspede de exemplo HLP001', 'Hóspede de exemplo HLP002', 'Hóspede Exemplo'].sort(),
+      [
+        'Hóspede de exemplo HLP001',
+        'Hóspede de exemplo HLP002',
+        'Hóspede Exemplo',
+        ...PILOT_PAST_GUESTS,
+      ].sort(),
     );
+
+    // Operação de exemplo (Fase 5A): hospedagens encerradas nos últimos 30 dias, com
+    // consumos, pagamento aprovado na saída e os quartos de quem saiu hoje sujos.
+    const today = todayIn('America/Sao_Paulo', now);
+    const past = await owner.query<{ code: string; check_out: string; balance: number }>(
+      `select r.code, s.check_out::text as check_out,
+              (r.total + coalesce((select sum(f.amount) from folio_item f
+                                    where f.reservation_id = r.id and f.voided_at is null), 0)
+                       - coalesce((select sum(p.amount) from payment p
+                                    where p.reservation_id = r.id and p.status = 'APPROVED'), 0)
+              )::int as balance
+         from reservation r join stay s on s.reservation_id = r.id
+        where r.tenant_id = $1 and r.status = 'CHECKED_OUT' order by r.code`,
+      [tenant.id],
+    );
+    expect(past.rows).toHaveLength(PILOT_PAST_GUESTS.length);
+    for (const row of past.rows) {
+      expect(row.balance).toBe(0);
+      expect(row.check_out <= today).toBe(true);
+    }
+    const approved = await owner.query<{ approved_at: Date }>(
+      `select approved_at from payment where tenant_id = $1 and status = 'APPROVED'`,
+      [tenant.id],
+    );
+    expect(approved.rows.length).toBeGreaterThanOrEqual(PILOT_PAST_GUESTS.length);
+    for (const { approved_at } of approved.rows) {
+      expect(approved_at.getTime()).toBeLessThanOrEqual(Date.now());
+      expect(approved_at.getTime()).toBeGreaterThan(now.getTime() - 30 * 24 * 3600 * 1000);
+    }
+    const charges = await owner.query<{ n: number }>(
+      `select count(*)::int as n from folio_item where tenant_id = $1 and voided_at is null`,
+      [tenant.id],
+    );
+    expect(charges.rows[0]!.n).toBeGreaterThan(0);
+    const leftToday = past.rows.filter((r) => r.check_out === today).length;
+    const dirty = await owner.query<{ n: number; events: number }>(
+      `select count(*)::int as n,
+              (select count(*)::int from housekeeping_event
+                where tenant_id = $1 and "to" = 'DIRTY' and source = 'CHECKOUT') as events
+         from room where tenant_id = $1 and housekeeping_status = 'DIRTY'`,
+      [tenant.id],
+    );
+    expect(dirty.rows[0]).toEqual({ n: leftToday, events: leftToday });
+    expect(leftToday).toBeGreaterThan(0);
     const reconciled = await owner.query<{ metadata: { removedRoomTypes: string[] } }>(
       `select metadata from audit_log where tenant_id = $1 and action = 'pilot.legacy_inventory_removed'`,
       [tenant.id],
