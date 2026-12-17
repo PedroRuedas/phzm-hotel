@@ -265,7 +265,8 @@ test('com os skeletons, aba sem permissão continua 403 (o portão fica acima do
   await page.getByLabel('E-mail').fill(HOUSEKEEPER.email);
   await page.getByLabel('Senha').fill(HOUSEKEEPER.password);
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page).toHaveURL(new RegExp(`/${SLUG}$`));
+  // A Limpeza vai direto para a Governança (a única tela dela).
+  await expect(page).toHaveURL(new RegExp(`/${SLUG}/governanca$`));
 
   for (const tab of [
     'mapa',
@@ -277,11 +278,13 @@ test('com os skeletons, aba sem permissão continua 403 (o portão fica acima do
     'quartos',
     'tarifas',
     'configuracoes',
+    'indicadores',
   ]) {
     const response = await page.goto(`/${SLUG}/${tab}`);
     expect(response?.status(), tab).toBe(403);
   }
-  // A aba que a governança pode ver abre normalmente.
+  // As abas que a governança pode ver abrem normalmente.
+  expect((await page.goto(`/${SLUG}/governanca`))?.status()).toBe(200);
   expect((await page.goto(`/${SLUG}/equipe`))?.status()).toBe(200);
   await ctx.close();
 });

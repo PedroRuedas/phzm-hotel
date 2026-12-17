@@ -115,10 +115,10 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   await more.click();
   const sheet = page.getByRole('dialog', { name: 'Mais opções' });
   await expect(sheet).toBeVisible();
-  // Disponíveis (Quartos) como link; "em breve" (Governança) visível, mas sem link.
+  // O que não coube na barra (Indicadores, Quartos…) vem como link; nada mais fica "em breve".
   await expect(sheet.getByRole('link', { name: 'Quartos' })).toBeVisible();
-  await expect(sheet.getByText('Governança')).toBeVisible();
-  await expect(sheet.getByRole('link', { name: /Governança/ })).toHaveCount(0);
+  await expect(sheet.getByRole('link', { name: 'Indicadores' })).toBeVisible();
+  await expect(sheet.getByText('em breve')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await expect(more).toBeFocused();
