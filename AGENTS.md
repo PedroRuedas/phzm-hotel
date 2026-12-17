@@ -36,9 +36,15 @@ todo trabalho novo parte dela.
   (Mercado Pago)**, PR #3: OAuth, Pix automático, estornos pela API e link de pagamento do
   balcão. Spec e plano da 3B em `docs/superpowers/`. **Fase 4 (iCal e jobs)**: importação e
   exportação de calendários por quarto, job `ical.sync` a cada 15 minutos, conflitos só por aviso e
-  alertas em "Hoje". Spec e plano em `docs/superpowers/` (2026-12-14).
-- **Próxima: Fase 5 (check-in/out, governança e dashboard, mais o WhatsApp vindo da Fase 4).**
-  Começa pela spec e pelo plano em `docs/superpowers/`, numa branch nova a partir da `main`.
+  alertas em "Hoje". Spec e plano em `docs/superpowers/` (2026-12-14). **Fase 5A (operação do
+  hotel)**: conta da estadia com consumos, check-out com saldo zerado ou pendência do gerente,
+  quarto sujo depois da saída, Governança no celular, Indicadores, ficha FNRH com pré-check-in por
+  link e exportação e anonimização LGPD. Spec e plano em `docs/superpowers/` (2026-12-16).
+- **Próxima: Fase 5B (WhatsApp, FNRH e documentos).** Depende de contas externas: WhatsApp Cloud
+  API (Meta), API da FNRH (gov.br com Cadastur) e bucket R2 para os documentos. Cobre templates e
+  lembretes pelo WhatsApp, envio da ficha à FNRH por fila com os domínios da API, upload de
+  documentos e os dados sensíveis (spec da 5A, §1). Começa pela spec e pelo plano em
+  `docs/superpowers/`, numa branch nova a partir da `main`.
 - Depois: Fase 6 (ver "Fases do roadmap" no `README.md` e a spec geral
   `docs/superpowers/specs/2026-12-01-phzm-hotel-design.md`). Cada fase nova ganha spec e plano em
   `docs/superpowers/` antes do código.

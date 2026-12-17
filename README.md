@@ -307,6 +307,44 @@ exportação ficam cifrados. Sem ela, a tela avisa o que falta. Em desenvolvimen
 `ICAL_ALLOW_INSECURE=1` aceita links `http://` e `localhost`. Em produção, a opção só vale se
 `APP_URL` for local.
 
+## Fase 5A: operação do dia
+
+O hotel fecha a conta, limpa os quartos e acompanha os números sem depender de conta externa.
+
+- **Conta da estadia:** na ficha da reserva, a seção **Conta** mostra diárias, consumos,
+  pagamentos e o saldo. A Recepção lança consumos (frigobar, lavanderia, refeições) enquanto a
+  reserva está confirmada ou em hospedagem. Um lançamento errado é estornado com motivo e fica
+  riscado na conta, fora do saldo.
+- **Check-out:** só fecha com o saldo zerado. Se falta receber, a Recepção registra o pagamento ou
+  chama o gerente: o Dono e o Gerente podem liberar a saída como pendência, com motivo, e a reserva
+  fica no filtro **Com pendência** da lista até ser paga. Na saída antecipada, quem faz o check-out
+  escolhe se as noites não usadas são cobradas. O check-out deixa os quartos sujos.
+- **Governança:** a Limpeza entra direto nesta tela, feita para o celular. Os quartos aparecem em
+  Sujo, Limpando, Limpo e Manutenção, com um botão por quarto para avançar ("Começar a limpar",
+  "Marcar como limpo"). Cada mudança fica no histórico, e a Limpeza não vê nome de hóspede.
+  Manutenção aqui só avisa a equipe; para tirar o quarto da venda, bloqueie no mapa.
+- **Indicadores:** o Dono e o Gerente veem ocupação, diária média (ADR), RevPAR, receita de
+  diárias, consumos, faturamento de caixa, noites e receita por canal e as chegadas e saídas de
+  hoje. O período pode ser hoje, 7 dias, este mês, o mês passado ou datas escolhidas.
+- **Ficha do hóspede (formato FNRH):** a seção Hóspede da reserva diz se a ficha está completa ou o
+  que falta. Ficha incompleta só avisa: o check-in não depende dela. CPF e documentos ficam
+  cifrados no banco e aparecem mascarados na tela.
+- **Pré-check-in pelo link:** a Recepção gera um link e o manda pelo WhatsApp do próprio aparelho,
+  ou copia. O hóspede preenche a ficha no celular, sem login, e autoriza o uso dos dados. O link
+  vale até o fim do dia seguinte à saída, serve uma vez só e deixa de valer quando a reserva é
+  encerrada ou cancelada. Gerar de novo troca o link.
+- **Dados do hóspede (LGPD):** o Dono e o Gerente baixam os dados do hóspede em JSON ou numa versão
+  para imprimir. Quando o hóspede pedir, anonimizam: nome, contatos, documentos, observações e a
+  ficha são apagados; reservas, valores e pagamentos continuam no histórico. Só vale depois da
+  saída ou do cancelamento.
+
+A ficha e o pré-check-in usam `PAYMENTS_ENCRYPTION_KEY`, a mesma chave da 3B, para cifrar os
+documentos. As opções da ficha (nacionalidade, documento, motivo da viagem, meio de transporte)
+ainda usam códigos provisórios; a Fase 5B troca pelos da API da FNRH. O seed do piloto
+(`pnpm db:seed:pilot`) cria no Hotel Líder seis hospedagens já encerradas, com consumos e
+pagamentos, e deixa sujos os quartos de quem saiu hoje, para os Indicadores e a Governança terem o
+que mostrar.
+
 ## Variáveis de ambiente
 
 Todas estão documentadas, com exemplo e comentário, em [`.env.example`](.env.example); as de fases
@@ -333,5 +371,8 @@ A `main` é a versão oficial: todo trabalho parte dela e volta para ela. O flux
 3. **Motor direto e Pix**: 3A pronta, com reserva direta, Pix manual, expiração, reembolso, check-in/out, vitrine pública 3D e painel redesenhado (PR #1). 3B pronta (PR #3), com OAuth, Pix automático, estorno pela API e link de pagamento de balcão.
 4. **iCal e jobs**: pronta, com importação e exportação de calendários por quarto, sincronização
    a cada 15 minutos, conflitos só por aviso e alertas em "Hoje". O WhatsApp passou para a Fase 5.
-5. **Check-in/out, governança e dashboard**: ficha, FNRH, folio, governança, exportação LGPD.
+5. **Check-in/out, governança e dashboard**: 5A pronta, com conta da estadia, check-out com
+   saldo zerado, governança no celular, indicadores, ficha FNRH com pré-check-in por link e
+   exportação e anonimização LGPD. A 5B depende de contas externas: WhatsApp Cloud API (Meta),
+   envio da ficha à FNRH (gov.br com Cadastur) e documentos no R2.
 6. **Assinatura, landing e onboarding**: planos e cobrança, landing, onboarding e deploy de produção.
