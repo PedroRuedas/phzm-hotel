@@ -1,0 +1,689 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+let requestHeaders = new Headers();
+vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
+vi.mock('next/cache', () => ({ revalidatePath: () => undefined }));
+
+import { anonymizeGuestsAction } from '@/app/(app)/[tenantSlug]/reservas/[code]/dados/actions';
+import { GET as exportRoute } from '@/app/(app)/[tenantSlug]/reservas/[code]/dados/route';
+import PrintPage from '@/app/(app)/[tenantSlug]/reservas/[code]/dados/imprimir/page';
+import { loadKpiDataset } from '@/modules/dashboard/load';
+import { saveFicha } from '@/modules/guests/ficha';
+import {
+  ANONYMIZED_NAME,
+  ConfirmNameError,
+  anonymizeGuests,
+  exportGuests,
+  relatedGuests,
+} from '@/modules/guests/lgpd';
+import { createRoomType } from '@/modules/inventory/inventory';
+import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
+import { createDeskReservation } from '@/modules/reservations/desk';
+import { recordDeskPayment } from '@/modules/reservations/payments';
+import { InvalidTransitionError } from '@/modules/reservations/shared';
+import { registerHotel } from '@/modules/tenants/register-hotel';
+import { getAuth } from '@/server/auth/auth';
+import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
+import { db } from '@/server/db/client';
+
+import { signInHeaders } from '../setup/auth';
+import { ownerUrl } from '../setup/db';
+import { createRoomAsOwner, deleteTenantAsOwner } from '../setup/factories';
+
+process.env.PAYMENTS_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+// `forbidden()` do Next só funciona com `experimental.authInterrupts` (ligado no next.config).
+process.env.__NEXT_EXPERIMENTAL_AUTH_INTERRUPTS = 'true';
+
+const PASSWORD = 'senha-super-segura';
+const NOW = new Date('2034-03-01T15:00:00Z');
+const CPF = '52998224725';
+const DOC = 'MG1234567';
+const PHONE = '+5511987654321';
+const EMAIL = 'ana.lima@example.com';
+let owner: pg.Client;
+const tenants: string[] = [];
+
+interface Hotel {
+  tenantId: string;
+  slug: string;
+  headers: Headers;
+  desk: Headers;
+  cleaning: Headers;
+  roomTypeId: string;
+  ratePlanId: string;
+}
+
+async function member(tenantId: string, tag: string, role: string): Promise<Headers> {
+  const email = `${tag}@example.com`;
+  const res = await getAuth().api.signUpEmail({ body: { name: tag, email, password: PASSWORD } });
+  await owner.query(
+    `insert into member (id, organization_id, user_id, role, created_at)
+     values (gen_random_uuid(), $1, $2, $3, now())`,
+    [tenantId, res.user.id, role],
+  );
+  return signInHeaders(email, PASSWORD);
+}
+
+async function hotel(tag: string): Promise<Hotel> {
+  const suffix = `lgpd-${tag}-${randomUUID().slice(0, 6)}`;
+  const email = `${suffix}@example.com`;
+  const slug = `hotel-${suffix}`;
+  const reg = await registerHotel({
+    ownerName: 'Maria Souza',
+    email,
+    password: PASSWORD,
+    hotelName: `Hotel ${suffix}`,
+    slug,
+  });
+  tenants.push(reg.tenantId);
+  const headers = await signInHeaders(email, PASSWORD);
+  const type = await createRoomType(headers, slug, {
+    name: 'Standard',
+    baseOccupancy: 2,
+    maxOccupancy: 3,
+    basePrice: 25000,
+  });
+  const { rows } = await owner.query<{ id: string }>(
+    'select id from rate_plan where room_type_id = $1',
+    [type.id],
+  );
+  return {
+    tenantId: reg.tenantId,
+    slug,
+    headers,
+    desk: await member(reg.tenantId, `${suffix}-recepcao`, 'front_desk'),
+    cleaning: await member(reg.tenantId, `${suffix}-limpeza`, 'housekeeping'),
+    roomTypeId: type.id,
+    ratePlanId: rows[0]!.id,
+  };
+}
+
+interface Made {
+  reservationId: string;
+  code: string;
+  guestId: string;
+}
+
+/** Reserva confirmada (2034-02-10 a 2034-02-12); `status` troca depois, direto no banco. */
+async function reservation(
+  h: Hotel,
+  guest: { name: string; phone?: string; email?: string; notes?: string },
+  status?: string,
+): Promise<Made> {
+  const roomId = (await createRoomAsOwner(owner, h.tenantId, h.roomTypeId)).id;
+  const r = await createDeskReservation(h.headers, h.slug, {
+    guest,
+    stays: [
+      {
+        roomId,
+        ratePlanId: h.ratePlanId,
+        checkIn: '2034-02-10',
+        checkOut: '2034-02-12',
+        adults: 1,
+      },
+    ],
+  });
+  if (status) await setStatus(r.reservationId, status);
+  const { rows } = await owner.query<{ guest_id: string }>(
+    'select guest_id from reservation where id = $1',
+    [r.reservationId],
+  );
+  return { reservationId: r.reservationId, code: r.code, guestId: rows[0]!.guest_id };
+}
+
+async function setStatus(reservationId: string, status: string) {
+  await owner.query('update reservation set status = $2 where id = $1', [reservationId, status]);
+}
+
+/** Reserva com ficha completa, consumos (um estornado), pagamento do MP e pré-check-in. */
+async function fullReservation(h: Hotel, status = 'CHECKED_OUT'): Promise<Made> {
+  const r = await reservation(h, {
+    name: 'Ana Lima',
+    phone: PHONE,
+    email: EMAIL,
+    notes: 'Alérgica',
+  });
+  await saveFicha(h.desk, h.slug, {
+    reservationId: r.reservationId,
+    data: {
+      name: 'Ana Lima',
+      phone: PHONE,
+      email: EMAIL,
+      nationalityType: 'BRASILEIRO',
+      nationalityCountry: 'BR',
+      residenceCountry: 'BR',
+      gender: 'FEMININO',
+      birthDate: '1990-05-04',
+      cpf: CPF,
+      documentType: 'RG',
+      documentNumber: DOC,
+      zipCode: '01310-100',
+      street: 'Avenida Paulista',
+      number: '1000',
+      district: 'Bela Vista',
+      cityCode: '3550308',
+      cityName: 'São Paulo',
+      state: 'SP',
+      travelReason: 'LAZER',
+      transportMode: 'AVIAO',
+    },
+  });
+  await addFolioItem(h.desk, h.slug, {
+    reservationId: r.reservationId,
+    description: 'Água mineral',
+    quantity: 2,
+    unitPrice: 800,
+  });
+  const voided = await addFolioItem(h.desk, h.slug, {
+    reservationId: r.reservationId,
+    description: 'Cerveja lançada por engano',
+    quantity: 1,
+    unitPrice: 1500,
+  });
+  await voidFolioItem(h.desk, h.slug, { itemId: voided.itemId, reason: 'Lançado errado' });
+  const { paymentId } = await recordDeskPayment(
+    h.headers,
+    h.slug,
+    { reservationId: r.reservationId, method: 'CASH', kind: 'BALANCE', amount: 51600 },
+    { now: () => NOW },
+  );
+  // Como se tivesse vindo do provedor: esses dados não saem no export.
+  await owner.query(
+    `update payment set provider_payment_id = 'mp-secreto-123', qr_code = 'qr-secreto'
+      where id = $1`,
+    [paymentId],
+  );
+  await owner.query(
+    `insert into pre_checkin (id, tenant_id, reservation_id, token_hash, expires_at, created_at)
+     values (gen_random_uuid(), $1, $2, $3, now() + interval '1 day', now())`,
+    [h.tenantId, r.reservationId, randomBytes(32).toString('hex')],
+  );
+  await setStatus(r.reservationId, status);
+  return r;
+}
+
+async function guestRow(id: string) {
+  const { rows } = await owner.query('select * from guest where id = $1', [id]);
+  return rows[0] as Record<string, unknown>;
+}
+
+async function moneyRows(reservationId: string) {
+  const { rows: res } = await owner.query(
+    'select total, deposit_amount, status, pending_balance from reservation where id = $1',
+    [reservationId],
+  );
+  const { rows: payments } = await owner.query(
+    `select id, kind, method, amount, status, approved_at, provider_payment_id
+       from payment where reservation_id = $1 order by id`,
+    [reservationId],
+  );
+  const { rows: items } = await owner.query(
+    `select id, description, amount, voided_at from folio_item where reservation_id = $1 order by id`,
+    [reservationId],
+  );
+  const { rows: stays } = await owner.query(
+    'select id, total, price_breakdown from stay where reservation_id = $1 order by id',
+    [reservationId],
+  );
+  return { res, payments, items, stays };
+}
+
+async function auditOf(tenantId: string, action: string) {
+  const { rows } = await owner.query<{ metadata: unknown; entity_id: string }>(
+    `select metadata, entity_id from audit_log where tenant_id = $1 and action = $2`,
+    [tenantId, action],
+  );
+  return rows;
+}
+
+function expectNoPersonalData(value: unknown) {
+  const text = JSON.stringify(value);
+  for (const secret of ['Ana', 'Lima', EMAIL, PHONE, '987654321', CPF, DOC]) {
+    expect(text).not.toContain(secret);
+  }
+}
+
+/** redirect()/forbidden()/notFound() do Next lançam um erro com `digest`. */
+async function digestOf(run: () => Promise<unknown>): Promise<string> {
+  try {
+    await run();
+  } catch (error) {
+    return (error as { digest?: string }).digest ?? String(error);
+  }
+  return 'não lançou';
+}
+
+beforeAll(async () => {
+  owner = new pg.Client(ownerUrl());
+  await owner.connect();
+});
+
+afterAll(async () => {
+  for (const id of tenants) await deleteTenantAsOwner(owner, id);
+  await owner.end();
+  await db.$disconnect();
+});
+
+describe('relatedGuests', () => {
+  it('acha outras reservas pelo mesmo e-mail (sem caixa) ou telefone; nunca de outro hotel', async () => {
+    const h = await hotel('rel');
+    const other = await hotel('rel-b');
+    const a = await reservation(h, { name: 'Ana Lima', phone: PHONE, email: EMAIL });
+    const byEmail = await reservation(
+      h,
+      { name: 'Ana L.', email: 'ANA.Lima@Example.com' },
+      'CHECKED_OUT',
+    );
+    const byPhone = await reservation(h, { name: 'Ana', phone: PHONE });
+    await reservation(h, { name: 'Bruno', phone: '+5511912345678', email: 'bruno@example.com' });
+    await reservation(other, { name: 'Ana Lima', phone: PHONE, email: EMAIL });
+
+    const found = await relatedGuests(h.headers, h.slug, a.reservationId);
+    expect(found.map((f) => f.guestId).sort()).toEqual([byEmail.guestId, byPhone.guestId].sort());
+    const row = found.find((f) => f.guestId === byEmail.guestId)!;
+    expect(row).toEqual({
+      guestId: byEmail.guestId,
+      reservationCode: byEmail.code,
+      checkIn: '2034-02-10',
+      status: 'CHECKED_OUT',
+    });
+  });
+
+  it('sem e-mail nem telefone, não há ninguém parecido', async () => {
+    const h = await hotel('rel-none');
+    const a = await reservation(h, { name: 'Ana Lima' });
+    await reservation(h, { name: 'Ana Lima' });
+    expect(await relatedGuests(h.headers, h.slug, a.reservationId)).toEqual([]);
+  });
+
+  it('a recepção e a limpeza não veem', async () => {
+    const h = await hotel('rel-perm');
+    const a = await reservation(h, { name: 'Ana Lima', email: EMAIL });
+    await expect(relatedGuests(h.desk, h.slug, a.reservationId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    await expect(relatedGuests(h.cleaning, h.slug, a.reservationId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+  });
+});
+
+describe('exportGuests', () => {
+  it('traz CPF e documento decifrados, consumos sem os estornados e pagamentos sem provedor', async () => {
+    const h = await hotel('exp');
+    const r = await fullReservation(h);
+    const out = await exportGuests(h.headers, h.slug, [r.guestId], NOW);
+
+    expect(out.exportedAt).toBe(NOW.toISOString());
+    expect(out.guests).toHaveLength(1);
+    const g = out.guests[0]!;
+    expect(g.personal).toMatchObject({
+      name: 'Ana Lima',
+      email: EMAIL,
+      phone: PHONE,
+      notes: 'Alérgica',
+      cpf: CPF,
+      documentType: 'RG',
+      documentNumber: DOC,
+      birthDate: '1990-05-04',
+      cityName: 'São Paulo',
+    });
+    expect(g.reservations).toHaveLength(1);
+    const res = g.reservations[0]!;
+    expect(res.code).toBe(r.code);
+    expect(res.status).toBe('CHECKED_OUT');
+    expect(res.stays).toEqual([
+      expect.objectContaining({ checkIn: '2034-02-10', checkOut: '2034-02-12' }),
+    ]);
+    expect(res.charges).toEqual([
+      expect.objectContaining({ description: 'Água mineral', quantity: 2, amount: 1600 }),
+    ]);
+    expect(res.payments).toEqual([
+      {
+        kind: 'BALANCE',
+        method: 'CASH',
+        amount: 51600,
+        status: 'APPROVED',
+        approvedAt: NOW.toISOString(),
+      },
+    ]);
+
+    const text = JSON.stringify(out);
+    expect(text).not.toContain('providerPaymentId');
+    expect(text).not.toContain('mp-secreto-123');
+    expect(text).not.toContain('qr-secreto');
+    expect(text).not.toContain('Cerveja');
+    const sealed = await guestRow(r.guestId);
+    expect(text).not.toContain(sealed.cpf_enc as string);
+    expect(text).not.toContain(sealed.document_number_enc as string);
+    expect(text).not.toMatch(/token/i);
+
+    const audit = await auditOf(h.tenantId, 'guest.exported');
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.metadata).toEqual({ guests: 1, reservations: 1, format: 'json' });
+    expectNoPersonalData(audit);
+  });
+
+  it('a recepção não exporta (ForbiddenError) e nada é auditado', async () => {
+    const h = await hotel('exp-perm');
+    const r = await reservation(h, { name: 'Ana Lima' });
+    await expect(exportGuests(h.desk, h.slug, [r.guestId], NOW)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    await expect(exportGuests(h.cleaning, h.slug, [r.guestId], NOW)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    expect(await auditOf(h.tenantId, 'guest.exported')).toHaveLength(0);
+  });
+
+  it('hóspede de outro hotel na lista → NotFoundError, nada sai', async () => {
+    const h = await hotel('exp-x');
+    const other = await hotel('exp-x-b');
+    const mine = await reservation(h, { name: 'Ana Lima' });
+    const theirs = await reservation(other, { name: 'Carla Dias' });
+    await expect(
+      exportGuests(h.headers, h.slug, [mine.guestId, theirs.guestId], NOW),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(await auditOf(h.tenantId, 'guest.exported')).toHaveLength(0);
+  });
+});
+
+describe('anonymizeGuests', () => {
+  it('outra reserva marcada ainda CONFIRMED → recusa tudo, nada muda', async () => {
+    const h = await hotel('anon-active');
+    const done = await fullReservation(h, 'CHECKED_OUT');
+    const upcoming = await reservation(h, { name: 'Ana Lima', email: EMAIL }, 'CONFIRMED');
+    const before = [await guestRow(done.guestId), await guestRow(upcoming.guestId)];
+
+    await expect(
+      anonymizeGuests(
+        h.headers,
+        h.slug,
+        {
+          reservationId: done.reservationId,
+          guestIds: [upcoming.guestId],
+          confirmName: 'Ana Lima',
+        },
+        NOW,
+      ),
+    ).rejects.toBeInstanceOf(InvalidTransitionError);
+
+    expect([await guestRow(done.guestId), await guestRow(upcoming.guestId)]).toEqual(before);
+    const { rows } = await owner.query('select 1 from pre_checkin where reservation_id = $1', [
+      done.reservationId,
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(await auditOf(h.tenantId, 'guest.anonymized')).toHaveLength(0);
+  });
+
+  it.each(['PENDING', 'CHECKED_IN'])('reserva da própria ficha %s → recusa', async (status) => {
+    const h = await hotel(`anon-${status.toLowerCase().replace('_', '-')}`);
+    const r = await reservation(h, { name: 'Ana Lima' }, status);
+    await expect(
+      anonymizeGuests(
+        h.headers,
+        h.slug,
+        { reservationId: r.reservationId, guestIds: [], confirmName: 'Ana Lima' },
+        NOW,
+      ),
+    ).rejects.toBeInstanceOf(InvalidTransitionError);
+    expect((await guestRow(r.guestId)).anonymized_at).toBeNull();
+  });
+
+  it('nome digitado diferente → recusa; sem caixa e com espaços nas pontas vale', async () => {
+    const h = await hotel('anon-name');
+    const r = await reservation(h, { name: 'Ana Lima' }, 'CHECKED_OUT');
+    await expect(
+      anonymizeGuests(
+        h.headers,
+        h.slug,
+        { reservationId: r.reservationId, guestIds: [], confirmName: 'Ana Souza' },
+        NOW,
+      ),
+    ).rejects.toBeInstanceOf(ConfirmNameError);
+    expect((await guestRow(r.guestId)).anonymized_at).toBeNull();
+    await anonymizeGuests(
+      h.headers,
+      h.slug,
+      { reservationId: r.reservationId, guestIds: [], confirmName: '  ana LIMA ' },
+      NOW,
+    );
+    expect((await guestRow(r.guestId)).anonymized_at).not.toBeNull();
+  });
+
+  it('a recepção não anonimiza (ForbiddenError)', async () => {
+    const h = await hotel('anon-perm');
+    const r = await reservation(h, { name: 'Ana Lima' }, 'CHECKED_OUT');
+    await expect(
+      anonymizeGuests(
+        h.desk,
+        h.slug,
+        { reservationId: r.reservationId, guestIds: [], confirmName: 'Ana Lima' },
+        NOW,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect((await guestRow(r.guestId)).anonymized_at).toBeNull();
+  });
+
+  it('hóspede de outro hotel na lista → NotFoundError, nada muda', async () => {
+    const h = await hotel('anon-x');
+    const other = await hotel('anon-x-b');
+    const mine = await reservation(h, { name: 'Ana Lima' }, 'CHECKED_OUT');
+    const theirs = await reservation(other, { name: 'Ana Lima' }, 'CHECKED_OUT');
+    await expect(
+      anonymizeGuests(
+        h.headers,
+        h.slug,
+        { reservationId: mine.reservationId, guestIds: [theirs.guestId], confirmName: 'Ana Lima' },
+        NOW,
+      ),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect((await guestRow(mine.guestId)).anonymized_at).toBeNull();
+    expect((await guestRow(theirs.guestId)).anonymized_at).toBeNull();
+  });
+
+  it('apaga os dados pessoais dos marcados; dinheiro, reservas e indicadores ficam iguais', async () => {
+    const h = await hotel('anon-ok');
+    const main = await fullReservation(h, 'CHECKED_OUT');
+    const related = await reservation(h, { name: 'Ana', phone: PHONE }, 'CANCELLED');
+    const untouched = await reservation(h, { name: 'Ana Lima', email: EMAIL }, 'CHECKED_OUT');
+    const period = { from: '2034-02-01', to: '2034-03-01' };
+    const kpisBefore = await loadKpiDataset(h.headers, h.slug, period, NOW);
+    const moneyBefore = await moneyRows(main.reservationId);
+
+    const result = await anonymizeGuests(
+      h.headers,
+      h.slug,
+      {
+        reservationId: main.reservationId,
+        guestIds: [related.guestId, main.guestId],
+        confirmName: 'Ana Lima',
+      },
+      NOW,
+    );
+    expect(result).toEqual({ guests: 2 });
+
+    for (const id of [main.guestId, related.guestId]) {
+      const g = await guestRow(id);
+      expect(g.name).toBe(ANONYMIZED_NAME);
+      expect((g.anonymized_at as Date).toISOString()).toBe(NOW.toISOString());
+      for (const column of [
+        'phone',
+        'email',
+        'notes',
+        'cpf_enc',
+        'social_name',
+        'nationality_type',
+        'nationality_country',
+        'residence_country',
+        'gender',
+        'birth_date',
+        'document_type',
+        'document_number_enc',
+        'zip_code',
+        'street',
+        'number',
+        'complement',
+        'district',
+        'city_code',
+        'city_name',
+        'state',
+        'guardian_document_enc',
+      ]) {
+        expect(g[column], column).toBeNull();
+      }
+    }
+    expect((await guestRow(untouched.guestId)).name).toBe('Ana Lima');
+
+    const { rows: fnrh } = await owner.query(
+      'select travel_reason, transport_mode from reservation where id = $1',
+      [main.reservationId],
+    );
+    expect(fnrh[0]).toEqual({ travel_reason: null, transport_mode: null });
+    const { rows: pre } = await owner.query('select 1 from pre_checkin where reservation_id = $1', [
+      main.reservationId,
+    ]);
+    expect(pre).toHaveLength(0);
+
+    expect(await moneyRows(main.reservationId)).toEqual(moneyBefore);
+    expect(await loadKpiDataset(h.headers, h.slug, period, NOW)).toEqual(kpisBefore);
+
+    const audit = await auditOf(h.tenantId, 'guest.anonymized');
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.metadata).toEqual({ guests: 2, reservations: 2, preCheckins: 1 });
+    expectNoPersonalData(audit);
+
+    // De novo: o hóspede da reserva já foi anonimizado.
+    await expect(
+      anonymizeGuests(
+        h.headers,
+        h.slug,
+        { reservationId: main.reservationId, guestIds: [], confirmName: ANONYMIZED_NAME },
+        NOW,
+      ),
+    ).rejects.toThrow(/anonimizad/);
+  });
+});
+
+describe('rota do JSON (dados/route.ts)', () => {
+  const call = (h: Hotel, code: string, query = '') =>
+    exportRoute(
+      new Request(`http://localhost/${h.slug}/reservas/${code}/dados${query}`, {
+        headers: requestHeaders,
+      }),
+      { params: Promise.resolve({ tenantSlug: h.slug, code }) },
+    );
+
+  it('sem sessão → volta para o login, sem dados', async () => {
+    const h = await hotel('route-anon');
+    const r = await fullReservation(h);
+    requestHeaders = new Headers();
+    const res = await call(h, r.code);
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toMatch(/^\/entrar\?next=/);
+    expectNoPersonalData(await res.text());
+  });
+
+  it('sem guests.export_delete → 403 sem corpo com dados', async () => {
+    const h = await hotel('route-perm');
+    const r = await fullReservation(h);
+    for (const headers of [h.desk, h.cleaning]) {
+      requestHeaders = headers;
+      const res = await call(h, r.code);
+      expect(res.status).toBe(403);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expectNoPersonalData(await res.text());
+    }
+    expect(await auditOf(h.tenantId, 'guest.exported')).toHaveLength(0);
+  });
+
+  it('dono baixa o JSON como anexo, sem cache, com os marcados', async () => {
+    const h = await hotel('route-ok');
+    const r = await fullReservation(h);
+    const related = await reservation(h, { name: 'Ana', email: EMAIL }, 'CANCELLED');
+    requestHeaders = h.headers;
+    const res = await call(h, r.code.toLowerCase(), `?guest=${related.guestId}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-disposition')).toMatch(/^attachment; filename="/);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('content-type')).toContain('application/json');
+    const body = (await res.json()) as { guests: { personal: { cpf: string | null } }[] };
+    expect(body.guests).toHaveLength(2);
+    expect(body.guests.map((g) => g.personal.cpf)).toContain(CPF);
+  });
+
+  it('código desconhecido ou hóspede de outro hotel → 404', async () => {
+    const h = await hotel('route-404');
+    const other = await hotel('route-404-b');
+    const r = await fullReservation(h);
+    const theirs = await reservation(other, { name: 'Carla' });
+    requestHeaders = h.headers;
+    expect((await call(h, 'ZZZZZZ')).status).toBe(404);
+    const res = await call(h, r.code, `?guest=${theirs.guestId}`);
+    expect(res.status).toBe(404);
+    expectNoPersonalData(await res.text());
+  });
+});
+
+describe('versão para imprimir (dados/imprimir/page.tsx)', () => {
+  const render = (h: Hotel, code: string) =>
+    PrintPage({
+      params: Promise.resolve({ tenantSlug: h.slug, code }),
+      searchParams: Promise.resolve({}),
+    } as Parameters<typeof PrintPage>[0]);
+
+  it('recusa sem a permissão e sem sessão', async () => {
+    const h = await hotel('print');
+    const r = await fullReservation(h);
+    requestHeaders = h.desk;
+    expect(await digestOf(() => render(h, r.code))).toBe('NEXT_HTTP_ERROR_FALLBACK;403');
+    requestHeaders = new Headers();
+    expect(await digestOf(() => render(h, r.code))).toMatch(/^NEXT_REDIRECT;.*;\/entrar\?next=/);
+    expect(await auditOf(h.tenantId, 'guest.exported')).toHaveLength(0);
+  });
+
+  it('o dono vê a página e a exportação fica auditada', async () => {
+    const h = await hotel('print-ok');
+    const r = await fullReservation(h);
+    requestHeaders = h.headers;
+    expect(await render(h, r.code)).toBeTruthy();
+    const audit = await auditOf(h.tenantId, 'guest.exported');
+    expect(audit.map((a) => a.metadata)).toEqual([{ guests: 1, reservations: 1, format: 'print' }]);
+  });
+});
+
+describe('anonymizeGuestsAction', () => {
+  function form(reservationId: string, confirmName: string, guestIds: string[] = []) {
+    const f = new FormData();
+    f.set('reservationId', reservationId);
+    f.set('confirmName', confirmName);
+    for (const id of guestIds) f.append('guestId', id);
+    return f;
+  }
+
+  it('nome errado vira erro no campo; reserva ativa explica; certo apaga', async () => {
+    const h = await hotel('action');
+    const r = await reservation(h, { name: 'Ana Lima', email: EMAIL }, 'CHECKED_OUT');
+    const active = await reservation(h, { name: 'Ana Lima', email: EMAIL }, 'CONFIRMED');
+    requestHeaders = h.headers;
+
+    const wrong = await anonymizeGuestsAction(h.slug, null, form(r.reservationId, 'Ana'));
+    expect(wrong).toMatchObject({ ok: false, fieldErrors: { confirmName: expect.any(String) } });
+
+    const blocked = await anonymizeGuestsAction(
+      h.slug,
+      null,
+      form(r.reservationId, 'Ana Lima', [active.guestId]),
+    );
+    expect(blocked).toMatchObject({ ok: false });
+    expect((blocked as { error: string }).error).toContain(active.code);
+
+    const ok = await anonymizeGuestsAction(h.slug, null, form(r.reservationId, 'ana lima'));
+    expect(ok).toMatchObject({ ok: true });
+    expect((await guestRow(r.guestId)).name).toBe(ANONYMIZED_NAME);
+    expect((await guestRow(active.guestId)).name).toBe('Ana Lima');
+  });
+});

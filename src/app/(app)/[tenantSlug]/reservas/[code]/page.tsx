@@ -12,6 +12,7 @@ import { formatBRL } from '@/lib/money';
 import { formatPhone } from '@/lib/phone';
 import { getFicha } from '@/modules/guests/ficha';
 import { countryOptions } from '@/modules/guests/fnrh-domains';
+import { relatedGuests } from '@/modules/guests/lgpd';
 import { getReservationFolio, type ReservationFolio } from '@/modules/reservations/folio';
 import { refundMethodFor } from '@/modules/reservations/payment-methods';
 import { previewCancellation } from '@/modules/reservations/refunds';
@@ -26,6 +27,7 @@ import { fichaIncompleteText } from '../_lib/messages';
 import { describePolicy } from '../_lib/policy-text';
 import { ChargesSection } from './charges-section';
 import { FolioActions } from './folio-actions';
+import { GuestDataMenu } from './guest-data-menu';
 import { GuestFicha } from './guest-ficha-form';
 import { PaymentLinkCard } from './payment-link-card';
 import { PrecheckinCard } from './precheckin-card';
@@ -70,6 +72,10 @@ export default async function ReservationFolioPage({
   const fichaMissing = ficha.status.missing.length;
   const canWrite = can(ctx.role, 'reservations.write');
   const canApprove = can(ctx.role, 'refunds.approve');
+  // LGPD (Dono e Gerente): outras reservas possivelmente da mesma pessoa.
+  const related = can(ctx.role, 'guests.export_delete')
+    ? await relatedGuests(await headers(), tenantSlug, folio.id)
+    : null;
   const methodsFor = (amount: number) => ({
     defaultMethod: refundMethodFor(folio.payments, amount, folio.mpRefundable),
     options: refundMethodOptions(amount, folio.mpRefundable),
@@ -370,6 +376,17 @@ export default async function ReservationFolioPage({
                 }
               />
             )}
+            {related ? (
+              <GuestDataMenu
+                tenantSlug={tenantSlug}
+                code={folio.code}
+                reservationId={folio.id}
+                guestName={folio.guest.name}
+                status={folio.status}
+                anonymized={ficha.anonymized}
+                related={related}
+              />
+            ) : null}
           </section>
           <section aria-labelledby="politica" className="flex flex-col gap-3">
             <h2 id="politica" className="text-xl font-semibold tracking-tight">

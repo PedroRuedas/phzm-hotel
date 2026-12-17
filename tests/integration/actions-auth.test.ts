@@ -121,6 +121,14 @@ const MODULES = {
     permission: 'refunds.approve',
     denied: 'Só o gerente ou o dono podem aprovar ou recusar reembolsos.',
   },
+  'reservas/[code]/dados': {
+    load: () => import('@/app/(app)/[tenantSlug]/reservas/[code]/dados/actions'),
+    shape: 'result',
+    // Anonimizar dados de hóspede (LGPD) é do dono e do gerente; a Recepção não pode.
+    role: 'front_desk',
+    permission: 'guests.export_delete',
+    denied: 'Só o dono ou o gerente podem exportar ou anonimizar dados de hóspedes.',
+  },
   governanca: {
     load: () => import('@/app/(app)/[tenantSlug]/governanca/actions'),
     shape: 'result',
@@ -235,6 +243,8 @@ function plausibleForm(): FormData {
   form.set('method', 'CASH');
   form.set('expectedAmount', '3000');
   form.set('code', 'ABC234');
+  form.set('confirmName', 'Teste');
+  form.set('guestId', id);
   // Consumo na conta (reservas/[code]/actions.ts).
   form.set('description', 'Água mineral');
   form.set('quantity', '2');
