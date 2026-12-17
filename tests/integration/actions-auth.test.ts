@@ -141,6 +141,7 @@ const FRONT_DESK_ALLOWED = new Set([
   'addFolioItemAction',
   'voidFolioItemAction',
   'saveFichaAction',
+  'issuePrecheckinLinkAction',
 ]);
 
 const TENANT_APP = path.resolve(__dirname, '../../src/app/(app)/[tenantSlug]');

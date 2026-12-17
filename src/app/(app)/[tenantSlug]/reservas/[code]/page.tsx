@@ -28,6 +28,7 @@ import { ChargesSection } from './charges-section';
 import { FolioActions } from './folio-actions';
 import { GuestFicha } from './guest-ficha-form';
 import { PaymentLinkCard } from './payment-link-card';
+import { PrecheckinCard } from './precheckin-card';
 import { creditRefundCeiling } from '@/modules/reservations/refunds';
 
 import { PaymentsSection } from './payments-section';
@@ -339,6 +340,26 @@ export default async function ReservationFolioPage({
               ) : null}
             </ul>
             <GuestFicha tenantSlug={tenantSlug} view={ficha} countries={countryOptions()} />
+            {ficha.anonymized ? null : (
+              <PrecheckinCard
+                tenantSlug={tenantSlug}
+                reservationId={ficha.reservationId}
+                submittedLabel={
+                  ficha.precheckin?.submittedAt
+                    ? dateTimeIn(ficha.precheckin.submittedAt, folio.timezone)
+                    : null
+                }
+                // O link vence no início do dia seguinte: mostra o último minuto em que vale.
+                expiresLabel={
+                  ficha.precheckin && !ficha.precheckin.submittedAt
+                    ? dateTimeIn(
+                        new Date(ficha.precheckin.expiresAt.getTime() - 60_000),
+                        folio.timezone,
+                      )
+                    : null
+                }
+              />
+            )}
           </section>
           <section aria-labelledby="politica" className="flex flex-col gap-3">
             <h2 id="politica" className="text-xl font-semibold tracking-tight">

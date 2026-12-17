@@ -17,6 +17,11 @@ const nextConfig: NextConfig = {
     return [
       { source: '/:path*', headers: securityHeaders },
       { source: '/convite/:path*', headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }] },
+      // O token do pré-check-in é a credencial do link: não vaza para outros sites.
+      {
+        source: '/pre-checkin/:path*',
+        headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
     ];
   },
   // cacheComponents (e partialPrefetching, que depende dele) ficam DESLIGADOS de

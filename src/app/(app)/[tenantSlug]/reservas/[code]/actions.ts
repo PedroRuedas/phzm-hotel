@@ -3,6 +3,7 @@
 import type { ActionResult, ActionState } from '@/lib/action-result';
 import { formatBRL } from '@/lib/money';
 import { saveFicha } from '@/modules/guests/ficha';
+import { issuePrecheckinLink, type PrecheckinLink } from '@/modules/guests/precheckin';
 import { createPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
 import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
 import {
@@ -169,4 +170,15 @@ export async function saveFichaAction(
     at: result.at,
     message: result.value.fields.length > 0 ? 'Ficha do hóspede salva.' : 'Nada mudou na ficha.',
   };
+}
+
+/** Link do pré-check-in (`frontdesk.operate`). Gerar de novo troca o link: o anterior para de valer. */
+export async function issuePrecheckinLinkAction(
+  tenantSlug: string,
+  _prev: Guarded<PrecheckinLink> | null,
+  form: FormData,
+): Promise<Guarded<PrecheckinLink>> {
+  return runFichaAction(tenantSlug, (h) =>
+    issuePrecheckinLink(h, tenantSlug, readReservationId(form)),
+  );
 }

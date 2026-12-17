@@ -1,9 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 
+let requestHeaders = new Headers();
+vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
+
+import { submitPrecheckinAction } from '@/app/pre-checkin/[token]/actions';
 import { createRoomType } from '@/modules/inventory/inventory';
 import {
   PRECHECKIN_CONSENT_VERSION,
@@ -264,7 +268,7 @@ describe('pré-check-in por link', () => {
     const token = tokenOf((await issuePrecheckinLink(h.desk, h.slug, r, NOW)).url);
 
     await expect(submitPrecheckin(token, full, false, ip(), NOW)).rejects.toBeInstanceOf(ZodError);
-    const { cpf: _cpf, ...noCpf } = full;
+    const noCpf = { ...full, cpf: undefined };
     const error = await submitPrecheckin(token, noCpf, true, ip(), NOW).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ZodError);
     expect((error as ZodError).issues.map((i) => i.path[0])).toContain('cpf');
@@ -322,5 +326,46 @@ describe('pré-check-in por link', () => {
     await expect(submitPrecheckin(token, full, true, ip(), NOW)).rejects.toBeInstanceOf(
       RateLimitedError,
     );
+  });
+
+  it('a action pública traduz os erros para o hóspede, em português', async () => {
+    const h = await hotel('action');
+    const r = await reservation(h);
+    const token = tokenOf((await issuePrecheckinLink(h.desk, h.slug, r, NOW)).url);
+    requestHeaders = new Headers({ 'x-real-ip': ip() });
+    const form = () => {
+      const f = new FormData();
+      for (const [key, value] of Object.entries(full)) f.set(key, value);
+      f.set('phone', '(11) 98765-4321');
+      return f;
+    };
+
+    const noConsent = await submitPrecheckinAction(token, null, form());
+    expect(noConsent.ok).toBe(false);
+    expect(!noConsent.ok && noConsent.fieldErrors?.consent).toMatch(/confirme/);
+
+    const missing = form();
+    missing.delete('cpf');
+    missing.set('consent', 'on');
+    const incomplete = await submitPrecheckinAction(token, null, missing);
+    expect(!incomplete.ok && incomplete.fieldErrors?.cpf).toBe('Preencha: CPF.');
+
+    const unknown = await submitPrecheckinAction(
+      randomBytes(32).toString('base64url'),
+      null,
+      (() => {
+        const f = form();
+        f.set('consent', 'on');
+        return f;
+      })(),
+    );
+    expect(!unknown.ok && unknown.error).toMatch(/não vale mais/);
+
+    const okForm = form();
+    okForm.set('consent', 'on');
+    const sent = await submitPrecheckinAction(token, null, okForm);
+    expect(sent.ok).toBe(true);
+    const again = await submitPrecheckinAction(token, null, okForm);
+    expect(!again.ok && again.error).toMatch(/Recebemos sua ficha/);
   });
 });
