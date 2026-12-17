@@ -10,6 +10,7 @@ import { ZodError } from 'zod';
 import { normalizeBrPhone } from '@/lib/phone';
 import {
   type ConfirmDepositInput,
+  LateDepositGuestAnonymizedError,
   LateDepositPastCheckInError,
   LateDepositRoomTakenError,
 } from '@/modules/reservations/deposit';
@@ -104,7 +105,11 @@ export function translateDeskError(
     const fieldErrors = staysWithRoom(roomIds, error.roomId, 'roomId', error.message);
     return { ok: false, at, error: error.message, fieldErrors };
   }
-  if (error instanceof LateDepositRoomTakenError || error instanceof LateDepositPastCheckInError) {
+  if (
+    error instanceof LateDepositRoomTakenError ||
+    error instanceof LateDepositPastCheckInError ||
+    error instanceof LateDepositGuestAnonymizedError
+  ) {
     return { ok: false, at, error: error.message };
   }
   // Mesma resposta do mapa (com o campo oculto que a ficha usa para recarregar a prévia).

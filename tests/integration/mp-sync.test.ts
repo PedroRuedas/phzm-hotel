@@ -311,6 +311,31 @@ describe('syncMpPayment', () => {
     expect(await audits(h.tenantId, 'payment.approved')).toHaveLength(1);
   });
 
+  it('reserva vencida de hóspede anonimizado → ORPHANED, não volta a valer', async () => {
+    const h = await hotel('anonimizado');
+    const { reservation, pix, mpId } = await book(h);
+    await expire(reservation.id);
+    await owner.query(
+      `update guest set name = 'Hóspede anonimizado', anonymized_at = now()
+        where id = (select guest_id from reservation where id = $1)`,
+      [reservation.id],
+    );
+    mp.approve(mpId);
+
+    expect(await syncMpPayment(h.tenantId, mpId, deps())).toBe('ORPHANED');
+    expect((await reservationStatus(reservation.id)).status).toBe('EXPIRED');
+    expect(await activeOccupancies(reservation.id)).toBe(0);
+    expect((await paymentsOf(reservation.id))[0]).toMatchObject({
+      id: pix.id,
+      status: 'APPROVED',
+      orphan: true,
+    });
+    const alert = await audits(h.tenantId, 'payment.orphaned');
+    expect(alert).toHaveLength(1);
+    expect(alert[0]!.metadata).toMatchObject({ alert: true, reason: 'guest_anonymized' });
+    expect(mp.callsTo('refund')).toHaveLength(0);
+  });
+
   it('reserva vencida com o quarto tomado → ORPHANED e a outra reserva fica intacta', async () => {
     const h = await hotel('tomado');
     const { reservation, pix, mpId } = await book(h);

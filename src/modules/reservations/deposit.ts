@@ -50,6 +50,18 @@ export class LateDepositPastCheckInError extends Error {
   }
 }
 
+/**
+ * O sinal chegou depois que a reserva expirou e os dados do hóspede já foram anonimizados
+ * (LGPD): a reserva não volta a valer, com a mesma orientação do sinal tardio.
+ */
+export class LateDepositGuestAnonymizedError extends Error {
+  readonly code = 'LATE_DEPOSIT_GUEST_ANONYMIZED' as const;
+  constructor() {
+    super(`Os dados deste hóspede foram anonimizados. ${LATE_ADVICE}`);
+    this.name = 'LateDepositGuestAnonymizedError';
+  }
+}
+
 export interface ConfirmDepositOptions {
   /** Relógio injetável ("hoje" no fuso do hotel, para o sinal tardio). */
   now?: () => Date;
@@ -124,8 +136,8 @@ export type DepositPayment =
 
 /**
  * Aplica um sinal recebido a uma reserva já travada (`lockReservation`) em `PENDING` ou
- * `EXPIRED`: reocupa os quartos da `EXPIRED` (pode lançar `LateDepositRoomTakenError` ou
- * `LateDepositPastCheckInError`), lança o pagamento novo ou reaproveita o existente (o Pix do
+ * `EXPIRED`: reocupa os quartos da `EXPIRED` (pode lançar `LateDepositRoomTakenError`,
+ * `LateDepositPastCheckInError` ou, com o hóspede anonimizado, `LateDepositGuestAnonymizedError`), lança o pagamento novo ou reaproveita o existente (o Pix do
  * MP não ganha um segundo DEPOSIT), passa a reserva para `CONFIRMED` sem prazo e audita
  * `reservation.deposit_confirmed`. Quem chama decide o que fazer com uma recusa.
  */
@@ -140,6 +152,12 @@ export async function applyDepositApproved(
   const now = (deps.now ?? (() => new Date()))();
   const reactivated = reservation.status === 'EXPIRED';
   if (reactivated) {
+    // Hóspede anonimizado (LGPD) não volta a ter reserva: o Pix tardio é devolvido.
+    const { guest } = await tx.reservation.findUniqueOrThrow({
+      where: { tenantId_id: { tenantId, id: reservation.id } },
+      select: { guest: { select: { anonymizedAt: true } } },
+    });
+    if (guest.anonymizedAt) throw new LateDepositGuestAnonymizedError();
     await reoccupy(tx, tenantId, reservation.id, now);
   }
   let paymentId: string | null;

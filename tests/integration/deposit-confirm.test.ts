@@ -7,6 +7,7 @@ import { createRoomType } from '@/modules/inventory/inventory';
 import { reservationBalance } from '@/modules/reservations/balance';
 import { cancelReservation } from '@/modules/reservations/change';
 import {
+  LateDepositGuestAnonymizedError,
   LateDepositPastCheckInError,
   LateDepositRoomTakenError,
   confirmDeposit,
@@ -322,6 +323,27 @@ describe('confirmDeposit', () => {
     const after = await snapshot(reservationId);
     expect(after.status).toBe('CONFIRMED');
     expect(after.occupancies).toEqual([true, true]);
+  });
+
+  it('EXPIRED de hóspede anonimizado: não volta, LateDepositGuestAnonymizedError e nada muda', async () => {
+    const h = await hotel('anonimizado');
+    const { reservationId } = await pending(h, [await room(h)]);
+    await expire(reservationId);
+    await owner.query(
+      `update guest set name = 'Hóspede anonimizado', anonymized_at = now()
+        where id = (select guest_id from reservation where id = $1)`,
+      [reservationId],
+    );
+    const before = await snapshot(reservationId);
+
+    const attempt = confirmDeposit(h.headers, h.slug, { reservationId, method: 'PIX_MANUAL' });
+    await expect(attempt).rejects.toBeInstanceOf(LateDepositGuestAnonymizedError);
+    await expect(attempt).rejects.toThrow(/Devolva o Pix ao hóspede/);
+    const after = await snapshot(reservationId);
+    expect(after).toEqual(before);
+    expect(after.status).toBe('EXPIRED');
+    expect(after.occupancies).toEqual([false]);
+    expect(await audits(h.tenantId, 'reservation.deposit_confirmed')).toEqual([]);
   });
 
   it('EXPIRED com a entrada já passada: LateDepositPastCheckInError e nada muda', async () => {

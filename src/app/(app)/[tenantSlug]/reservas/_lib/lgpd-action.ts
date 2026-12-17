@@ -26,7 +26,16 @@ function translateLgpdError(error: unknown, at: number): ActionFailure {
   }
   if (error instanceof NotFoundError) return { ok: false, at, error: GONE };
   if (error instanceof ForbiddenError) return { ok: false, at, error: NO_GUEST_DATA_PERMISSION };
-  console.error('lgpd: falha inesperada', error);
+  // Só o tipo do erro: a mensagem ou o objeto podem carregar dado pessoal.
+  const name = error instanceof Error ? error.name : typeof error;
+  const code = (error as { code?: unknown } | null)?.code;
+  console.error(
+    JSON.stringify({
+      event: 'lgpd.unexpected_error',
+      name,
+      ...(code ? { code: String(code) } : {}),
+    }),
+  );
   return { ok: false, at, error: GENERIC };
 }
 

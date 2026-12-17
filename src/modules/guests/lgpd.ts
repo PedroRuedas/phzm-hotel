@@ -90,13 +90,19 @@ export async function relatedGuests(
     if (!r) throw new NotFoundError();
     const { id, email, phone } = r.guest;
     const phones = phone ? unique([phone, normalizeBrPhone(phone) ?? phone]) : [];
-    const or = [
-      ...(email ? [{ email: { equals: email, mode: 'insensitive' as const } }] : []),
-      ...(phones.length > 0 ? [{ phone: { in: phones } }] : []),
-    ];
-    if (or.length === 0) return [];
+    if (!email && phones.length === 0) return [];
+    // `lower(email) = lower($1)` ao pé da letra: o `mode: 'insensitive'` do Prisma vira ILIKE,
+    // em que `_` e `%` do e-mail seriam curingas.
+    const matches = await tx.$queryRaw<{ id: string }[]>`
+      select id from guest
+       where tenant_id = ${tenantId}::uuid
+         and id <> ${id}::uuid
+         and anonymized_at is null
+         and ((${email}::text is not null and lower(email) = lower(${email}::text))
+              or phone = any(${phones}::text[]))`;
+    if (matches.length === 0) return [];
     const rows = await tx.reservation.findMany({
-      where: { tenantId, guest: { id: { not: id }, anonymizedAt: null, OR: or } },
+      where: { tenantId, guestId: { in: matches.map((m) => m.id) } },
       select: {
         code: true,
         status: true,
@@ -170,6 +176,7 @@ export interface GuestExport {
       channel: string;
       createdAt: string;
       total: number;
+      notes: string | null;
       travelReason: string | null;
       transportMode: string | null;
       stays: {
@@ -248,6 +255,7 @@ async function buildExport(
           channel: true,
           createdAt: true,
           total: true,
+          notes: true,
           travelReason: true,
           transportMode: true,
           stays: {
@@ -331,6 +339,7 @@ async function buildExport(
         channel: r.channel,
         createdAt: r.createdAt.toISOString(),
         total: r.total,
+        notes: r.notes,
         travelReason: r.travelReason,
         transportMode: r.transportMode,
         stays: r.stays.map((s) => ({
@@ -512,7 +521,8 @@ export async function anonymizeGuests(
       });
       await tx.reservation.updateMany({
         where: { tenantId, id: { in: reservationIds } },
-        data: { travelReason: null, transportMode: null },
+        // Observações da reserva podem ter dado pessoal; o link público da reserva deixa de valer.
+        data: { travelReason: null, transportMode: null, notes: null, publicToken: null },
       });
       const preCheckins = await tx.preCheckin.deleteMany({
         where: { tenantId, reservationId: { in: reservationIds } },

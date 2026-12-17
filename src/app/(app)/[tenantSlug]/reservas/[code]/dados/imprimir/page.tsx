@@ -182,6 +182,11 @@ export default async function GuestDataPrintPage({
                   Reserva <span className="tabular-nums">{r.code}</span> · {STATUS[r.status].label}{' '}
                   · total <span className="tabular-nums">{formatBRL(r.total)}</span>
                 </h3>
+                {r.notes ? (
+                  <p className="text-sm whitespace-pre-line">
+                    <span className="font-medium">Observações:</span> {r.notes}
+                  </p>
+                ) : null}
                 <ul className="flex flex-col gap-1 text-sm">
                   {r.stays.map((s, j) => (
                     <li key={j}>

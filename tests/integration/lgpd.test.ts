@@ -10,6 +10,7 @@ vi.mock('next/cache', () => ({ revalidatePath: () => undefined }));
 import { anonymizeGuestsAction } from '@/app/(app)/[tenantSlug]/reservas/[code]/dados/actions';
 import { GET as exportRoute } from '@/app/(app)/[tenantSlug]/reservas/[code]/dados/route';
 import PrintPage from '@/app/(app)/[tenantSlug]/reservas/[code]/dados/imprimir/page';
+import { getPublicReservationStatus } from '@/modules/booking/public-reservation-view';
 import { loadKpiDataset } from '@/modules/dashboard/load';
 import { saveFicha } from '@/modules/guests/ficha';
 import {
@@ -292,6 +293,20 @@ describe('relatedGuests', () => {
     });
   });
 
+  it('e-mail com _ ou % é comparado ao pé da letra (sem curinga)', async () => {
+    const h = await hotel('rel-like');
+    const a = await reservation(h, { name: 'John Doe', email: 'john_doe@x.com' });
+    await reservation(h, { name: 'Outro', email: 'johnXdoe@x.com' });
+    const same = await reservation(h, { name: 'John', email: 'JOHN_DOE@X.COM' });
+    // `%` não passa pelo formulário, mas pode estar gravado: entra direto no banco.
+    const pct = await reservation(h, { name: 'Pct', email: 'pct@x.com' });
+    await owner.query(`update guest set email = 'a%b@x.com' where id = $1`, [pct.guestId]);
+    await reservation(h, { name: 'Outro 2', email: 'aZZb@x.com' });
+    const found = await relatedGuests(h.headers, h.slug, a.reservationId);
+    expect(found.map((f) => f.guestId)).toEqual([same.guestId]);
+    expect(await relatedGuests(h.headers, h.slug, pct.reservationId)).toEqual([]);
+  });
+
   it('sem e-mail nem telefone, não há ninguém parecido', async () => {
     const h = await hotel('rel-none');
     const a = await reservation(h, { name: 'Ana Lima' });
@@ -315,6 +330,10 @@ describe('exportGuests', () => {
   it('traz CPF e documento decifrados, consumos sem os estornados e pagamentos sem provedor', async () => {
     const h = await hotel('exp');
     const r = await fullReservation(h);
+    await owner.query(
+      `update reservation set notes = 'Chega tarde, quarto silencioso' where id = $1`,
+      [r.reservationId],
+    );
     const out = await exportGuests(h.headers, h.slug, [r.guestId], NOW);
 
     expect(out.exportedAt).toBe(NOW.toISOString());
@@ -335,6 +354,7 @@ describe('exportGuests', () => {
     const res = g.reservations[0]!;
     expect(res.code).toBe(r.code);
     expect(res.status).toBe('CHECKED_OUT');
+    expect(res.notes).toBe('Chega tarde, quarto silencioso');
     expect(res.stays).toEqual([
       expect.objectContaining({ checkIn: '2034-02-10', checkOut: '2034-02-12' }),
     ]);
@@ -491,6 +511,13 @@ describe('anonymizeGuests', () => {
     const related = await reservation(h, { name: 'Ana', phone: PHONE }, 'CANCELLED');
     const untouched = await reservation(h, { name: 'Ana Lima', email: EMAIL }, 'CHECKED_OUT');
     const period = { from: '2034-02-01', to: '2034-03-01' };
+    const oldToken = randomBytes(32).toString('base64url');
+    await owner.query(
+      `update reservation set notes = 'Chega tarde', public_token = $2 where id = $1`,
+      [main.reservationId, oldToken],
+    );
+    const publicIp = `10.88.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
+    expect(await getPublicReservationStatus(h.slug, oldToken, publicIp)).not.toBeNull();
     const kpisBefore = await loadKpiDataset(h.headers, h.slug, period, NOW);
     const moneyBefore = await moneyRows(main.reservationId);
 
@@ -539,10 +566,16 @@ describe('anonymizeGuests', () => {
     expect((await guestRow(untouched.guestId)).name).toBe('Ana Lima');
 
     const { rows: fnrh } = await owner.query(
-      'select travel_reason, transport_mode from reservation where id = $1',
+      'select travel_reason, transport_mode, notes, public_token from reservation where id = $1',
       [main.reservationId],
     );
-    expect(fnrh[0]).toEqual({ travel_reason: null, transport_mode: null });
+    expect(fnrh[0]).toEqual({
+      travel_reason: null,
+      transport_mode: null,
+      notes: null,
+      public_token: null,
+    });
+    expect(await getPublicReservationStatus(h.slug, oldToken, publicIp)).toBeNull();
     const { rows: pre } = await owner.query('select 1 from pre_checkin where reservation_id = $1', [
       main.reservationId,
     ]);

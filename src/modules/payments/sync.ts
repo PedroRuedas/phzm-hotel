@@ -21,6 +21,7 @@
 import type { PaymentStatus, ReservationStatus } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
 import {
+  LateDepositGuestAnonymizedError,
   LateDepositPastCheckInError,
   LateDepositRoomTakenError,
   applyDepositApproved,
@@ -258,6 +259,9 @@ async function approve(
       }
       if (error instanceof LateDepositPastCheckInError) {
         return orphan(tx, tenantId, reservation, payment, 'past_check_in', ctx.now);
+      }
+      if (error instanceof LateDepositGuestAnonymizedError) {
+        return orphan(tx, tenantId, reservation, payment, 'guest_anonymized', ctx.now);
       }
       throw error;
     }
