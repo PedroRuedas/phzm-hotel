@@ -34,8 +34,6 @@ export function translateHousekeepingError(error: unknown, at: number): ActionFa
   return { ok: false, at, error: GENERIC };
 }
 
-const STATUSES = ['CLEAN', 'DIRTY', 'CLEANING', 'MAINTENANCE'] as const;
-
 /** `roomId`, `to` e, na manutenção, `reason`. Valor desconhecido segue e o Zod do serviço recusa. */
 export function readRoomStatus(form: FormData): SetRoomStatusInput {
   const get = (name: string) => {
@@ -46,7 +44,8 @@ export function readRoomStatus(form: FormData): SetRoomStatusInput {
   const reason = get('reason');
   return {
     roomId: get('roomId'),
-    to: (STATUSES as readonly string[]).includes(to) ? (to as SetRoomStatusInput['to']) : 'DIRTY',
+    // Sem conversão: valor desconhecido chega ao Zod do serviço e é recusado (BAD_ROOM).
+    to: to as SetRoomStatusInput['to'],
     ...(reason ? { reason } : {}),
   };
 }

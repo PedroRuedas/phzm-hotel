@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 
 import { SelectField } from '@/components/form/select-field';
 import { TextField } from '@/components/form/text-field';
+import type { LocalDate } from '@/lib/dates';
 import { formatPhone } from '@/lib/phone';
 import {
   DOCUMENT_TYPES,
@@ -14,6 +15,7 @@ import {
   TRAVEL_REASONS,
 } from '@/modules/guests/fnrh-domains';
 import type { FichaView } from '@/modules/guests/ficha';
+import { isMinorOn } from '@/modules/guests/ficha-rules';
 
 /*
  * Os campos da ficha do hóspede (formato FNRH), iguais para a recepção (folha na reserva) e
@@ -61,12 +63,6 @@ function options(
   empty = 'Escolha',
 ): { value: string; label: string }[] {
   return [{ value: '', label: empty }, ...list.map((o) => ({ value: o.code, label: o.label }))];
-}
-
-/** Menor de 18 anos na chegada (mesma regra de `isMinorOn`, em `ficha-rules.ts`). */
-function minorOn(birth: string, checkIn: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(birth)) return false;
-  return checkIn < `${String(Number(birth.slice(0, 4)) + 18).padStart(4, '0')}${birth.slice(4)}`;
 }
 
 interface City {
@@ -220,7 +216,10 @@ export function FichaFields({
   const [nationality, setNationality] = useState(v.nationalityType);
   const [residence, setResidence] = useState(v.residenceCountry);
   const [birth, setBirth] = useState(v.birthDate);
-  const minor = minorOn(birth, checkIn) || documents.guardianDocument !== null;
+  // Data ainda incompleta não decide nada; completa, a regra é a mesma do serviço.
+  const minor =
+    (/^\d{4}-\d{2}-\d{2}$/.test(birth) && isMinorOn(birth, checkIn as LocalDate)) ||
+    documents.guardianDocument !== null;
   const countryOptions = options(countries);
   const auto = (token: string) => (self ? token : 'off');
 

@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import {
+  readRoomStatus,
+  translateHousekeepingError,
+} from '@/app/(app)/[tenantSlug]/governanca/_lib/housekeeping-action';
 import { housekeepingBoard, setRoomStatus } from '@/modules/housekeeping/status';
 import { createRoomType } from '@/modules/inventory/inventory';
 import { createDeskReservation } from '@/modules/reservations/desk';
@@ -166,6 +170,28 @@ describe('setRoomStatus', () => {
 
     await setRoomStatus(h.cleaning, h.slug, { roomId: room.id, to: 'DIRTY' });
     expect(await statusOf(h, room.id)).toBe('DIRTY');
+  });
+
+  it('status desconhecido no formulário é recusado, não vira Sujo', async () => {
+    const h = await hotel('bogus');
+    const room = await createRoomAsOwner(owner, h.tenantId, h.roomTypeId);
+    // De Manutenção, Sujo seria uma mudança válida: o valor estranho não pode virar Sujo.
+    await owner.query(`update room set housekeeping_status = 'MAINTENANCE' where id = $1`, [
+      room.id,
+    ]);
+    const form = new FormData();
+    form.set('roomId', room.id);
+    form.set('to', 'LIMPANDO_TUDO');
+    const error = await setRoomStatus(h.cleaning, h.slug, readRoomStatus(form)).catch(
+      (e: unknown) => e,
+    );
+    expect(translateHousekeepingError(error, 0)).toEqual({
+      ok: false,
+      at: 0,
+      error: 'Não encontramos esse quarto. Atualize a tela.',
+    });
+    expect(await statusOf(h, room.id)).toBe('MAINTENANCE');
+    expect(await eventsOf(h, room.id)).toHaveLength(0);
   });
 
   it('quarto de outro hotel não existe para quem pede', async () => {

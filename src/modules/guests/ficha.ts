@@ -14,6 +14,7 @@ import { ZodError, z } from 'zod';
 import { fromDbDate, parseLocalDate, toDbDate, type LocalDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
 import { maskCpf } from '@/modules/payments/cpf';
+import { lockReservation } from '@/modules/reservations/shared';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
@@ -24,6 +25,7 @@ import {
   birthAfterCheckIn,
   fichaSchema,
   fichaStatus,
+  NEW_DOCUMENT_NUMBER,
   type FichaData,
   type FichaStatus,
 } from './ficha-rules';
@@ -234,6 +236,12 @@ export async function writeFicha(
       { code: 'custom', path: ['data', 'birthDate'], message: BIRTH_AFTER_CHECK_IN, input: '' },
     ]);
   }
+  // Trocar o tipo e manter o número antigo deixaria um documento que não existe.
+  if (data.documentType && data.documentType !== g.documentType && !data.documentNumber) {
+    throw new ZodError([
+      { code: 'custom', path: ['data', 'documentNumber'], message: NEW_DOCUMENT_NUMBER, input: '' },
+    ]);
+  }
 
   const fields: string[] = [];
   const guestData: Record<string, string | Date | null> = {};
@@ -267,7 +275,12 @@ export async function writeFicha(
   }
 
   if (Object.keys(guestData).length > 0) {
-    await tx.guest.update({ where: { tenantId_id: { tenantId, id: g.id } }, data: guestData });
+    // Só grava hóspede ainda não anonimizado: a LGPD pode ter vencido a corrida desde a leitura.
+    const { count } = await tx.guest.updateMany({
+      where: { tenantId, id: g.id, anonymizedAt: null },
+      data: guestData,
+    });
+    if (count === 0) throw new GuestAnonymizedError();
   }
   if (Object.keys(reservationData).length > 0) {
     await tx.reservation.update({
@@ -290,6 +303,8 @@ export async function saveFicha(
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
   const { reservationId, data } = saveInput.parse(rawInput);
   return withTenant(tenantId, async (tx) => {
+    // A mesma trava da anonimização (LGPD): as duas se enfileiram, nunca se cruzam.
+    await lockReservation(tx, tenantId, reservationId);
     const { guestId, fields } = await writeFicha(tx, tenantId, reservationId, () => data);
     if (fields.length === 0) return { fields };
     await recordAudit(tx, {

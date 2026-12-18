@@ -8,7 +8,7 @@ import { ZodError } from 'zod';
 
 import { normalizeBrPhone } from '@/lib/phone';
 import { GuestAnonymizedError, type SaveFichaInput } from '@/modules/guests/ficha';
-import { BIRTH_AFTER_CHECK_IN } from '@/modules/guests/ficha-rules';
+import { BIRTH_AFTER_CHECK_IN, NEW_DOCUMENT_NUMBER } from '@/modules/guests/ficha-rules';
 import { PrecheckinClosedError } from '@/modules/guests/precheckin';
 
 import { type ActionFailure, type Guarded, runMemberAction } from '../../_lib/member-action';
@@ -57,8 +57,8 @@ function translateFichaError(error: unknown, at: number): ActionFailure {
     for (const issue of error.issues) {
       // Caminho do serviço: ['data', campo].
       const key = String(issue.path[0] === 'data' ? issue.path[1] : issue.path[0]);
-      const message =
-        issue.message === BIRTH_AFTER_CHECK_IN ? issue.message : FICHA_FIELD_MESSAGES[key as Field];
+      const own = issue.message === BIRTH_AFTER_CHECK_IN || issue.message === NEW_DOCUMENT_NUMBER;
+      const message = own ? issue.message : FICHA_FIELD_MESSAGES[key as Field];
       if (message) fieldErrors[key] ??= message;
     }
     if (Object.keys(fieldErrors).length > 0) {

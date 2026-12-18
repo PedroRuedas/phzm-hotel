@@ -5,12 +5,19 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 
 import { createRoomType } from '@/modules/inventory/inventory';
-import { getFicha, saveFicha } from '@/modules/guests/ficha';
+import {
+  GuestAnonymizedError,
+  fichaSchema,
+  getFicha,
+  saveFicha,
+  writeFicha,
+} from '@/modules/guests/ficha';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 import { db } from '@/server/db/client';
+import { withTenant, type TenantTx } from '@/server/db/tenant';
 import { openSecret } from '@/server/security/secrets';
 
 import { signInHeaders } from '../setup/auth';
@@ -223,6 +230,102 @@ describe('ficha do hóspede', () => {
     );
     expect(rows[0]!.n).toBe(1);
     expect(openSecret(rows[0]!.doc!)).toBe(PASSPORT);
+  });
+
+  it('trocar o tipo do documento sem o número novo é recusado e nada muda', async () => {
+    const h = await hotel('doctype');
+    const { reservationId } = await reservation(h);
+    await saveFicha(h.desk, h.slug, { reservationId, data: full });
+    const swap = { ...full, cpf: undefined, documentType: 'DNI', documentNumber: undefined };
+    const error = await saveFicha(h.desk, h.slug, { reservationId, data: swap }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ZodError);
+    expect((error as ZodError).issues).toEqual([
+      expect.objectContaining({
+        path: ['data', 'documentNumber'],
+        message: 'Informe o número do novo documento.',
+      }),
+    ]);
+    const { rows } = await owner.query<{ type: string; doc: string }>(
+      `select g.document_type as type, g.document_number_enc as doc
+         from reservation r join guest g on g.id = r.guest_id where r.id = $1`,
+      [reservationId],
+    );
+    expect(rows[0]!.type).toBe('PASSAPORTE');
+    expect(openSecret(rows[0]!.doc)).toBe(PASSPORT);
+    // Com o número novo, a troca passa.
+    await saveFicha(h.desk, h.slug, {
+      reservationId,
+      data: { ...swap, documentNumber: 'X998877' },
+    });
+  });
+
+  it('anonimização que chega no meio da gravação vence: o hóspede não é regravado', async () => {
+    const h = await hotel('race');
+    const { reservationId } = await reservation(h);
+    const { rows } = await owner.query<{ id: string }>(
+      'select guest_id as id from reservation where id = $1',
+      [reservationId],
+    );
+    const guestId = rows[0]!.id;
+    // A ficha já foi lida (sem anonimização); a LGPD anonimiza antes da escrita do hóspede.
+    const anonymizeFirst = (tx: TenantTx): TenantTx =>
+      new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop !== 'guest') return Reflect.get(target, prop, receiver);
+          const guest = target.guest;
+          const before =
+            <A extends unknown[], R>(write: (...args: A) => R) =>
+            async (...args: A) => {
+              await owner.query(
+                `update guest set anonymized_at = now(), name = 'Anonimizado' where id = $1`,
+                [guestId],
+              );
+              return write(...args);
+            };
+          return new Proxy(guest, {
+            get(g, key, r) {
+              const value = Reflect.get(g, key, r) as unknown;
+              if ((key === 'update' || key === 'updateMany') && typeof value === 'function') {
+                return before((value as (...a: unknown[]) => unknown).bind(g));
+              }
+              return value;
+            },
+          });
+        },
+      });
+    await expect(
+      withTenant(h.tenantId, (tx) =>
+        writeFicha(anonymizeFirst(tx), h.tenantId, reservationId, () => fichaSchema.parse(full)),
+      ),
+    ).rejects.toBeInstanceOf(GuestAnonymizedError);
+    const after = await owner.query<{ name: string; anonymized: boolean; doc: string | null }>(
+      `select name, anonymized_at is not null as anonymized, document_number_enc as doc
+         from guest where id = $1`,
+      [guestId],
+    );
+    expect(after.rows[0]).toEqual({ name: 'Anonimizado', anonymized: true, doc: null });
+  });
+
+  it('a recepção não grava a ficha de hóspede anonimizado', async () => {
+    const h = await hotel('anon');
+    const { reservationId } = await reservation(h);
+    await owner.query(
+      `update guest set anonymized_at = now(), name = 'Anonimizado'
+        where id = (select guest_id from reservation where id = $1)`,
+      [reservationId],
+    );
+    await expect(saveFicha(h.desk, h.slug, { reservationId, data: full })).rejects.toBeInstanceOf(
+      GuestAnonymizedError,
+    );
+    const { rows } = await owner.query<{ name: string; n: number }>(
+      `select g.name, (select count(*)::int from audit_log where tenant_id = $2
+                         and action = 'guest.ficha_updated') as n
+         from reservation r join guest g on g.id = r.guest_id where r.id = $1`,
+      [reservationId, h.tenantId],
+    );
+    expect(rows[0]).toEqual({ name: 'Anonimizado', n: 0 });
   });
 
   it('estrangeiro sem CPF fica com a ficha completa', async () => {

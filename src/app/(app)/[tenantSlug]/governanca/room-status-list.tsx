@@ -99,7 +99,10 @@ export function RoomStatusList({
                     status={status}
                     busy={pending}
                     onChange={(to) => change(room, to)}
-                    onMaintenance={() => setMaintenanceFor(room)}
+                    onMaintenance={() => {
+                      setError(null);
+                      setMaintenanceFor(room);
+                    }}
                   />
                 ))}
               </ul>
@@ -130,6 +133,7 @@ export function RoomStatusList({
           canBlockOnMap={canBlockOnMap}
           tenantSlug={tenantSlug}
           busy={pending}
+          error={error}
           onClose={() => setMaintenanceFor(null)}
           onConfirm={async (reason) => {
             if (await change(maintenanceFor, 'MAINTENANCE', reason)) setMaintenanceFor(null);
@@ -213,6 +217,7 @@ function MaintenanceDialog({
   canBlockOnMap,
   tenantSlug,
   busy,
+  error,
   onClose,
   onConfirm,
 }: {
@@ -220,6 +225,8 @@ function MaintenanceDialog({
   canBlockOnMap: boolean;
   tenantSlug: string;
   busy: boolean;
+  /** Erro da última tentativa: dentro do diálogo, senão o toque parece não ter feito nada. */
+  error: string | null;
   onClose: () => void;
   onConfirm: (reason: string) => void;
 }) {
@@ -253,6 +260,9 @@ function MaintenanceDialog({
               onChange={(event) => setReason(event.target.value)}
             />
           </div>
+          <p role="alert" className="text-sm text-destructive empty:hidden">
+            {error}
+          </p>
           <div className="flex flex-col gap-2 sm:flex-row-reverse">
             <Button type="submit" disabled={!valid || busy}>
               Marcar em manutenção

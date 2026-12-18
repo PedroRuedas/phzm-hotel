@@ -70,6 +70,9 @@ const birthDate = optional(
 
 export const BIRTH_AFTER_CHECK_IN = 'A data de nascimento é depois da chegada. Confira.';
 
+/** Tipo de documento trocado sem o número novo (o serviço recusa no campo do número). */
+export const NEW_DOCUMENT_NUMBER = 'Informe o número do novo documento.';
+
 /** Nascido depois da chegada: engano de digitação. */
 export function birthAfterCheckIn(birth: string | null | undefined, checkIn: LocalDate): boolean {
   return Boolean(birth && birth > checkIn);
