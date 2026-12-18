@@ -127,9 +127,8 @@ vender: o primeiro hotel pagante precisa de cadastro, de onboarding e de um jeit
   o contexto do painel já o leem. A assinatura fica numa tabela nova, `Subscription`, com um registro
   por hotel. Os pagamentos ficam em `SubscriptionPayment`.
 - **Cliente MP.** O Mercado Pago da plataforma usa o mesmo `MpClient` da Fase 3B, com o token da
-  plataforma. Com `MP_FAKE=1`, ou sem token, o cliente falso responde, como já acontece no E2E.
-- **Leitura entre hotéis.** O job diário roda como dono do banco (`DATABASE_URL_OWNER`), como os
-  outros jobs que varrem todos os hotéis. Ele só lê e grava assinatura e status.
+  plataforma. O cliente falso só responde com `MP_FAKE=1` (regra atual de `getMpClient`). Sem `MP_PLATFORM_ACCESS_TOKEN` e fora do modo falso, a página usa a confirmação manual (§5.4). O cliente da plataforma não exige `MP_CLIENT_ID`/`MP_CLIENT_SECRET` (§10, D2).
+- **Leitura entre hotéis.** O job diário usa o dono do banco só para listar os ids dos hotéis, como `sweep.ts` e `ical-sync.ts`. O trabalho em cada hotel roda em `withTenant` (§10, D9).
 
 ## 4. Abordagens consideradas
 
@@ -392,3 +391,89 @@ A administração da plataforma fica fora dos papéis do hotel (§5.5).
 - O layout da página "Assinatura" e dos cartões de preço, seguindo o painel atual.
 - Detalhes do Dockerfile (cache do pnpm, `output: 'standalone'` se ajudar), desde que os dois alvos
   subam e o healthcheck responda.
+
+## 10. Decisões depois da revisão do construtor (prevalecem sobre o texto acima)
+
+Todas são 🟡 e foram tomadas por delegação em 2026-12-18.
+
+- **D1. CPF/CNPJ do pagador.**
+  - A página "Assinatura" pede o "CPF ou CNPJ do responsável pela cobrança" antes do primeiro "Gerar Pix".
+  - O documento é validado (dígitos verificadores) e guardado cifrado com `sealSecret` em `Subscription.billingDocumentEnc`, com o tipo em `billingDocumentType` (`CPF`/`CNPJ`). Pode ser trocado depois.
+  - O `CreatePixInput` do cliente MP ganha o tipo de identificação, e o `http-client.ts` envia `identification.type` = `CPF` ou `CNPJ`.
+  - O e-mail do pagador é o do Dono. Nome e sobrenome vêm do nome do Dono.
+- **D2. Cliente da plataforma.**
+  - Uma função nova, `getPlatformMpClient()`, devolve:
+    - o cliente falso com `MP_FAKE=1` (com a mesma trava de `APP_URL` local);
+    - o cliente HTTP com `MP_PLATFORM_ACCESS_TOKEN`;
+    - ou `null` (modo manual).
+  - Não exige as credenciais OAuth.
+  - A varredura (`payments-sweep`) deixa de retornar cedo quando há `MP_PLATFORM_ACCESS_TOKEN`, ou modo falso, e há `SubscriptionPayment` `PENDING`.
+- **D3. E2E.** Não existe rota de teste. O spec do Playwright importa e chama:
+  - `runBillingTick({ now })`, para rodar o job;
+  - uma função de teste que aprova o pagamento pendente (o mesmo `approveSubscriptionPayment`, chamado com a conexão do E2E), para simular o webhook.
+
+  A tela é conferida depois de recarregar.
+- **D4. Modo suspenso é aplicado nos módulos, não no layout.** Substitui a §5.3, parte do painel.
+  - Em `SUSPENDED`, o painel abre todas as abas em **somente leitura**. Não há redirecionamento por caminho.
+  - Uma faixa diz "Assinatura suspensa: o painel está só para consulta. Pague para voltar a usar tudo." e mostra "Pagar agora" para o Dono.
+  - A recusa fica em `requireMembership`, que já lê o hotel. Em `SUSPENDED`, só passam as ações:
+    - `billing.manage`;
+    - `guests.export_delete`;
+    - `team.manage`, para remover acessos;
+    - as ações chamadas com `{ allowWhenSuspended: true }`: check-out, registrar pagamento no balcão, lançar e estornar consumo, e devolver crédito. Assim o hóspede que já está hospedado pode sair e acertar a conta.
+  - O resto recebe `SubscriptionSuspendedError`, com a mensagem "Assinatura suspensa. Só o dono pode reativar, na página Assinatura."
+  - As rotas (`dados/route.ts`) passam pelo mesmo `requireMembership`.
+  - A exportação LGPD continua pela ficha da reserva, que segue legível.
+- **D5. Limite de quartos.**
+  - Durante o `TRIAL`, o limite é o do maior plano (50 + 2), para o hotel montar tudo no teste.
+  - O Dono pode escolher o plano a qualquer momento, sem pagar. A escolha vale para a próxima cobrança.
+  - O limite passa a valer quando o hotel sai do teste.
+  - Se o hotel tem mais quartos ativos que o limite + 2:
+    - a cobrança desse plano é recusada;
+    - criar ou reativar quarto (`createRoom` e `updateRoom` com `active: true`) é recusado.
+  - Contam só os quartos ativos.
+  - Hotel sem registro de `Subscription` (fábricas de teste, hotéis antigos antes do backfill) conta como `TRIAL` com o plano `POUSADA` mensal.
+  - O seed do Líder pode continuar criando quartos direto.
+- **D6. Checklist com cinco itens, sendo quatro obrigatórios.** Substitui a tabela da §5.6.
+  1. **Dados de contato:** `TenantSettings.addressLine` e `whatsappContact` preenchidos. O link leva a Configurações.
+  2. **Quartos e tarifas:** ≥ 1 tipo ativo com preço base > 0 e ≥ 1 quarto ativo.
+  3. **Recebimento:** MP conectado ou `pixKey` cadastrada.
+  4. **Vitrine ligada:** `publicBookingEnabled` = true. O cartão mostra o link da vitrine com "Copiar".
+  5. **Calendários (opcional):** ≥ 1 feed iCal.
+
+  O cartão diz "N de 4". Ele some quando os quatro obrigatórios estão feitos, ou quando o Dono clica em "Esconder".
+- **D7. Pagar no teste não perde dias.** Enquanto o hotel está em `TRIAL`, `periodStart` = maior entre agora e `trialEndsAt`. Nos outros estados, a regra continua a da §5.2.
+- **D8. Status recalculado das datas.** Substitui a §5.2, parte do `subscriptionState`.
+  - `subscriptionState(now, { trialEndsAt, currentPeriodEnd }, tz)` recalcula o status do zero, a partir de `paidUntil` = `currentPeriodEnd ?? trialEndsAt`:
+    - antes do vencimento, o status é `TRIAL` (se nunca pagou) ou `ACTIVE`;
+    - depois, os dias de atraso decidem entre `PAST_DUE`, `RESTRICTED` e `SUSPENDED`.
+  - "Estender teste" e o pagamento só mudam as datas, e o status é recalculado na hora. Por isso o hotel pode voltar a `TRIAL`.
+  - O campo `pastDueSince` sai do desenho.
+  - O job roda para todos os hotéis e só grava quando o status calculado difere do atual.
+- **D9. Banco do administrador.**
+  - O serviço web continua sem a credencial de dono.
+  - A lista do admin usa uma função `SECURITY DEFINER` `platform_subscription_overview()`, liberada só para `phzm_app`. Ela devolve, por hotel:
+    - id, slug, nome e status;
+    - fim do teste e do período, e plano;
+    - fundador;
+    - quantidade de quartos ativos;
+    - o último pagamento pendente.
+
+    Não devolve dado pessoal além do nome do hotel.
+  - As ações do admin rodam em `withTenant(tenantId)`, depois de conferir que o e-mail da sessão está em `PLATFORM_ADMIN_EMAILS`.
+  - O webhook da plataforma usa `subscription_payment_lookup(provider_id)`, que devolve tenant e id. Depois disso, roda em `withTenant`.
+- **D10. Líder.**
+  - O seed do Líder cria a assinatura `ACTIVE`, plano `HOTEL`, período de 1 ano a partir da execução, e põe o status em `ACTIVE`.
+  - Os hotéis de demonstração (`db:seed`) continuam em `TRIAL`.
+- **D11. Bordas do restrito e do suspenso.**
+  - **Pix tardio:** em `RESTRICTED`, um Pix tardio que reativa uma reserva expirada é aceito, porque o dinheiro já entrou e a reserva já existia.
+  - **`moveStay`:** é permitido em `RESTRICTED`.
+  - **Pagamento de reservas pendentes:** em `RESTRICTED`, `public-pix` e a página da reserva do hóspede continuam funcionando, para o hóspede pagar o que já reservou.
+  - **iCal no suspenso:** em `SUSPENDED`, a sincronização iCal e a exportação `.ics` continuam, para não causar overbooking nas OTAs.
+  - **Página da reserva no suspenso:** a página da reserva do hóspede continua visível, só para leitura. A vitrine e a busca somem.
+- **D12. Deploy.**
+  - A imagem usa `node:24-slim`, igual ao CI e ao `target: node24` do worker.
+  - O roteiro do Railway inclui o passo `pnpm db:setup`, que cria o papel `phzm_web` e as permissões, antes do primeiro `migrate deploy`.
+- **D13. Cobrança pendente e troca de plano ou ciclo.**
+  - Se já existe um `PENDING` e o Dono escolhe outro plano ou ciclo, o Pix antigo é cancelado (`cancelPayment`, e no banco `CANCELLED`) e um novo é gerado.
+  - Com o mesmo plano e ciclo, o existente é devolvido.
