@@ -125,7 +125,8 @@ async function setup(orphan = false) {
         email: 'hospede@example.com',
         firstName: 'Joana',
         lastName: 'Lima',
-        cpf: '52998224725',
+        documentType: 'CPF',
+        document: '52998224725',
       },
     });
     mp.approve(pix.id);
@@ -414,7 +415,8 @@ describe('estornos do Mercado Pago', () => {
         email: 'hospede@example.com',
         firstName: 'Joana',
         lastName: 'Lima',
-        cpf: '52998224725',
+        documentType: 'CPF',
+        document: '52998224725',
       },
     });
     await owner.query(

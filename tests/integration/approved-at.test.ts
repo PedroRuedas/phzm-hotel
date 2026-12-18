@@ -129,7 +129,8 @@ async function setup(status: string) {
         email: 'hospede@example.com',
         firstName: 'Joana',
         lastName: 'Lima',
-        cpf: '52998224725',
+        documentType: 'CPF',
+        document: '52998224725',
       },
     });
     await owner.query(

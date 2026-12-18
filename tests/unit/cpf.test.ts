@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { isValidCpf, maskCpf, normalizeCpf } from '@/modules/payments/cpf';
+import {
+  isValidCnpj,
+  isValidCpf,
+  maskCpf,
+  normalizeCpf,
+  parseTaxDocument,
+} from '@/modules/payments/cpf';
 
 describe('isValidCpf', () => {
   it('aceita um CPF válido, com ou sem máscara', () => {
@@ -35,5 +41,30 @@ describe('normalizeCpf', () => {
 describe('maskCpf', () => {
   it('mostra só o miolo', () => {
     expect(maskCpf('52998224725')).toBe('***.982.247-**');
+  });
+});
+
+describe('isValidCnpj e parseTaxDocument', () => {
+  it('aceita um CNPJ válido, com ou sem máscara', () => {
+    expect(isValidCnpj('11.222.333/0001-81')).toBe(true);
+    expect(isValidCnpj('11222333000181')).toBe(true);
+  });
+
+  it('recusa dígito errado, repetição, tamanho e letras', () => {
+    expect(isValidCnpj('11.222.333/0001-80')).toBe(false);
+    expect(isValidCnpj('11.222.333/0001-91')).toBe(false);
+    expect(isValidCnpj('11111111111111')).toBe(false);
+    expect(isValidCnpj('1122233300018')).toBe(false);
+    expect(isValidCnpj('11a22333000181')).toBe(false);
+  });
+
+  it('detecta CPF e CNPJ pelo número de dígitos', () => {
+    expect(parseTaxDocument('529.982.247-25')).toEqual({ type: 'CPF', digits: '52998224725' });
+    expect(parseTaxDocument('11.222.333/0001-81')).toEqual({
+      type: 'CNPJ',
+      digits: '11222333000181',
+    });
+    expect(parseTaxDocument('529.982.247-24')).toBeNull();
+    expect(parseTaxDocument('123')).toBeNull();
   });
 });

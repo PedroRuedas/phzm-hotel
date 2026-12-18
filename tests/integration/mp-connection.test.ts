@@ -368,7 +368,13 @@ async function openPix(
       expiresAt: new Date(Date.now() + 35 * 60_000),
       externalReference: paymentId,
       notificationUrl: null,
-      payer: { email: 'h@example.com', firstName: 'H', lastName: 'S', cpf: '52998224725' },
+      payer: {
+        email: 'h@example.com',
+        firstName: 'H',
+        lastName: 'S',
+        documentType: 'CPF',
+        document: '52998224725',
+      },
     });
     mpId = created.id;
   }

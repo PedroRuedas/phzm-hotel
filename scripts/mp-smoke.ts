@@ -29,7 +29,8 @@ async function main(): Promise<void> {
       email: 'comprador.smoke@example.com',
       firstName: 'Teste',
       lastName: 'Smoke',
-      cpf: '52998224725',
+      documentType: 'CPF',
+      document: '52998224725',
     },
   });
   console.log(

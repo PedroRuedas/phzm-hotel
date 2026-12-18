@@ -25,7 +25,13 @@ const pixInput = {
   expiresAt: new Date('2026-12-09T15:30:00.000Z'),
   externalReference: 'pay-1',
   notificationUrl: 'https://hotel.example/api/webhooks/mercadopago/t1',
-  payer: { email: 'a@b.com', firstName: 'Ana', lastName: 'Silva', cpf: '52998224725' },
+  payer: {
+    email: 'a@b.com',
+    firstName: 'Ana',
+    lastName: 'Silva',
+    documentType: 'CPF' as const,
+    document: '52998224725',
+  },
 };
 
 const mpPayment = {
@@ -86,6 +92,23 @@ describe('HttpMpClient.createPix', () => {
       qrCodeBase64: 'QkFTRTY0',
     });
     expect(out.dateOfExpiration?.toISOString()).toBe('2026-12-09T15:30:00.000Z');
+  });
+
+  it('envia CNPJ como identification.type CNPJ (assinatura da plataforma)', async () => {
+    await client.createPix(TOKEN, {
+      ...pixInput,
+      payer: { ...pixInput.payer, documentType: 'CNPJ', document: '11222333000181' },
+    });
+    expect(JSON.parse(String(calls[0]!.init.body)).payer.identification).toEqual({
+      type: 'CNPJ',
+      number: '11222333000181',
+    });
+  });
+
+  it('sem credenciais OAuth, a troca de código é recusada sem chamar o MP', async () => {
+    const platform = new HttpMpClient();
+    await expect(platform.refresh('rt')).rejects.toThrow('sem credenciais OAuth');
+    expect(calls).toHaveLength(0);
   });
 
   it('omite notification_url quando for nula', async () => {

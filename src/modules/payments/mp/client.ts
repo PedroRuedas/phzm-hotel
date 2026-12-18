@@ -58,7 +58,15 @@ export type CreatePixInput = {
   expiresAt: Date;
   externalReference: string;
   notificationUrl: string | null;
-  payer: { email: string; firstName: string; lastName: string; cpf: string };
+  payer: {
+    email: string;
+    firstName: string;
+    lastName: string;
+    /** Tipo do documento do pagador: o hóspede paga com CPF; a assinatura, com CPF ou CNPJ. */
+    documentType: 'CPF' | 'CNPJ';
+    /** Só os dígitos. */
+    document: string;
+  };
 };
 
 export interface MpClient {

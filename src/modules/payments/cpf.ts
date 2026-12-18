@@ -25,3 +25,34 @@ export function isValidCpf(raw: string): boolean {
 export function maskCpf(digits: string): string {
   return `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`;
 }
+
+function cnpjDigit(digits: string, length: number): number {
+  // Pesos 5..2 e 9..2 (primeiro dígito) ou 6..2 e 9..2 (segundo), da direita para a esquerda.
+  let sum = 0;
+  let weight = 2;
+  for (let i = length - 1; i >= 0; i--) {
+    sum += Number(digits[i]) * weight;
+    weight = weight === 9 ? 2 : weight + 1;
+  }
+  const rest = sum % 11;
+  return rest < 2 ? 0 : 11 - rest;
+}
+
+/** CNPJ com 14 dígitos, não repetidos, e os dois dígitos verificadores corretos. */
+export function isValidCnpj(raw: string): boolean {
+  if (/[^\d./\-\s]/.test(raw)) return false;
+  const d = raw.replace(/\D/g, '');
+  if (d.length !== 14 || /^(\d)\1{13}$/.test(d)) return false;
+  return cnpjDigit(d, 12) === Number(d[12]) && cnpjDigit(d, 13) === Number(d[13]);
+}
+
+/**
+ * CPF (11 dígitos) ou CNPJ (14), com os dígitos verificadores conferidos. Devolve o tipo e só
+ * os dígitos, ou `null` para qualquer outra entrada.
+ */
+export function parseTaxDocument(raw: string): { type: 'CPF' | 'CNPJ'; digits: string } | null {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 11 && isValidCpf(raw)) return { type: 'CPF', digits };
+  if (digits.length === 14 && isValidCnpj(raw)) return { type: 'CNPJ', digits };
+  return null;
+}

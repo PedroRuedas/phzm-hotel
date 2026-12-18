@@ -11,7 +11,13 @@ const input = {
   expiresAt: new Date('2026-12-09T15:00:00Z'),
   externalReference: 'pay-1',
   notificationUrl: null,
-  payer: { email: 'a@b.com', firstName: 'A', lastName: 'B', cpf: '52998224725' },
+  payer: {
+    email: 'a@b.com',
+    firstName: 'A',
+    lastName: 'B',
+    documentType: 'CPF' as const,
+    document: '52998224725',
+  },
 };
 
 afterEach(() => {

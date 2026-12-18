@@ -118,7 +118,8 @@ async function setup(paidVia: 'CASH' | 'PIX_MP' = 'CASH', status = 'CHECKED_IN')
         email: 'hospede@example.com',
         firstName: 'Joana',
         lastName: 'Lima',
-        cpf: '52998224725',
+        documentType: 'CPF',
+        document: '52998224725',
       },
     });
     mp.approve(pix.id);

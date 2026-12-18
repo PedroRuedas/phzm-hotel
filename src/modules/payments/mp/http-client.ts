@@ -83,7 +83,11 @@ function mapRefund(raw: Json): MpRefund {
  * de erro leva só o código HTTP.
  */
 export class HttpMpClient implements MpClient {
-  constructor(private readonly oauth: { clientId: string; clientSecret: string }) {}
+  /**
+   * `oauth` só é preciso para `exchangeCode` e `refresh` (contas dos hotéis). O cliente da
+   * conta da plataforma (assinatura) chama a API com o próprio token e passa sem ele (D2).
+   */
+  constructor(private readonly oauth?: { clientId: string; clientSecret: string }) {}
 
   private async call(
     method: 'GET' | 'POST' | 'PUT',
@@ -118,6 +122,9 @@ export class HttpMpClient implements MpClient {
   }
 
   private oauthToken(body: Json): Promise<MpTokens> {
+    if (!this.oauth) {
+      return Promise.reject(new Error('Cliente do Mercado Pago sem credenciais OAuth.'));
+    }
     return this.call('POST', '/oauth/token', {
       body: { client_id: this.oauth.clientId, client_secret: this.oauth.clientSecret, ...body },
     }).then(mapTokens);
@@ -156,7 +163,7 @@ export class HttpMpClient implements MpClient {
           email: i.payer.email,
           first_name: i.payer.firstName,
           last_name: i.payer.lastName,
-          identification: { type: 'CPF', number: i.payer.cpf },
+          identification: { type: i.payer.documentType, number: i.payer.document },
         },
       },
     });

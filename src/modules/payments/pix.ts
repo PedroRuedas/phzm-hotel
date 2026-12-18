@@ -259,7 +259,7 @@ export async function ensurePixForReservation(
       description: `Sinal da reserva ${reservation.code}`,
       expiresAt,
       notificationUrl: notificationUrlFor(tenantId, deps.appUrl ?? getEnv().APP_URL),
-      payer: { email, cpf, ...splitName(reservation.guest.name) },
+      payer: { email, documentType: 'CPF', document: cpf, ...splitName(reservation.guest.name) },
     });
   } catch (error) {
     const reason = error instanceof MpError ? error.code : 'UNEXPECTED';
