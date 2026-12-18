@@ -108,10 +108,15 @@ test.beforeEach(async () => {
   icsBody = ics([{ uid: 'reserva-booking-1@canal', start: blockStart, end: blockEnd }]);
 });
 
-async function syncNow(page: Page) {
+/**
+ * `done` precisa ser um texto que só aparece depois DESTA sincronização: na segunda vez,
+ * "Sincronizado agora há pouco." já está na tela e a espera passaria antes de o servidor
+ * terminar.
+ */
+async function syncNow(page: Page, done = 'Sincronizado agora há pouco.') {
   await db.query(`delete from rate_limit_hit where key like 'ical:sync:%'`);
   await page.getByRole('button', { name: 'Sincronizar agora' }).click();
-  await expect(page.getByText('Sincronizado agora há pouco.')).toBeVisible();
+  await expect(page.getByText(done)).toBeVisible();
 }
 
 /** Sem rolagem horizontal e com alvos de toque de 44px nos controles. */
@@ -205,7 +210,7 @@ test('canal vende noite já reservada aqui: conflito em Hoje, reserva intacta', 
     { uid: 'reserva-booking-1@canal', start: blockStart, end: blockEnd },
     { uid: 'reserva-booking-2@canal', start: localIn, end: addDays(localIn, 1) },
   ]);
-  await syncNow(page);
+  await syncNow(page, 'Sincronizado, com 1 conflito: veja o aviso em Hoje.');
 
   await page.goto(`/${SLUG}`);
   const conflicts = page.getByRole('article', { name: /Conflitos de calendário/ });
