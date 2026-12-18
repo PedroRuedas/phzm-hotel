@@ -259,7 +259,8 @@ describe('reserva pelo site num hotel do MP', () => {
       email: 'joana@example.com',
       firstName: 'Joana',
       lastName: 'Lima de Souza',
-      cpf: CPF_DIGITS,
+      documentType: 'CPF',
+      document: CPF_DIGITS,
     });
     // APP_URL dos testes é localhost: sem notification_url.
     expect(sent.notificationUrl).toBeNull();

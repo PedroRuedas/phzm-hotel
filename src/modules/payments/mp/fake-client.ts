@@ -23,11 +23,19 @@ export class FakeMp implements MpClient {
   private readonly pixByKey = new Map<string, MpPayment>();
   private readonly refundByKey = new Map<string, MpRefund>();
   private failures: MpErrorCode[] = [];
-  private seq = 0;
+  private seq: number;
   /** Id MP do vendedor devolvido por `exchangeCode`, `refresh` e `me`. */
   sellerUserId = '900100';
   sellerNickname: string | null = 'HOTEL_TESTE';
   liveMode = false;
+
+  /**
+   * `idBase`: primeiro id menos um. Os ids do pagamento da assinatura são únicos no banco
+   * inteiro (`subscription_payment.provider_payment_id`), então cada teste usa uma faixa própria.
+   */
+  constructor(opts: { idBase?: number } = {}) {
+    this.seq = opts.idBase ?? 0;
+  }
 
   private record(method: keyof MpClient, accessToken: string | null, ...args: unknown[]): void {
     this.calls.push({ method, accessToken, args });

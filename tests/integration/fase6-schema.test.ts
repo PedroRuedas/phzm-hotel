@@ -87,6 +87,8 @@ describe('Fase 6A: assinatura, cobranças, RLS e funções da plataforma', () =>
                 where p.tablename = c.relname and p.policyname = 'tenant_isolation') as policies
          from pg_class c
         where c.relname = any($1) and c.relkind = 'r'
+          -- Só o schema public: o pg-boss do teste do worker cria pgboss.subscription.
+          and c.relnamespace = 'public'::regnamespace
         order by c.relname`,
       [TABLES],
     );
