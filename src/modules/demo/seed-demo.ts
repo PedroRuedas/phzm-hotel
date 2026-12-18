@@ -64,6 +64,7 @@ export async function seedDemo(options: SeedDemoOptions): Promise<SeedDemoResult
   }
 
   const { tenantId } = await registerHotel({
+    acceptTerms: true,
     ownerName: options.ownerName ?? 'Dona da Pousada',
     email,
     password: options.password,

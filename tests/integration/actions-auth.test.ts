@@ -281,6 +281,7 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
     owner = new pg.Client(ownerUrl());
     await owner.connect();
     const { tenantId } = await registerHotel({
+      acceptTerms: true,
       ownerName: 'Helena Prado',
       email: `actions-auth-${safeName}-${tag}@example.com`,
       password: PASSWORD,

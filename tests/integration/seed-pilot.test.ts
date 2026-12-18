@@ -201,6 +201,7 @@ describe('seedPilot com slug de outro dono', () => {
 
   beforeAll(async () => {
     await registerHotel({
+      acceptTerms: true,
       ownerName: 'Outra Dona',
       email: otherEmail,
       password,

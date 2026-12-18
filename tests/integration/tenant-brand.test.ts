@@ -48,6 +48,7 @@ describe('marca por hotel (tenant.brand_key)', () => {
     owner = new pg.Client(ownerUrl());
     await owner.connect();
     ({ tenantId } = await registerHotel({
+      acceptTerms: true,
       ownerName: 'Helena Prado',
       email,
       password: PASSWORD,

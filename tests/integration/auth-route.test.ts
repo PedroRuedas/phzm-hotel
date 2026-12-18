@@ -28,6 +28,7 @@ describe('auth HTTP surface', () => {
     const auth = getAuth();
     await registerHotel(
       {
+        acceptTerms: true,
         ownerName: 'Ana Dona',
         email: 'ana@example.com',
         password: 'senha-super-segura',
@@ -59,6 +60,7 @@ describe('auth HTTP surface', () => {
     const auth = getAuth();
     const password = 'senha-super-segura';
     const hotel = await registerHotel({
+      acceptTerms: true,
       ownerName: 'Bia Dona',
       email: 'bia@example.com',
       password,
@@ -170,6 +172,7 @@ describe('auth HTTP surface', () => {
   it('allowlisted /get-session returns the signed-in user through the route', async () => {
     const { GET } = await import('@/app/api/auth/[...all]/route');
     await registerHotel({
+      acceptTerms: true,
       ownerName: 'Duda Dona',
       email: 'duda@example.com',
       password: 'senha-super-segura',
@@ -195,6 +198,7 @@ describe('auth HTTP surface', () => {
   it('organization deletion is disabled even server-side (C1 defence in depth)', async () => {
     const auth = getAuth();
     const h = await registerHotel({
+      acceptTerms: true,
       ownerName: 'Cleo Dona',
       email: 'cleo@example.com',
       password: 'senha-super-segura',

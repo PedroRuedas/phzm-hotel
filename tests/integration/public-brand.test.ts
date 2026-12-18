@@ -42,6 +42,7 @@ describe('getPublicBrand (login com a marca do hotel, sem sessão)', () => {
     owner = new pg.Client(ownerUrl());
     await owner.connect();
     await registerHotel({
+      acceptTerms: true,
       ownerName: 'Dono do Líder',
       email,
       password: PASSWORD,

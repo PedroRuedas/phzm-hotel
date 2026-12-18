@@ -57,6 +57,7 @@ afterAll(async () => {
 async function setup(orphan = false) {
   const slug = `refund-mp-${randomUUID().slice(0, 8)}`;
   const { tenantId } = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email: `${slug}@example.com`,
     password: PASSWORD,

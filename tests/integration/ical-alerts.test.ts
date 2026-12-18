@@ -54,6 +54,7 @@ function cal(...events: Array<[uid: string, start: string, end: string]>): strin
 async function hotel(tag: string) {
   const slug = `ical-al-${tag}-${randomUUID().slice(0, 6)}`;
   const { tenantId } = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email: `${slug}@example.com`,
     password: PASSWORD,

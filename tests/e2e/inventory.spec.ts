@@ -59,6 +59,7 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   await page.getByLabel('E-mail').fill(OWNER.email);
   await page.getByLabel('Senha').fill(OWNER.password);
   await page.getByLabel('Nome da pousada').fill(OWNER.hotel);
+  await page.getByRole('checkbox', { name: /Li e aceito/ }).check();
   await page.getByRole('button', { name: 'Criar minha conta' }).click();
   await expect(page).toHaveURL(new RegExp(`/${SLUG}$`));
 

@@ -136,6 +136,7 @@ describe('audit log append-only', () => {
 
   it('registerHotel writes tenant.created', async () => {
     const result = await registerHotel({
+      acceptTerms: true,
       ownerName: 'Maria Souza',
       email: 'audit-hotel@example.com',
       password: 'senha-super-segura',

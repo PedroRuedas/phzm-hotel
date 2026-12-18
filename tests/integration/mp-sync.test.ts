@@ -49,6 +49,7 @@ async function hotel(tag: string, rooms = 1): Promise<Hotel> {
   const suffix = `sync-${tag}-${randomUUID().slice(0, 6)}`;
   const slug = `hotel-${suffix}`;
   const reg = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email: `${suffix}@example.com`,
     password: PASSWORD,

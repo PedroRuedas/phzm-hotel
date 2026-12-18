@@ -43,6 +43,7 @@ afterAll(async () => {
 async function setup(status: string) {
   const slug = `aprov-${randomUUID().slice(0, 8)}`;
   const { tenantId } = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email: `${slug}@example.com`,
     password: PASSWORD,

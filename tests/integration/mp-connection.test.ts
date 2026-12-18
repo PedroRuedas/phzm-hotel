@@ -57,6 +57,7 @@ type Hotel = {
 async function hotel(): Promise<Hotel> {
   const suffix = `mpconn-${randomUUID().slice(0, 8)}`;
   const reg = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Helena Prado',
     email: `${suffix}@example.com`,
     password: PASSWORD,

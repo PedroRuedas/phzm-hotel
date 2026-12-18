@@ -46,6 +46,7 @@ afterAll(async () => {
 async function setup() {
   const slug = `ical-f-${randomUUID().slice(0, 8)}`;
   const { tenantId } = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email: `${slug}@example.com`,
     password: PASSWORD,

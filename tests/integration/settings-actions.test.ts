@@ -72,6 +72,7 @@ beforeAll(async () => {
   await owner.connect();
   const email = `acoes-${tag}@example.com`;
   ({ tenantId } = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Beatriz Lins',
     email,
     password: PASSWORD,

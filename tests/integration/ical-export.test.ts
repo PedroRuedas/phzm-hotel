@@ -52,6 +52,7 @@ const ip = () => `10.9.${Math.floor(Math.random() * 250)}.${Math.floor(Math.rand
 async function setup() {
   const slug = `ical-e-${randomUUID().slice(0, 8)}`;
   const { tenantId } = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email: `${slug}@example.com`,
     password: PASSWORD,

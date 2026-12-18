@@ -47,6 +47,7 @@ async function hotel(tag: string) {
   const email = `tarifas-${tag}@example.com`;
   const slug = `hotel-tarifas-${tag}`;
   const result = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email,
     password: PASSWORD,

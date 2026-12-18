@@ -50,6 +50,7 @@ async function signUp(page: Page, owner: typeof BRANDED): Promise<void> {
   await page.getByLabel('E-mail').fill(owner.email);
   await page.getByLabel('Senha').fill(owner.password);
   await page.getByLabel('Nome da pousada').fill(owner.hotel);
+  await page.getByRole('checkbox', { name: /Li e aceito/ }).check();
   await page.getByRole('button', { name: 'Criar minha conta' }).click();
   await expect(page).toHaveURL(new RegExp(`/${owner.slug}$`));
 }

@@ -84,6 +84,7 @@ export async function seedPilot(
     const hotel =
       existing ??
       (await registerHotel({
+        acceptTerms: true,
         slug: demo.slug,
         email: demo.email,
         password: demo.password,

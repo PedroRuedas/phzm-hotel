@@ -50,6 +50,7 @@ async function hotel(tag: string): Promise<Hotel> {
   const suffix = `sweep-${tag}-${randomUUID().slice(0, 6)}`;
   const slug = `hotel-${suffix}`;
   const reg = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email: `${suffix}@example.com`,
     password: PASSWORD,

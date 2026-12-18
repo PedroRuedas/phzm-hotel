@@ -13,7 +13,7 @@ import { enforceSignUpLimit } from '@/server/auth/attempt-limits';
 import { signInFromAction } from '@/server/auth/sign-in';
 import { RateLimitedError } from '@/server/security/rate-limit';
 
-export type SignupField = 'ownerName' | 'email' | 'password' | 'hotelName' | 'slug';
+export type SignupField = 'ownerName' | 'email' | 'password' | 'hotelName' | 'slug' | 'acceptTerms';
 
 export interface SignupState {
   fieldErrors: Partial<Record<SignupField, string>>;
@@ -26,6 +26,7 @@ const FIELD_MESSAGES: Record<SignupField, string> = {
   password: 'A senha precisa ter de 10 a 128 caracteres.',
   hotelName: 'Informe o nome da pousada (de 2 a 80 letras).',
   slug: 'Use só letras, números e hífens (até 48 caracteres).',
+  acceptTerms: 'Aceite os Termos de uso e a Política de privacidade para criar a conta.',
 };
 
 function text(formData: FormData, name: string): string {
@@ -42,6 +43,7 @@ export async function signupAction(_prev: SignupState, formData: FormData): Prom
     hotelName: text(formData, 'hotelName').trim(),
     // Campo opcional: vazio usa o nome da pousada; digitado, normaliza como a prévia.
     slug: rawSlug ? slugify(rawSlug) || rawSlug : undefined,
+    acceptTerms: formData.get('acceptTerms') === 'on',
   });
 
   if (!parsed.success) {

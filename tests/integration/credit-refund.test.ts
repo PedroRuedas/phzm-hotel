@@ -47,6 +47,7 @@ afterAll(async () => {
 async function setup(paidVia: 'CASH' | 'PIX_MP' = 'CASH', status = 'CHECKED_IN') {
   const slug = `credito-${randomUUID().slice(0, 8)}`;
   const { tenantId } = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email: `${slug}@example.com`,
     password: PASSWORD,

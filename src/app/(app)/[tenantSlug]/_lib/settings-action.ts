@@ -8,6 +8,7 @@ import { ZodError } from 'zod';
 
 import type { ActionResult } from '@/lib/action-result';
 import { InvalidMoneyError, parseBRL } from '@/lib/money';
+import { RoomLimitError } from '@/modules/billing/gates';
 import {
   DuplicateNameError,
   RoomHasFutureStaysError,
@@ -166,6 +167,7 @@ function translate(error: unknown, opts: SettingsActionOptions, at: number): Act
   if (error instanceof RoomHasFutureStaysError) {
     return { ok: false, at, error: ROOM_HAS_FUTURE_STAYS[error.reason] };
   }
+  if (error instanceof RoomLimitError) return { ok: false, at, error: error.message };
   if (error instanceof NotFoundError) return { ok: false, at, error: NOT_FOUND };
   if (error instanceof ForbiddenError) return { ok: false, at, error: NO_PERMISSION };
   console.error('settings action: falha inesperada', error);

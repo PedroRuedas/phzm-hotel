@@ -57,10 +57,25 @@ describe('signupAction', () => {
     form.set('email', email);
     form.set('password', 'senha-forte-123');
     form.set('hotelName', `Pousada ${tag}`);
+    form.set('acceptTerms', 'on');
 
     const target = await redirectTarget(() => signupAction({ fieldErrors: {} }, form));
     expect(target).toBe('/entrar?conta-criada=1');
     const { rows } = await owner.query('select 1 from organization where slug = $1', [slug]);
     expect(rows).toHaveLength(1);
+  });
+
+  it('sem marcar o aceite dos termos devolve o erro no campo e não cria o hotel', async () => {
+    const form = new FormData();
+    form.set('ownerName', 'Clara Menezes');
+    form.set('email', `sem-aceite-${tag}@example.com`);
+    form.set('password', 'senha-forte-123');
+    form.set('hotelName', 'Pousada Sem Aceite');
+    const state = await signupAction({ fieldErrors: {} }, form);
+    expect(state.fieldErrors.acceptTerms).toMatch(/Termos de uso/);
+    const { rows } = await owner.query(
+      "select 1 from organization where slug = 'pousada-sem-aceite'",
+    );
+    expect(rows).toHaveLength(0);
   });
 });

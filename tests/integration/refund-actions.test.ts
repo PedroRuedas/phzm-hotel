@@ -33,6 +33,7 @@ async function setup(tag: string) {
   const suffix = `refact-${tag}-${randomUUID().slice(0, 6)}`;
   const slug = `hotel-${suffix}`;
   const reg = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email: `${suffix}@example.com`,
     password: PASSWORD,

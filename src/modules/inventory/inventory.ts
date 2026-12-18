@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { todayIn, toDbDate } from '@/lib/dates';
 import { definedOnly } from '@/lib/patch';
 import { recordAudit } from '@/modules/audit/audit';
+import { assertRoomCapacity } from '@/modules/billing/gates';
 import { createDefaultRatePlan } from '@/modules/rates/policy';
 import { lockRooms } from '@/modules/reservations/room-lock';
 import { NotFoundError } from '@/server/auth/errors';
@@ -272,6 +273,7 @@ export async function createRoom(
         select: { id: true },
       });
       if (!type) throw new NotFoundError();
+      await assertRoomCapacity(tx, tenantId, 1);
       const created = await tx.room.create({
         data: { ...input, floor: input.floor ?? null, tenantId },
         select: { id: true },
@@ -306,7 +308,7 @@ export async function updateRoom(
       if (active === false || patch.roomTypeId !== undefined) await lockRooms(tx, [id]);
       const current = await tx.room.findFirst({
         where: { id, tenantId },
-        select: { id: true, roomTypeId: true },
+        select: { id: true, roomTypeId: true, active: true },
       });
       if (!current) throw new NotFoundError();
       if (patch.roomTypeId) {
@@ -319,6 +321,7 @@ export async function updateRoom(
       // Estadias futuras prendem o quarto ao tipo vendido (preço, plano, lotação) e ao mapa.
       // Desativar ou trocar o tipo exige movê-las antes; o mesmo tipo é no-op e passa.
       const retype = patch.roomTypeId !== undefined && patch.roomTypeId !== current.roomTypeId;
+      if (active === true && !current.active) await assertRoomCapacity(tx, tenantId, 1);
       if (active === false) await assertNoFutureStays(tx, tenantId, id, 'DEACTIVATE');
       else if (retype) await assertNoFutureStays(tx, tenantId, id, 'RETYPE');
       await tx.room.update({

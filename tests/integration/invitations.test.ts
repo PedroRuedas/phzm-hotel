@@ -36,6 +36,7 @@ beforeEach(() => {
 async function hotel(tag: string) {
   const email = `${tag}@example.com`;
   const result = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email,
     password: PASSWORD,

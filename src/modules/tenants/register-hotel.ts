@@ -3,13 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 import { recordAudit } from '@/modules/audit/audit';
+import { TRIAL_DAYS } from '@/modules/billing/plans';
+import { TERMS_VERSION } from '@/modules/billing/terms';
 import { getAuth } from '@/server/auth/auth';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
 import { isReservedSlug, slugify } from './slug';
 
-const TRIAL_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const registerHotelSchema = z.object({
@@ -24,6 +25,7 @@ export const registerHotelSchema = z.object({
     .max(48)
     .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
     .optional(),
+  acceptTerms: z.literal(true),
 });
 
 export type RegisterHotelInput = z.infer<typeof registerHotelSchema>;
@@ -100,12 +102,28 @@ export async function registerHotel(
           checkOutTime: '11:00',
         },
       });
+      await tx.subscription.create({
+        data: {
+          tenantId: org.id,
+          plan: 'POUSADA',
+          billingCycle: 'MONTHLY',
+          termsVersion: TERMS_VERSION,
+          termsAcceptedAt: now,
+        },
+      });
       await recordAudit(tx, {
         actorUserId: signUp.user.id,
         action: 'tenant.created',
         entity: 'tenant',
         entityId: org.id,
         metadata: { slug },
+      });
+      await recordAudit(tx, {
+        actorUserId: signUp.user.id,
+        action: 'tenant.terms_accepted',
+        entity: 'tenant',
+        entityId: org.id,
+        metadata: { termsVersion: TERMS_VERSION },
       });
     });
     return { userId, tenantId: org.id, slug };

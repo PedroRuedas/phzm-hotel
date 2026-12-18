@@ -27,6 +27,7 @@ test('convite: cria a conta, entra na equipe e vê o menu do seu papel', async (
   await ownerPage.getByLabel('E-mail').fill(ownerEmail);
   await ownerPage.getByLabel('Senha').fill('senha-forte-123');
   await ownerPage.getByLabel('Nome da pousada').fill('Pousada do Convite');
+  await ownerPage.getByRole('checkbox', { name: /Li e aceito/ }).check();
   await ownerPage.getByRole('button', { name: 'Criar minha conta' }).click();
   await expect(ownerPage).toHaveURL(new RegExp(`/${slug}$`));
   await ctx.close();

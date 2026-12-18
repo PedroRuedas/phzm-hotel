@@ -50,6 +50,7 @@ function cal(...events: Array<[uid: string, start: string, end: string, extra?: 
 async function setup() {
   const slug = `ical-s-${randomUUID().slice(0, 8)}`;
   const { tenantId } = await registerHotel({
+    acceptTerms: true,
     ownerName: 'Maria Souza',
     email: `${slug}@example.com`,
     password: PASSWORD,

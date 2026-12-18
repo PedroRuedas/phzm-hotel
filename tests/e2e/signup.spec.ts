@@ -22,6 +22,7 @@ test('cadastro cria o hotel, entra e mostra o shell responsivo', async ({ page }
   await page.getByLabel('E-mail').fill(OWNER.email);
   await page.getByLabel('Senha').fill(OWNER.password);
   await page.getByLabel('Nome da pousada').fill(OWNER.hotel);
+  await page.getByRole('checkbox', { name: /Li e aceito/ }).check();
   // Prévia do endereço gerada ao vivo a partir do nome.
   await expect(page.getByText('phzm.com.br/pousada-agua-viva')).toBeVisible();
   await page.getByRole('button', { name: 'Criar minha conta' }).click();
@@ -51,6 +52,7 @@ test('cadastro repetido mostra erro de e-mail em português', async ({ page }) =
   await page.getByLabel('E-mail').fill(OWNER.email);
   await page.getByLabel('Senha').fill(OWNER.password);
   await page.getByLabel('Nome da pousada').fill('Pousada Outra');
+  await page.getByRole('checkbox', { name: /Li e aceito/ }).check();
   await page.getByRole('button', { name: 'Criar minha conta' }).click();
   await expect(page.getByText('E-mail já cadastrado')).toBeVisible();
 });

@@ -16,6 +16,7 @@ const initialState: SignupState = { fieldErrors: {} };
 export function SignupForm() {
   const [state, formAction, pending] = useActionState(signupAction, initialState);
   // Campos controlados: o reset automático do form (React 19) não apaga o que foi digitado.
+  const [accepted, setAccepted] = useState(false);
   const [values, setValues] = useState({
     ownerName: '',
     email: '',
@@ -95,6 +96,45 @@ export function SignupForm() {
           }
         />
       </FieldGroup>
+      <div className="flex flex-col gap-1">
+        <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg py-2.5">
+          <input
+            type="checkbox"
+            name="acceptTerms"
+            required
+            checked={accepted}
+            onChange={(event) => setAccepted(event.target.checked)}
+            aria-invalid={errors.acceptTerms ? true : undefined}
+            aria-describedby={errors.acceptTerms ? 'acceptTerms-error' : undefined}
+            className="mt-0.5 size-5 shrink-0 cursor-pointer accent-primary"
+          />
+          <span className="text-[0.9375rem] leading-snug">
+            Li e aceito os{' '}
+            <Link
+              href="/termos"
+              target="_blank"
+              rel="noopener"
+              className="font-medium text-primary underline underline-offset-4"
+            >
+              Termos de uso
+            </Link>{' '}
+            e a{' '}
+            <Link
+              href="/privacidade"
+              target="_blank"
+              rel="noopener"
+              className="font-medium text-primary underline underline-offset-4"
+            >
+              Política de privacidade
+            </Link>
+          </span>
+        </label>
+        {errors.acceptTerms ? (
+          <p id="acceptTerms-error" role="alert" className="text-sm text-destructive">
+            {errors.acceptTerms}
+          </p>
+        ) : null}
+      </div>
       <div className="flex flex-col gap-4">
         <SubmitButton
           pending={pending}

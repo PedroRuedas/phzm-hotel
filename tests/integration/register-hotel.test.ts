@@ -2,6 +2,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 
+import { TERMS_VERSION } from '@/modules/billing/terms';
 import { EmailTakenError, SlugTakenError, registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
@@ -29,6 +30,7 @@ function input(tag: string, extra: Record<string, unknown> = {}) {
     email: `${tag}@example.com`,
     password: 'senha-super-segura',
     hotelName: `Pousada ${tag}`,
+    acceptTerms: true as const,
     ...extra,
   };
 }
@@ -84,6 +86,29 @@ describe('registerHotel', () => {
     const data = input('sete', { slug: 'api' });
     await expect(registerHotel(data, deps)).rejects.toBeInstanceOf(SlugTakenError);
     expect(await db.user.count({ where: { email: data.email } })).toBe(0);
+  });
+
+  it('sem aceitar os termos → ZodError no campo acceptTerms', async () => {
+    const data = input('sem-termos', { acceptTerms: false });
+    const error = await registerHotel(data as never, deps).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ZodError);
+    expect((error as ZodError).issues[0]?.path).toEqual(['acceptTerms']);
+    expect(await db.user.count({ where: { email: data.email } })).toBe(0);
+  });
+
+  it('com aceite cria a assinatura POUSADA mensal com a versão dos termos e audita', async () => {
+    const result = await registerHotel(input('termos', { slug: 'pousada-termos' }), deps);
+    const { sub, audit } = await withTenant(result.tenantId, async (tx) => ({
+      sub: await tx.subscription.findUniqueOrThrow({ where: { tenantId: result.tenantId } }),
+      audit: await tx.auditLog.findFirstOrThrow({
+        where: { tenantId: result.tenantId, action: 'tenant.terms_accepted' },
+      }),
+    }));
+    expect(sub.plan).toBe('POUSADA');
+    expect(sub.billingCycle).toBe('MONTHLY');
+    expect(sub.termsVersion).toBe(TERMS_VERSION);
+    expect(sub.termsAcceptedAt?.toISOString()).toBe(NOW.toISOString());
+    expect(audit.metadata).toEqual({ termsVersion: TERMS_VERSION });
   });
 
   it('invalid input → ZodError', async () => {
