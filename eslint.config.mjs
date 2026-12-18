@@ -65,6 +65,8 @@ const eslintConfig = defineConfig([
     'out/**',
     'build/**',
     'next-env.d.ts',
+    // Cópias de trabalho dos agentes (git worktrees) não fazem parte deste checkout.
+    '.claude/**',
   ]),
 ]);
 
