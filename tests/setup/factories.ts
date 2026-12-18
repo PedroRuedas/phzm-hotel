@@ -57,6 +57,9 @@ export async function deleteTenantAsOwner(owner: pg.Client, id: string): Promise
   await owner.query('delete from room where tenant_id = $1', [id]);
   await owner.query('delete from room_type where tenant_id = $1', [id]);
   await owner.query('delete from audit_log where tenant_id = $1', [id]);
+  // Fase 6A: assinatura do hotel (backfill e cadastro criam a linha).
+  await owner.query('delete from subscription_payment where tenant_id = $1', [id]);
+  await owner.query('delete from subscription where tenant_id = $1', [id]);
   await owner.query('delete from organization where id = $1', [id]);
 }
 

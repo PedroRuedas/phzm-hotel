@@ -157,30 +157,32 @@ model Tenant {
   brandKey     String?      @map("brand_key")
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  organization       Organization        @relation(fields: [id], references: [id], onDelete: Cascade)
-  auditLogs          AuditLog[]
-  roomTypes          RoomType[]
-  rooms              Room[]
-  ratePlans          RatePlan[]
-  priceRules         PriceRule[]
-  holidays           Holiday[]
-  guests             Guest[]
-  reservations       Reservation[]
-  stays              Stay[]
-  blocks             Block[]
-  occupancies        RoomOccupancy[]
-  payments           Payment[]
-  refundRequests     RefundRequest[]
-  settings           TenantSettings?
-  mpConnection       MpConnection?
-  oauthStates        OAuthState[]
-  webhookEvents      WebhookEvent[]
-  icalFeeds          IcalFeed[]
-  icalExports        IcalExportToken[]
-  syncConflicts      SyncConflict[]
-  folioItems         FolioItem[]
-  housekeepingEvents HousekeepingEvent[]
-  preCheckins        PreCheckin[]
+  organization         Organization          @relation(fields: [id], references: [id], onDelete: Cascade)
+  auditLogs            AuditLog[]
+  roomTypes            RoomType[]
+  rooms                Room[]
+  ratePlans            RatePlan[]
+  priceRules           PriceRule[]
+  holidays             Holiday[]
+  guests               Guest[]
+  reservations         Reservation[]
+  stays                Stay[]
+  blocks               Block[]
+  occupancies          RoomOccupancy[]
+  payments             Payment[]
+  refundRequests       RefundRequest[]
+  settings             TenantSettings?
+  mpConnection         MpConnection?
+  oauthStates          OAuthState[]
+  webhookEvents        WebhookEvent[]
+  icalFeeds            IcalFeed[]
+  icalExports          IcalExportToken[]
+  syncConflicts        SyncConflict[]
+  folioItems           FolioItem[]
+  housekeepingEvents   HousekeepingEvent[]
+  preCheckins          PreCheckin[]
+  subscription         Subscription?
+  subscriptionPayments SubscriptionPayment[]
 
   @@map("tenant")
 }
@@ -959,4 +961,94 @@ model PreCheckin {
   reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
 
   @@map("pre_checkin")
+}
+
+// ---------------------------------------------------------------------------
+// Fase 6A: assinatura do hotel com a plataforma.
+// ---------------------------------------------------------------------------
+
+enum PlanKey {
+  ESSENCIAL
+  POUSADA
+  HOTEL
+
+  @@map("plan_key")
+}
+
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+
+  @@map("billing_cycle")
+}
+
+enum BillingDocumentType {
+  CPF
+  CNPJ
+
+  @@map("billing_document_type")
+}
+
+enum SubscriptionPaymentMethod {
+  PIX_MP
+  MANUAL
+
+  @@map("subscription_payment_method")
+}
+
+enum SubscriptionPaymentStatus {
+  PENDING
+  APPROVED
+  EXPIRED
+  CANCELLED
+
+  @@map("subscription_payment_status")
+}
+
+/// Uma por hotel. O status continua em `Tenant.status`, recalculado das datas (D8).
+/// `currentPeriodEnd` nulo = nunca pagou (o vencimento é `Tenant.trialEndsAt`).
+model Subscription {
+  tenantId              String               @id @map("tenant_id") @db.Uuid
+  plan                  PlanKey              @default(POUSADA)
+  billingCycle          BillingCycle         @default(MONTHLY) @map("billing_cycle")
+  currentPeriodEnd      DateTime?            @map("current_period_end") @db.Timestamptz(3)
+  founderDiscount       Boolean              @default(false) @map("founder_discount")
+  /// CPF/CNPJ do responsável pela cobrança, cifrado com `sealSecret` (D1). Nunca em log.
+  billingDocumentEnc    String?              @map("billing_document_enc")
+  billingDocumentType   BillingDocumentType? @map("billing_document_type")
+  onboardingDismissedAt DateTime?            @map("onboarding_dismissed_at") @db.Timestamptz(3)
+  termsVersion          String?              @map("terms_version")
+  termsAcceptedAt       DateTime?            @map("terms_accepted_at") @db.Timestamptz(3)
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@map("subscription")
+}
+
+/// Cobrança da assinatura (Pix na conta MP da plataforma, ou confirmação manual).
+/// No máximo um PENDING por hotel: índice único parcial criado na migração (fora do Prisma).
+model SubscriptionPayment {
+  id                String                    @id @default(uuid()) @db.Uuid
+  tenantId          String                    @map("tenant_id") @db.Uuid
+  plan              PlanKey
+  billingCycle      BillingCycle              @map("billing_cycle")
+  /// Centavos.
+  amount            Int
+  periodStart       DateTime?                 @map("period_start") @db.Timestamptz(3)
+  periodEnd         DateTime?                 @map("period_end") @db.Timestamptz(3)
+  method            SubscriptionPaymentMethod
+  status            SubscriptionPaymentStatus @default(PENDING)
+  providerPaymentId String?                   @unique @map("provider_payment_id")
+  qrCode            String?                   @map("qr_code")
+  qrCodeBase64      String?                   @map("qr_code_base64")
+  expiresAt         DateTime?                 @map("expires_at") @db.Timestamptz(3)
+  approvedAt        DateTime?                 @map("approved_at") @db.Timestamptz(3)
+  createdAt         DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, createdAt])
+  @@map("subscription_payment")
 }
