@@ -419,7 +419,7 @@ Todas são 🟡 e foram tomadas por delegação em 2026-12-18.
   - A recusa fica em `requireMembership`, que já lê o hotel. Em `SUSPENDED`, só passam as ações:
     - `billing.manage`;
     - `guests.export_delete`;
-    - `team.manage`, para remover acessos;
+    - `members.manage`, para remover acessos;
     - as ações chamadas com `{ allowWhenSuspended: true }`: check-out, registrar pagamento no balcão, lançar e estornar consumo, e devolver crédito. Assim o hóspede que já está hospedado pode sair e acertar a conta.
   - O resto recebe `SubscriptionSuspendedError`, com a mensagem "Assinatura suspensa. Só o dono pode reativar, na página Assinatura."
   - As rotas (`dados/route.ts`) passam pelo mesmo `requireMembership`.
