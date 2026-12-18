@@ -22,7 +22,11 @@ export function LegalPage({
   return (
     <div className="flex min-h-[100dvh] flex-col">
       <header className="mx-auto flex h-18 w-full max-w-6xl items-center px-4 sm:px-8">
-        <Link href="/" className="rounded-lg" aria-label="Phzm Hotel, início">
+        <Link
+          href="/"
+          className="inline-flex min-h-11 items-center rounded-lg"
+          aria-label="Phzm Hotel, início"
+        >
           <BrandMark />
         </Link>
       </header>
@@ -56,10 +60,16 @@ export function LegalPage({
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 py-8 text-sm text-muted-foreground sm:flex-row sm:justify-between sm:px-8">
           <p>Phzm Hotel, gestão para pousadas e pequenos hotéis.</p>
           <nav aria-label="Documentos legais" className="flex gap-4">
-            <Link href="/termos" className="underline-offset-4 hover:underline">
+            <Link
+              href="/termos"
+              className="inline-flex min-h-11 items-center underline-offset-4 hover:underline"
+            >
               Termos de uso
             </Link>
-            <Link href="/privacidade" className="underline-offset-4 hover:underline">
+            <Link
+              href="/privacidade"
+              className="inline-flex min-h-11 items-center underline-offset-4 hover:underline"
+            >
               Privacidade
             </Link>
           </nav>

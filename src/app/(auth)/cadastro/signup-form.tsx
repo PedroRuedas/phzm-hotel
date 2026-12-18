@@ -113,7 +113,7 @@ export function SignupForm() {
             <Link
               href="/termos"
               target="_blank"
-              rel="noopener"
+              rel="noopener noreferrer"
               className="font-medium text-primary underline underline-offset-4"
             >
               Termos de uso
@@ -122,7 +122,7 @@ export function SignupForm() {
             <Link
               href="/privacidade"
               target="_blank"
-              rel="noopener"
+              rel="noopener noreferrer"
               className="font-medium text-primary underline underline-offset-4"
             >
               Política de privacidade
