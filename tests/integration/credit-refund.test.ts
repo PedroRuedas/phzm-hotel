@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createRoomType } from '@/modules/inventory/inventory';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
@@ -10,6 +10,7 @@ import { createDeskReservation } from '@/modules/reservations/desk';
 import {
   RefundExceedsPaidError,
   creditRefundCeiling,
+  pendingRefundsOf,
   refundCredit,
 } from '@/modules/reservations/refunds';
 import { InvalidTransitionError } from '@/modules/reservations/shared';
@@ -145,8 +146,18 @@ describe('devolver crédito', () => {
     const h = await setup();
     const b = await h.balance();
     expect(b).toMatchObject({ total: 40000, extras: 2000, paid: 50000, balance: -8000 });
-    expect(creditRefundCeiling(b)).toBe(8000);
-    expect(creditRefundCeiling({ total: 100, extras: 0, paid: 50, balance: 50 })).toBe(0);
+    expect(creditRefundCeiling(b, 0)).toBe(8000);
+    expect(creditRefundCeiling(b, 3000)).toBe(5000);
+    expect(creditRefundCeiling(b, 9000)).toBe(0);
+    expect(creditRefundCeiling({ total: 100, extras: 0, paid: 50, balance: 50 }, 0)).toBe(0);
+    expect(
+      pendingRefundsOf([
+        { kind: 'REFUND', status: 'PENDING', amount: 300 },
+        { kind: 'REFUND', status: 'APPROVED', amount: 100 },
+        { kind: 'REFUND', status: 'REJECTED', amount: 50 },
+        { kind: 'DEPOSIT', status: 'PENDING', amount: 700 },
+      ]),
+    ).toBe(300);
   });
 
   it('recusa passar do crédito e não grava nada', async () => {
@@ -231,5 +242,43 @@ describe('devolver crédito', () => {
     );
     expect(rows).toEqual([{ status: 'APPROVED', amount: 8000 }]);
     expect((await h.balance()).balance).toBe(0);
+  });
+
+  it('estorno do MP ainda em processamento já conta: o mesmo crédito não volta duas vezes', async () => {
+    const h = await setup('PIX_MP');
+    const send = h.mp.refund.bind(h.mp);
+    vi.spyOn(h.mp, 'refund').mockImplementationOnce(async (...args) => {
+      const sent = await send(...args);
+      return h.mp.setRefundStatus(sent.id, 'in_process');
+    });
+    await refundCredit(
+      h.headers,
+      h.slug,
+      {
+        reservationId: h.reservationId,
+        amount: 8000,
+        method: 'PIX_MP',
+        sourcePaymentId: h.paymentId,
+      },
+      { mp: h.mp, now: () => NOW },
+    );
+    const refunds = async () =>
+      (
+        await owner.query<{ status: string; amount: number; method: string }>(
+          `select status, amount, method from payment where reservation_id = $1 and kind = 'REFUND'`,
+          [h.reservationId],
+        )
+      ).rows;
+    expect(await refunds()).toEqual([{ status: 'PENDING', amount: 8000, method: 'PIX_MP' }]);
+    await expect(
+      refundCredit(
+        h.headers,
+        h.slug,
+        { reservationId: h.reservationId, amount: 8000, method: 'CASH' },
+        { mp: h.mp, now: () => NOW },
+      ),
+    ).rejects.toBeInstanceOf(RefundExceedsPaidError);
+    expect(await refunds()).toHaveLength(1);
+    expect(await h.audit()).toHaveLength(1);
   });
 });

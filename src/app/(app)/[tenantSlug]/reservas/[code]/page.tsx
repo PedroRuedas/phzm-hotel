@@ -31,7 +31,7 @@ import { GuestDataMenu } from './guest-data-menu';
 import { GuestFicha } from './guest-ficha-form';
 import { PaymentLinkCard } from './payment-link-card';
 import { PrecheckinCard } from './precheckin-card';
-import { creditRefundCeiling } from '@/modules/reservations/refunds';
+import { creditRefundCeiling, pendingRefundsOf } from '@/modules/reservations/refunds';
 
 import { PaymentsSection } from './payments-section';
 import { RefundRequests } from './refund-requests';
@@ -310,7 +310,7 @@ export default async function ReservationFolioPage({
             reservationId={folio.id}
             creditCeiling={
               folio.status === 'CHECKED_IN' || folio.status === 'CHECKED_OUT'
-                ? creditRefundCeiling(folio.balance)
+                ? creditRefundCeiling(folio.balance, pendingRefundsOf(folio.payments))
                 : 0
             }
           />

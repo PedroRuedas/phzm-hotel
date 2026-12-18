@@ -15,7 +15,12 @@
 import { z } from 'zod';
 
 import { Prisma } from '@/generated/prisma/client';
-import type { PaymentMethod, RefundRequestStatus } from '@/generated/prisma/enums';
+import type {
+  PaymentKind,
+  PaymentMethod,
+  PaymentStatus,
+  RefundRequestStatus,
+} from '@/generated/prisma/enums';
 import { fromDbDate, todayIn } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 import { recordAudit } from '@/modules/audit/audit';
@@ -659,9 +664,22 @@ export async function listPendingRefunds(
   });
 }
 
-/** Crédito que pode voltar ao hóspede: o pago além de diárias + consumos (nunca negativo). */
-export function creditRefundCeiling(balance: Balance): number {
-  return Math.max(0, balance.paid - (balance.total + balance.extras));
+/**
+ * Crédito que pode voltar ao hóspede: o pago além de diárias + consumos, menos os estornos
+ * ainda pendentes (o MP em processamento já saiu, só não foi confirmado). Nunca negativo.
+ */
+export function creditRefundCeiling(balance: Balance, pendingRefunds: number): number {
+  return Math.max(0, balance.paid - (balance.total + balance.extras) - pendingRefunds);
+}
+
+/** Σ dos estornos (`REFUND`) ainda `PENDING`, os que o `paid` do saldo não enxerga. */
+export function pendingRefundsOf(
+  payments: ReadonlyArray<{ kind: PaymentKind; status: PaymentStatus; amount: number }>,
+): number {
+  return payments.reduce(
+    (sum, p) => (p.kind === 'REFUND' && p.status === 'PENDING' ? sum + p.amount : sum),
+    0,
+  );
 }
 
 const creditInput = z.object({
@@ -696,9 +714,17 @@ export async function refundCredit(
           'Só dá para devolver crédito de reserva em hospedagem ou encerrada.',
         );
       }
-      const ceiling = creditRefundCeiling(
-        await reservationBalance(tx, tenantId, input.reservationId),
-      );
+      const balance = await reservationBalance(tx, tenantId, input.reservationId);
+      const pending = await tx.payment.aggregate({
+        where: {
+          tenantId,
+          reservationId: input.reservationId,
+          kind: 'REFUND',
+          status: 'PENDING',
+        },
+        _sum: { amount: true },
+      });
+      const ceiling = creditRefundCeiling(balance, pending._sum.amount ?? 0);
       if (input.amount > ceiling) {
         throw new RefundExceedsPaidError(
           input.amount,
