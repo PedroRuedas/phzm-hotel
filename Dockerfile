@@ -6,6 +6,10 @@
 # ───────────── deps: instala as dependências (inclui `prisma generate` do postinstall) ─────────────
 FROM node:24-slim AS deps
 WORKDIR /app
+# O node:slim não traz openssl (os engines do Prisma precisam) nem certificados.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 # A versão do pnpm vem do campo packageManager do package.json.
 RUN corepack enable
 # O postinstall roda `prisma generate`, que lê prisma.config.ts e o schema: entram antes do install.
@@ -32,6 +36,10 @@ RUN DATABASE_URL=postgresql://phzm_web:build@localhost:5432/phzm \
 # ───────────── runtime: base comum, sem root e só com o que precisa para rodar ─────────────
 FROM node:24-slim AS runtime
 WORKDIR /app
+# O schema engine do `prisma migrate deploy` (pre-deploy) precisa de openssl; o TLS do banco, de certificados.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 # node_modules inteiro: o next.config.ts precisa do typescript e o pre-deploy, do CLI do prisma.
