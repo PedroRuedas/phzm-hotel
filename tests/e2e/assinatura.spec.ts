@@ -1,9 +1,8 @@
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+
 import { expect, type Page, test } from '@playwright/test';
 import pg from 'pg';
-
-import { approveSubscriptionPayment } from '@/modules/billing/subscription-sync';
-import { withTenant } from '@/server/db/tenant';
-import { runBillingTick } from '@/worker/jobs/billing-tick';
 
 import { createRoomAsOwner, createRoomTypeAsOwner } from '../setup/factories';
 import { e2eAppUrl, e2eOwnerUrl } from './support/db-urls';
@@ -16,8 +15,28 @@ import { seedOwner } from './support/map-seed';
  * webhook do Mercado Pago não existe aqui. O processo do teste precisa das mesmas conexões do
  * servidor, por isso as variáveis abaixo.
  */
-process.env.DATABASE_URL = e2eAppUrl();
-process.env.DATABASE_URL_OWNER = e2eOwnerUrl();
+const HELPER = path.resolve(__dirname, 'support/billing-helper.ts');
+
+/**
+ * O Playwright não carrega o cliente do Prisma: o job e a aprovação rodam num processo à parte
+ * (`support/billing-helper.ts`), com as conexões do banco do E2E, e respondem em JSON.
+ */
+function runHelper(...args: string[]): Record<string, unknown> {
+  const result = spawnSync(process.execPath, ['--import', 'tsx', HELPER, ...args], {
+    env: {
+      ...process.env,
+      DATABASE_URL: e2eAppUrl(),
+      DATABASE_URL_OWNER: e2eOwnerUrl(),
+      MP_FAKE: '1',
+      APP_URL: 'http://localhost:3100',
+      NODE_ENV: 'test',
+    },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  expect(result.status, `helper ${args.join(' ')}: ${result.stderr}`).toBe(0);
+  return JSON.parse(result.stdout.trim().split('\n').pop()!) as Record<string, unknown>;
+}
 
 const OWNER = {
   name: 'Beatriz Quintela',
@@ -115,7 +134,7 @@ test('do cadastro ao pagamento: teste vencido, faixa, Pix da assinatura e ativa�
   await db.query(`update tenant set trial_ends_at = now() - interval '2 days' where id = $1`, [
     tenantId,
   ]);
-  const tick = await runBillingTick();
+  const tick = runHelper('tick');
   expect(tick.changed).toBeGreaterThanOrEqual(1);
   const status = await db.query<{ status: string }>(`select status from tenant where id = $1`, [
     tenantId,
@@ -144,10 +163,8 @@ test('do cadastro ao pagamento: teste vencido, faixa, Pix da assinatura e ativa�
     [tenantId],
   );
   expect(charge.rows).toHaveLength(1);
-  const outcome = await withTenant(tenantId, (tx) =>
-    approveSubscriptionPayment(tx, tenantId, charge.rows[0]!.id, new Date()),
-  );
-  expect(outcome).toBe('APPROVED');
+  const approved = runHelper('approve', tenantId, charge.rows[0]!.id);
+  expect(approved.outcome).toBe('APPROVED');
 
   await page.goto(`/${SLUG}/assinatura`);
   await expect(page.getByTestId('subscription-status')).toContainText(/Ativa até \d{2}\/\d{2}/);
