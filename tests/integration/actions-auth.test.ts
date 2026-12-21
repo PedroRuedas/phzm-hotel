@@ -106,6 +106,14 @@ const MODULES = {
     permission: 'billing.manage',
     denied: 'Só o dono do hotel pode gerenciar a assinatura.',
   },
+  '(hoje)': {
+    load: () => import('@/app/(app)/[tenantSlug]/(hoje)/actions'),
+    shape: 'result',
+    // Esconder os primeiros passos é de quem gerencia o hotel.
+    role: 'front_desk',
+    permission: 'settings.manage',
+    denied: 'Só o dono ou o gerente podem mexer nos primeiros passos.',
+  },
   mapa: {
     load: () => import('@/app/(app)/[tenantSlug]/mapa/actions'),
     shape: 'result',
@@ -264,7 +272,7 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
   const PASSWORD = 'senha-super-segura';
   const tag = randomUUID().slice(0, 8);
   // `reservas/[code]` vira `reservas-code`: slug e e-mail só aceitam letras, números e hífen.
-  const safeName = name.replace(/[^a-z0-9]+/g, '-').replace(/-$/, '');
+  const safeName = name.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   const slug = `actions-auth-${safeName}-${tag}`;
   let owner: pg.Client;
   const { role, permission, denied } = MODULES[name];
