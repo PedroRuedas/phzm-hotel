@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { BrandMark } from '@/components/brand/brand-mark';
 import { Button } from '@/components/ui/button';
 
+import { Pricing } from './_components/pricing';
+
 export const metadata: Metadata = {
   title: { absolute: 'Phzm Hotel · Gestão para pousadas' },
 };
@@ -24,6 +26,33 @@ const POINTS = [
     icon: MessageCircle,
     title: 'WhatsApp automático',
     body: 'Confirmação, instruções de chegada e lembrete de check-out enviados na hora certa.',
+  },
+] as const;
+
+const FAQ = [
+  {
+    q: 'Preciso de cartão para testar?',
+    a: 'Não. O teste dura 30 dias, com todos os recursos, e você não informa cartão. Depois, a assinatura é paga por Pix.',
+  },
+  {
+    q: 'Como recebo os Pix das reservas?',
+    a: 'Direto na conta Mercado Pago do seu hotel, ou na sua chave Pix, se preferir conferir manualmente. O dinheiro não passa pela Phzm Hotel.',
+  },
+  {
+    q: 'Funciona com Booking e Airbnb?',
+    a: 'Sim, por calendário iCal. Importamos os calendários dos canais e exportamos o seu, e tudo é sincronizado a cada 15 minutos para evitar overbooking.',
+  },
+  {
+    q: 'Meus dados ficam seguros?',
+    a: 'Cada hotel enxerga somente os seus próprios dados: reservas, hóspedes e pagamentos ficam isolados entre os hotéis. Você pode exportar ou anonimizar os dados de um hóspede.',
+  },
+  {
+    q: 'E a ficha FNRH e o WhatsApp?',
+    a: 'O sistema preenche a ficha do hóspede e oferece o pré-check-in por link. O envio automático da ficha ao governo e a integração oficial com o WhatsApp ainda não estão ativos.',
+  },
+  {
+    q: 'Posso cancelar quando quiser?',
+    a: 'Sim. Não há fidelidade: você cancela quando quiser, sem multa.',
   },
 ] as const;
 
@@ -105,12 +134,64 @@ export default function LandingPage() {
             </ul>
           </div>
         </section>
+
+        <section aria-labelledby="precos-titulo" id="precos" className="border-t border-border">
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-4 py-16 sm:px-8 md:py-20">
+            <h2
+              id="precos-titulo"
+              className="max-w-2xl text-3xl font-semibold tracking-tight sm:text-4xl"
+            >
+              Preços
+            </h2>
+            <Pricing />
+          </div>
+        </section>
+
+        <section aria-labelledby="faq-titulo" className="border-t border-border bg-card/70">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-16 sm:px-8 md:py-20">
+            <h2 id="faq-titulo" className="text-3xl font-semibold tracking-tight sm:text-4xl">
+              Perguntas frequentes
+            </h2>
+            <div className="flex flex-col gap-3">
+              {FAQ.map(({ q, a }) => (
+                <details
+                  key={q}
+                  className="group rounded-xl border border-border bg-background px-4"
+                >
+                  <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-3 py-3 text-base font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+                    {q}
+                    <span
+                      aria-hidden="true"
+                      className="text-xl text-muted-foreground transition-transform group-open:rotate-45"
+                    >
+                      +
+                    </span>
+                  </summary>
+                  <p className="pb-4 text-base leading-relaxed text-muted-foreground">{a}</p>
+                </details>
+              ))}
+            </div>
+          </div>
+        </section>
       </main>
 
       <footer className="border-t border-border">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 py-8 text-sm text-muted-foreground sm:flex-row sm:justify-between sm:px-8">
           <p>Phzm Hotel, gestão para pousadas e pequenos hotéis.</p>
-          <p>Feito no Brasil.</p>
+          <nav aria-label="Informações legais" className="flex gap-2">
+            <Link
+              href="/termos"
+              className="inline-flex min-h-11 items-center rounded-sm px-2 underline-offset-4 hover:underline"
+            >
+              Termos de uso
+            </Link>
+            <Link
+              href="/privacidade"
+              className="inline-flex min-h-11 items-center rounded-sm px-2 underline-offset-4 hover:underline"
+            >
+              Política de privacidade
+            </Link>
+          </nav>
         </div>
       </footer>
     </div>
