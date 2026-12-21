@@ -8,6 +8,7 @@ import { type Browser, type BrowserContext, expect, type Page, test } from '@pla
 import pg from 'pg';
 
 import { e2eOwnerUrl } from './support/db-urls';
+import { resetAuthRateLimits } from './support/rate-limits';
 import {
   addDays,
   seedOwner,
@@ -100,6 +101,7 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async () => {
+  await resetAuthRateLimits(db);
   await db.query(`delete from rate_limit_hit where key like 'booking:create:ip:%'`);
   await db.query(`delete from rate_limit_hit where key like 'precheckin:%'`);
 });

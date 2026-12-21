@@ -5,6 +5,7 @@ import { expect, type Locator, type Page, test } from '@playwright/test';
 import pg from 'pg';
 
 import { e2eOwnerUrl } from './support/db-urls';
+import { resetAuthRateLimits } from './support/rate-limits';
 import {
   addDays,
   seedBlock,
@@ -42,6 +43,7 @@ test.use({ storageState: STATE });
 test.beforeAll(async ({ browser, baseURL }) => {
   db = new pg.Client(e2eOwnerUrl());
   await db.connect();
+  await resetAuthRateLimits(db);
   ({ tenantId } = await seedOwner(db, { slug: SLUG, hotelName: 'Pousada Mapa Azul', ...OWNER }));
 
   // Sessão pelo login de verdade, guardada para todos os testes do arquivo.
@@ -61,6 +63,7 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async () => {
+  await resetAuthRateLimits(db);
   seed = await seedRooms(db, tenantId);
   await seedReservation(db, tenantId, {
     guest: 'Lúcia Andrade',

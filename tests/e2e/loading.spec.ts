@@ -7,6 +7,7 @@ import { hashPassword } from 'better-auth/crypto';
 import pg from 'pg';
 
 import { e2eOwnerUrl } from './support/db-urls';
+import { resetAuthRateLimits } from './support/rate-limits';
 import {
   addDays,
   seedOwner,
@@ -42,6 +43,7 @@ test.use({ storageState: STATE, viewport: { width: 1400, height: 900 } });
 test.beforeAll(async ({ browser, baseURL }) => {
   db = new pg.Client(e2eOwnerUrl());
   await db.connect();
+  await resetAuthRateLimits(db);
   ({ tenantId } = await seedOwner(db, {
     slug: SLUG,
     hotelName: 'Pousada Carrega',

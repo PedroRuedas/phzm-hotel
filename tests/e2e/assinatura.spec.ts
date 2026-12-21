@@ -7,6 +7,7 @@ import pg from 'pg';
 import { createRoomAsOwner, createRoomTypeAsOwner } from '../setup/factories';
 import { e2eAppUrl, e2eOwnerUrl } from './support/db-urls';
 import { seedOwner } from './support/map-seed';
+import { resetAuthRateLimits } from './support/rate-limits';
 
 /**
  * Assinatura do hotel (Fase 6A, D3): do cadastro ao pagamento. O servidor do E2E roda com
@@ -63,6 +64,7 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async () => {
+  await resetAuthRateLimits(db);
   await db.query(`delete from rate_limit_hit where key like 'booking:create:ip:%'`);
 });
 

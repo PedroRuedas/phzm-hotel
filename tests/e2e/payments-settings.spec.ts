@@ -5,6 +5,7 @@ import { type Browser, expect, type Page, test } from '@playwright/test';
 import pg from 'pg';
 
 import { e2eOwnerUrl } from './support/db-urls';
+import { resetAuthRateLimits } from './support/rate-limits';
 import { seedOwner } from './support/map-seed';
 
 /**
@@ -44,6 +45,10 @@ test.beforeAll(async () => {
      values ($1, $2, $3, 'manager', now())`,
     [randomUUID(), tenantId, userId],
   );
+});
+
+test.beforeEach(async () => {
+  await resetAuthRateLimits(db);
 });
 
 test.afterAll(async () => {

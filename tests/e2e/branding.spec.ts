@@ -9,6 +9,7 @@ import { hotelLider } from '@/brands/hotel-lider/brand';
 import { setTenantBrand } from '@/modules/tenants/brand';
 
 import { e2eOwnerUrl } from './support/db-urls';
+import { resetAuthRateLimits } from './support/rate-limits';
 
 /**
  * Marca por hotel. O hotel nasce pelo cadastro de verdade e recebe a marca pela conexão
@@ -109,6 +110,7 @@ async function expectSameColor(page: Page, actual: string, expected: string): Pr
 test.beforeAll(async ({ browser, baseURL }) => {
   db = new pg.Client(e2eOwnerUrl());
   await db.connect();
+  await resetAuthRateLimits(db);
 
   const page = await freshPage(browser, baseURL);
   await signUp(page, BRANDED);

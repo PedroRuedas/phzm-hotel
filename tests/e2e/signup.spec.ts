@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { resetAuthRateLimitsStandalone } from './support/rate-limits';
+
 // O banco phzm_e2e é recriado a cada execução (globalSetup), então slug e e-mail fixos.
 const OWNER = {
   name: 'Marina Duarte',
@@ -9,6 +11,10 @@ const OWNER = {
 };
 
 test.describe.configure({ mode: 'serial' });
+
+test.beforeEach(async () => {
+  await resetAuthRateLimitsStandalone();
+});
 
 test('cadastro cria o hotel, entra e mostra o shell responsivo', async ({ page }) => {
   await page.goto('/cadastro');

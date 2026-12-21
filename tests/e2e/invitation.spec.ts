@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test';
 import pg from 'pg';
 
 import { e2eOwnerUrl } from './support/db-urls';
+import { resetAuthRateLimitsStandalone } from './support/rate-limits';
 
 /**
  * Convite aceito por quem ainda não tem conta. O convite é criado direto no banco:
@@ -15,6 +16,7 @@ test('convite: cria a conta, entra na equipe e vê o menu do seu papel', async (
   browser,
   baseURL,
 }) => {
+  await resetAuthRateLimitsStandalone();
   const slug = 'pousada-do-convite';
   const ownerEmail = 'dono@convite.com.br';
   const guestEmail = 'recepcao@convite.com.br';

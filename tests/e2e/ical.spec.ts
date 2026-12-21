@@ -7,6 +7,7 @@ import { expect, type Page, test } from '@playwright/test';
 import pg from 'pg';
 
 import { e2eOwnerUrl } from './support/db-urls';
+import { resetAuthRateLimits } from './support/rate-limits';
 import {
   addDays,
   seedOwner,
@@ -79,6 +80,7 @@ test.beforeAll(async ({ browser, baseURL }) => {
 
   db = new pg.Client(e2eOwnerUrl());
   await db.connect();
+  await resetAuthRateLimits(db);
   ({ tenantId } = await seedOwner(db, {
     slug: SLUG,
     hotelName: 'Pousada Calendário Sol',
@@ -102,6 +104,7 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async () => {
+  await resetAuthRateLimits(db);
   seed = await seedRooms(db, tenantId);
   await db.query(`delete from rate_limit_hit where key like 'booking:create:ip:%'`);
   await db.query(`delete from rate_limit_hit where key like 'ical:sync:%'`);
