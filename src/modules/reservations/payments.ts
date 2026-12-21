@@ -64,7 +64,10 @@ export async function recordDeskPayment(
   rawInput: DeskPaymentInput,
   options: DeskPaymentOptions = {},
 ): Promise<{ paymentId: string; overpaid: boolean }> {
-  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
+  // Passa no suspenso: o hóspede hospedado precisa sair e acertar a conta (D4).
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write', {
+    allowWhenSuspended: true,
+  });
   const input = deskPaymentInput.parse(rawInput);
   const now = (options.now ?? (() => new Date()))();
   return mapped(() =>

@@ -57,7 +57,10 @@ export async function getRatePreview(
   tenantSlug: string,
   rawInput: z.input<typeof previewInput>,
 ): Promise<RatePreview> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage', {
+    allowWhenSuspended: true,
+  });
   const input = previewInput.parse(rawInput);
 
   return withTenant(tenantId, async (tx) => {

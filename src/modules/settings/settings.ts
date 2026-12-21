@@ -122,7 +122,10 @@ export async function getTenantSettings(
   headers: Headers,
   tenantSlug: string,
 ): Promise<SettingsView> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage', {
+    allowWhenSuspended: true,
+  });
   return withTenant(tenantId, (tx) => getSettings(tx, tenantId));
 }
 

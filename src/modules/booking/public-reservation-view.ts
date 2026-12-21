@@ -20,7 +20,7 @@ import { CancellationPolicy } from '@/modules/rates/policy';
 import { getSettings, type SettingsView } from '@/modules/settings/settings';
 import { withTenant } from '@/server/db/tenant';
 
-import { enforceSearchLimit, isPublicStatus, tenantIdBySlug } from './public-search';
+import { enforceSearchLimit, isReservationViewStatus, tenantIdBySlug } from './public-search';
 
 /** O token tem 32 bytes em base64url: 43 caracteres de [A-Za-z0-9_-]. */
 const TOKEN_FORMAT = /^[A-Za-z0-9_-]{43}$/;
@@ -200,10 +200,12 @@ export async function getPublicReservationView(
       where: { id: tenantId },
       select: { name: true, brandKey: true, status: true, timezone: true },
     });
-    if (!isPublicStatus(tenant.status)) return null;
+    if (!isReservationViewStatus(tenant.status)) return null;
     const settings = await getSettings(tx, tenantId);
     const pending = reservation.status === 'PENDING';
-    const paymentMode = paymentModeOf(mpConnected, settings);
+    // Suspenso: a página fica só para leitura (D11), sem oferecer Pix novo nem a chave.
+    const suspended = tenant.status === 'SUSPENDED';
+    const paymentMode = suspended ? 'NONE' : paymentModeOf(mpConnected, settings);
     const { pixState, open } = mpPixState(
       pending,
       paymentMode,
@@ -245,6 +247,7 @@ export async function getPublicReservationView(
       needsEmail: !reservation.guest.email,
       pix:
         pending &&
+        !suspended &&
         pixState !== 'READY' &&
         pixState !== 'IN_REVIEW' &&
         settings.pixKey &&
@@ -291,7 +294,7 @@ export async function getPublicReservationStatus(
         where: { id: tenantId },
         select: { status: true },
       });
-      if (!isPublicStatus(tenant.status)) return null;
+      if (!isReservationViewStatus(tenant.status)) return null;
       return tx.reservation.findFirst({
         where: { tenantId, publicToken: token },
         select: { id: true, status: true, holdExpiresAt: true },

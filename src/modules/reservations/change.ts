@@ -191,7 +191,10 @@ export async function previewMove(
   tenantSlug: string,
   rawInput: MoveStayInput,
 ): Promise<MovePreview> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write', {
+    allowWhenSuspended: true,
+  });
   const input = moveInput.parse(rawInput);
   return withTenant(tenantId, async (tx) => {
     const stay = await findStay(tx, tenantId, input.stayId);

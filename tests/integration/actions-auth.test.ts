@@ -373,3 +373,59 @@ describe.each(Object.keys(MODULES) as Array<keyof typeof MODULES>)('%s/actions.t
     });
   }
 });
+
+describe('hotel suspenso (D4)', () => {
+  const PASSWORD = 'senha-super-segura';
+  const tag = randomUUID().slice(0, 8);
+  const slug = `actions-auth-suspenso-${tag}`;
+  const SUSPENDED = 'Assinatura suspensa. Só o dono pode reativar, na página Assinatura.';
+  let owner: pg.Client;
+  let ownerHeaders: Headers;
+
+  beforeAll(async () => {
+    owner = new pg.Client(ownerUrl());
+    await owner.connect();
+    const email = `actions-auth-suspenso-${tag}@example.com`;
+    const { tenantId } = await registerHotel({
+      acceptTerms: true,
+      ownerName: 'Helena Prado',
+      email,
+      password: PASSWORD,
+      hotelName: `Pousada ${tag}`,
+      slug,
+    });
+    await owner.query(`update tenant set status = 'SUSPENDED' where id = $1`, [tenantId]);
+    ownerHeaders = await signInHeaders(email, PASSWORD);
+  });
+
+  afterAll(async () => {
+    await deleteTenantBySlugAsOwner(owner, slug);
+    await owner.query(`delete from "user" where email = $1`, [
+      `actions-auth-suspenso-${tag}@example.com`,
+    ]);
+    await owner.end();
+    await db.$disconnect();
+  });
+
+  it('a action recusada devolve a mensagem da suspensão, sem gravar nada', async () => {
+    requestHeaders = ownerHeaders;
+    const { createRoomTypeAction } = await MODULES.quartos.load();
+    const result = await createRoomTypeAction(slug, null, plausibleForm());
+    expect(result).toMatchObject({ ok: false, error: SUSPENDED });
+    const { rows } = await owner.query<{ n: number }>(
+      `select count(*)::int as n from room_type t join organization o on o.id = t.tenant_id
+        where o.slug = $1`,
+      [slug],
+    );
+    expect(rows[0]!.n).toBe(0);
+  });
+
+  it('a action liberada no suspenso (consumo) passa da guarda e chega ao serviço', async () => {
+    requestHeaders = ownerHeaders;
+    const { addFolioItemAction } = await MODULES['reservas/[code]'].load();
+    const result = await addFolioItemAction(slug, null, plausibleForm());
+    // A reserva do formulário não existe: a recusa é do serviço, não da assinatura.
+    expect(result).toMatchObject({ ok: false });
+    expect((result as { error?: string }).error).not.toBe(SUSPENDED);
+  });
+});

@@ -41,7 +41,10 @@ export async function getDeskFormOptions(
   tenantSlug: string,
   deps: { now?: Date } = {},
 ): Promise<DeskFormOptions> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write', {
+    allowWhenSuspended: true,
+  });
   return withTenant(tenantId, async (tx) => {
     const tenant = await tx.tenant.findFirst({
       where: { id: tenantId },
@@ -116,7 +119,10 @@ export async function checkDeskStay(
   tenantSlug: string,
   rawInput: StayCheckInput,
 ): Promise<StayCheck> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write', {
+    allowWhenSuspended: true,
+  });
   const input = stayCheckInput.parse(rawInput);
   return withTenant(tenantId, async (tx) => {
     const type = await tx.roomType.findFirst({

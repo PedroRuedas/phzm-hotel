@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { getBrand } from '@/brands/registry';
 import type { HotelBrand } from '@/brands/types';
 import { todayIn, type LocalDate } from '@/lib/dates';
+import { SubscriptionRestrictedError } from '@/modules/billing/gates';
 import { InvalidStayError, quoteStay } from '@/modules/rates/quote';
 import { CancellationPolicy, getPricingContext } from '@/modules/rates/rates';
 import { findAvailableRooms } from '@/modules/reservations/occupancy';
@@ -44,17 +45,25 @@ export interface PublicHotel {
   settings: PublicSettings;
   /** Como o hóspede paga o sinal: Pix do Mercado Pago (QR) ou a chave Pix manual. */
   paymentMode: Exclude<PaymentMode, 'NONE'>;
+  /** Falso em `RESTRICTED`: a vitrine fica no ar, mas sem busca nem reserva nova. */
+  bookable: boolean;
 }
 
 /**
- * Situações do hotel em que o site atende: em teste, ativo e em atraso (carência). Suspenso
- * e restrito somem do site como se não existissem (o mesmo `null` dos outros casos).
+ * Situações do hotel em que o site atende: em teste, ativo, em atraso (carência) e restrito.
+ * No restrito a vitrine fica no ar sem vender (`bookable: false`), e o hóspede ainda paga o
+ * que já reservou. Suspenso some do site como se não existisse (o mesmo `null` dos outros casos).
  */
-const PUBLIC_STATUSES: readonly string[] = ['TRIAL', 'ACTIVE', 'PAST_DUE'];
+const PUBLIC_STATUSES: readonly string[] = ['TRIAL', 'ACTIVE', 'PAST_DUE', 'RESTRICTED'];
 
-/** Vale também para a página da reserva (`public-reservation-view.ts`). */
+/** Vale também para o Pix do hóspede (`public-pix.ts`). */
 export function isPublicStatus(status: string): boolean {
   return PUBLIC_STATUSES.includes(status);
+}
+
+/** Página da reserva do hóspede: as situações do site e também o suspenso, só leitura (D11). */
+export function isReservationViewStatus(status: string): boolean {
+  return isPublicStatus(status) || status === 'SUSPENDED';
 }
 
 const SEARCH_LIMIT = 60;
@@ -102,8 +111,9 @@ export async function tenantIdBySlug(slug: string): Promise<string | null> {
 
 /**
  * Hotel que aceita reserva pelo site: reserva pelo site ligada e um jeito de receber o sinal
- * (conta do Mercado Pago conectada ou chave Pix com o tipo). Slug fora do formato,
- * inexistente, suspenso/restrito, com o site desligado ou sem como receber dão o mesmo `null`
+ * (conta do Mercado Pago conectada ou chave Pix com o tipo). Restrito volta com
+ * `bookable: false`. Slug fora do formato, inexistente, suspenso, com o site desligado ou sem
+ * como receber dão o mesmo `null`
  * (não serve para descobrir quais hotéis existem nem como estão configurados).
  */
 export async function resolvePublicHotel(slug: string): Promise<PublicHotel | null> {
@@ -130,6 +140,7 @@ export async function resolvePublicHotel(slug: string): Promise<PublicHotel | nu
     brand: getBrand(found.tenant.brandKey),
     settings: toPublic(found.settings),
     paymentMode,
+    bookable: found.tenant.status !== 'RESTRICTED',
   };
 }
 
@@ -223,7 +234,8 @@ export interface SearchResult {
 /**
  * Disponibilidade com preço, por tipo de quarto: só tipos com quarto ativo livre nas datas,
  * que comportam o grupo e têm plano ativo e `publicVisible`. Limite: 60 buscas por IP por
- * minuto (`RateLimitedError`). Hotel que não atende pelo site → `NotFoundError`.
+ * minuto (`RateLimitedError`). Hotel que não atende pelo site → `NotFoundError`; restrito
+ * (vitrine sem venda) → `SubscriptionRestrictedError`.
  */
 export async function searchAvailability(
   slug: string,
@@ -234,7 +246,8 @@ export async function searchAvailability(
   // Zod antes do limite: entrada inválida não gasta a cota do IP.
   const input = searchInput.parse(rawInput);
   await enforceSearchLimit(ip);
-  const { tenantId } = await requirePublicHotel(slug);
+  const { tenantId, bookable } = await requirePublicHotel(slug);
+  if (!bookable) throw new SubscriptionRestrictedError();
   const now = (deps.now ?? (() => new Date()))();
   const { checkIn, checkOut, adults, children } = input;
 

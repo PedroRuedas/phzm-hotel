@@ -156,6 +156,40 @@ describe('seedPilot', () => {
     expect(await connection(slug)).toEqual([]);
   });
 
+  it('deixa o piloto numa assinatura HOTEL ativa por 1 ano; rodar de novo não mexe (D10)', async () => {
+    vi.stubEnv('MP_TEST_ACCESS_TOKEN', undefined);
+    const subscription = async () =>
+      (
+        await owner.query<{ status: string; plan: string; end: Date | null }>(
+          `select t.status::text as status, s.plan::text as plan, s.current_period_end as end
+             from tenant t join subscription s on s.tenant_id = t.id
+            where t.slug = $1`,
+          [slug],
+        )
+      ).rows[0]!;
+    const yearAhead = Date.now() + 360 * 24 * 3600 * 1000;
+    // O primeiro teste já rodou o seed neste slug.
+    const first = await subscription();
+    expect(first.status).toBe('ACTIVE');
+    expect(first.plan).toBe('HOTEL');
+    expect(first.end!.getTime()).toBeGreaterThan(yearAhead);
+
+    await seedPilot(owner, options);
+    expect(await subscription()).toEqual(first);
+
+    // Piloto antigo, com o período vencido e suspenso: o seed reativa antes de usar o painel.
+    await owner.query(
+      `update subscription set current_period_end = now() - interval '90 days'
+        where tenant_id = (select id from tenant where slug = $1)`,
+      [slug],
+    );
+    await owner.query(`update tenant set status = 'SUSPENDED' where slug = $1`, [slug]);
+    await seedPilot(owner, options);
+    const renewed = await subscription();
+    expect(renewed.status).toBe('ACTIVE');
+    expect(renewed.end!.getTime()).toBeGreaterThan(yearAhead);
+  });
+
   it('conecta a conta de teste ao piloto existente uma vez, fora de produção', async () => {
     const mp = new FakeMp();
     const token = 'TEST-piloto';
@@ -473,5 +507,14 @@ describe('seedPilot no slug canônico com o inventário antigo da demo', () => {
     await seedPilot(owner, { ...PILOT, password, log: (m) => again.push(m) });
     expect(await counts()).toEqual(settled);
     expect(again.some((m) => /Standard/.test(m))).toBe(false);
+
+    // D10: o Líder fica ativo no plano HOTEL (o primeiro tick não o suspende).
+    const sub = await owner.query<{ status: string; plan: string; end: Date }>(
+      `select t.status::text as status, s.plan::text as plan, s.current_period_end as end
+         from tenant t join subscription s on s.tenant_id = t.id where t.id = $1`,
+      [tenant.id],
+    );
+    expect(sub.rows[0]).toMatchObject({ status: 'ACTIVE', plan: 'HOTEL' });
+    expect(sub.rows[0]!.end.getTime()).toBeGreaterThan(Date.now() + 360 * 24 * 3600 * 1000);
   });
 });

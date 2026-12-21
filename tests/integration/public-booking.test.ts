@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 
 import type { LocalDate } from '@/lib/dates';
+import { SubscriptionRestrictedError } from '@/modules/billing/gates';
 import { CONSENT_VERSION } from '@/modules/booking/consent';
 import {
   PublicPlanError,
@@ -226,30 +227,46 @@ describe('resolvePublicHotel', () => {
 });
 
 describe('hotel suspenso ou restrito', () => {
-  it('resolve, busca e reserva dão null e NotFoundError (o mesmo de hotel inexistente)', async () => {
-    for (const status of ['SUSPENDED', 'RESTRICTED']) {
-      const h = await hotel(`status-${status.toLowerCase()}`);
-      await room(h, h.standard.id, 'S1');
-      await owner.query('update tenant set status = $1::tenant_status where id = $2', [
-        status,
-        h.tenantId,
-      ]);
-      expect(await resolvePublicHotel(h.slug), status).toBeNull();
-      await expect(
-        searchAvailability(
-          h.slug,
-          { checkIn: CHECK_IN, checkOut: CHECK_OUT, adults: 2, children: 0 },
-          ip(),
-          { now: () => NOW },
-        ),
-      ).rejects.toBeInstanceOf(NotFoundError);
-      await expect(
-        createPublicReservation(h.slug, input([item(h.standard.id, h.standard.planId)]), ip(), {
-          now: () => NOW,
-        }),
-      ).rejects.toBeInstanceOf(NotFoundError);
-      expect((await counts(h.tenantId)).reservation).toBe(0);
-    }
+  it('suspenso: resolve, busca e reserva dão null e NotFoundError (o mesmo de hotel inexistente)', async () => {
+    const h = await hotel('status-suspended');
+    await room(h, h.standard.id, 'S1');
+    await owner.query(`update tenant set status = 'SUSPENDED' where id = $1`, [h.tenantId]);
+    expect(await resolvePublicHotel(h.slug)).toBeNull();
+    await expect(
+      searchAvailability(
+        h.slug,
+        { checkIn: CHECK_IN, checkOut: CHECK_OUT, adults: 2, children: 0 },
+        ip(),
+        { now: () => NOW },
+      ),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      createPublicReservation(h.slug, input([item(h.standard.id, h.standard.planId)]), ip(), {
+        now: () => NOW,
+      }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect((await counts(h.tenantId)).reservation).toBe(0);
+  });
+
+  it('restrito: a vitrine fica no ar sem vender (bookable false; busca e reserva recusam)', async () => {
+    const h = await hotel('status-restricted');
+    await room(h, h.standard.id, 'S1');
+    await owner.query(`update tenant set status = 'RESTRICTED' where id = $1`, [h.tenantId]);
+    expect(await resolvePublicHotel(h.slug)).toMatchObject({ bookable: false });
+    await expect(
+      searchAvailability(
+        h.slug,
+        { checkIn: CHECK_IN, checkOut: CHECK_OUT, adults: 2, children: 0 },
+        ip(),
+        { now: () => NOW },
+      ),
+    ).rejects.toBeInstanceOf(SubscriptionRestrictedError);
+    await expect(
+      createPublicReservation(h.slug, input([item(h.standard.id, h.standard.planId)]), ip(), {
+        now: () => NOW,
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionRestrictedError);
+    expect((await counts(h.tenantId)).reservation).toBe(0);
   });
 
   it('em teste (TRIAL), ativo e em atraso continuam vendendo', async () => {
@@ -259,7 +276,7 @@ describe('hotel suspenso ou restrito', () => {
         status,
         h.tenantId,
       ]);
-      expect(await resolvePublicHotel(h.slug), status).not.toBeNull();
+      expect(await resolvePublicHotel(h.slug), status).toMatchObject({ bookable: true });
     }
   });
 });

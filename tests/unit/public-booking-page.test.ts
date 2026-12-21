@@ -5,7 +5,7 @@ import PublicBookingPage from '@/app/(public-booking)/reservar/[tenantSlug]/page
 import { getPublicHotelView } from '@/modules/public-hotel/public-hotel';
 
 vi.mock('@/modules/booking/public-search', () => ({
-  getPublicBookingPage: async () => ({ name: 'Hotel', settings: {} }),
+  getPublicBookingPage: async () => ({ name: 'Hotel', settings: {}, bookable: true }),
 }));
 vi.mock('@/modules/public-hotel/public-hotel', () => ({
   getPublicHotelView: vi.fn(async () => null),

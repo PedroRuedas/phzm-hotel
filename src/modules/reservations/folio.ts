@@ -175,7 +175,10 @@ export async function reservationExists(
   tenantSlug: string,
   rawCode: string,
 ): Promise<boolean> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate', {
+    allowWhenSuspended: true,
+  });
   const code = rawCode.trim().toUpperCase();
   if (!CODE.test(code)) return false;
   const found = await withTenant(tenantId, (tx) =>
@@ -194,7 +197,10 @@ export async function getReservationFolio(
   rawCode: string,
   options: FolioOptions = {},
 ): Promise<ReservationFolio> {
-  const { tenantId, role } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId, role } = await requireMembership(headers, tenantSlug, 'frontdesk.operate', {
+    allowWhenSuspended: true,
+  });
   const code = rawCode.trim().toUpperCase();
   if (!CODE.test(code)) throw new NotFoundError();
   return withTenant(tenantId, async (tx) => {
@@ -435,7 +441,10 @@ export async function searchReservations(
   tenantSlug: string,
   rawInput: z.input<typeof searchInput>,
 ): Promise<ReservationList> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate', {
+    allowWhenSuspended: true,
+  });
   const { q, awaitingDeposit, pending, page, pageSize } = searchInput.parse(rawInput);
   return withTenant(tenantId, async (tx) => {
     const rows = await tx.reservation.findMany({

@@ -12,6 +12,7 @@ import { z } from 'zod';
 
 import { toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
+import { assertCanCreateReservations } from '@/modules/billing/gates';
 import type { LocalDate } from '@/lib/dates';
 import { quoteStay, type Quote } from '@/modules/rates/quote';
 import { CancellationPolicy, getPricingContext } from '@/modules/rates/rates';
@@ -187,8 +188,9 @@ async function priceStays(tx: TenantTx, tenantId: string, input: CoreInput): Pro
 /**
  * Núcleo tudo ou nada de uma reserva nova, dentro da transação do chamador: trava os
  * quartos, precifica pelo `quoteStay`, grava hóspede, reserva, estadias e ocupações e audita
- * `reservation.created`. Qualquer recusa (`RoomUnavailableError`, `RoomInactiveError`,
- * `MinStayError`, `InvalidStayError`, `NotFoundError`) desfaz a transação inteira.
+ * `reservation.created`. Qualquer recusa (`SubscriptionRestrictedError`, `RoomUnavailableError`,
+ * `RoomInactiveError`, `MinStayError`, `InvalidStayError`, `NotFoundError`) desfaz a transação
+ * inteira.
  */
 export async function createReservationCore(
   tx: TenantTx,
@@ -197,6 +199,9 @@ export async function createReservationCore(
   options: CoreOptions,
 ): Promise<{ reservationId: string; code: string }> {
   const { code } = options;
+  // Em RESTRICTED e SUSPENDED não nasce reserva nova (balcão e vitrine). O Pix tardio
+  // (`reoccupy`) e o `moveStay` não passam por aqui (D11).
+  await assertCanCreateReservations(tx, tenantId);
   const priced = await priceStays(tx, tenantId, input);
 
   const first = input.stays[0]!;

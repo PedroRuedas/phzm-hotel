@@ -363,7 +363,10 @@ export async function listAvailableRooms(
   tenantSlug: string,
   args: { roomTypeId?: string; startDate: string; endDate: string },
 ): Promise<AvailableRoom[]> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write', {
+    allowWhenSuspended: true,
+  });
   const { roomTypeId, startDate, endDate } = availabilityArgs.parse({ ...args, tenantId });
   return withTenant(tenantId, (tx) =>
     findAvailableRooms(tx, {

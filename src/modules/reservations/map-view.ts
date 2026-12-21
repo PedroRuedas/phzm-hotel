@@ -202,7 +202,10 @@ export async function getMapView(
   rawInput: MapViewInput,
   deps: { now?: () => Date } = {},
 ): Promise<MapView> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate', {
+    allowWhenSuspended: true,
+  });
   const input = mapViewInput.parse(rawInput);
   const now = (deps.now ?? (() => new Date()))();
   return withTenant(tenantId, async (tx) => {

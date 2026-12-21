@@ -1,0 +1,304 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+// Antes do primeiro `sealSecret`: o documento da cobrança é cifrado com esta chave.
+process.env.PAYMENTS_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+
+import type { LocalDate } from '@/lib/dates';
+import {
+  canCreateReservations,
+  SubscriptionRestrictedError,
+  SubscriptionSuspendedError,
+} from '@/modules/billing/gates';
+import { createSubscriptionCharge, saveBillingDocument } from '@/modules/billing/subscription';
+import { createPublicReservation } from '@/modules/booking/public-booking';
+import { getPublicReservationView } from '@/modules/booking/public-reservation-view';
+import { getPublicBookingPage, resolvePublicHotel } from '@/modules/booking/public-search';
+import { createRoom, createRoomType, listInventory } from '@/modules/inventory/inventory';
+import { FakeMp } from '@/modules/payments/mp/fake-client';
+import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
+import { createDeskReservation } from '@/modules/reservations/desk';
+import { getReservationFolio } from '@/modules/reservations/folio';
+import { checkIn, checkOut } from '@/modules/reservations/lifecycle';
+import { recordDeskPayment } from '@/modules/reservations/payments';
+import { registerHotel } from '@/modules/tenants/register-hotel';
+import { db } from '@/server/db/client';
+
+import { signInHeaders } from '../setup/auth';
+import { ownerUrl } from '../setup/db';
+import { createRoomAsOwner, deleteTenantAsOwner } from '../setup/factories';
+
+const PASSWORD = 'senha-super-segura';
+const CHECK_IN = '2034-02-10' as LocalDate;
+const CHECK_OUT = '2034-02-12' as LocalDate;
+/** Hoje no hotel: o dia da entrada (12:00 em São Paulo). */
+const ARRIVAL = new Date('2034-02-10T15:00:00.000Z');
+/** Dia da saída, 10:00 em São Paulo. */
+const DEPARTURE = new Date('2034-02-12T13:00:00.000Z');
+const NIGHTLY = 25000;
+
+let owner: pg.Client;
+const tenants: string[] = [];
+
+interface Hotel {
+  tenantId: string;
+  slug: string;
+  headers: Headers;
+  roomTypeId: string;
+  ratePlanId: string;
+  roomIds: string[];
+}
+
+const ip = () => `teste-${randomUUID()}`;
+
+/** Hotel com a vitrine ligada (Pix manual), um tipo Standard e dois quartos. */
+async function hotel(tag: string): Promise<Hotel> {
+  const suffix = `gate-${tag}-${randomUUID().slice(0, 6)}`;
+  const email = `${suffix}@example.com`;
+  const slug = `hotel-${suffix}`;
+  const reg = await registerHotel({
+    acceptTerms: true,
+    ownerName: 'Maria Souza Lima',
+    email,
+    password: PASSWORD,
+    hotelName: `Hotel ${suffix}`,
+    slug,
+  });
+  tenants.push(reg.tenantId);
+  const headers = await signInHeaders(email, PASSWORD);
+  const type = await createRoomType(headers, slug, {
+    name: 'Standard',
+    baseOccupancy: 2,
+    maxOccupancy: 3,
+    basePrice: NIGHTLY,
+  });
+  await owner.query(
+    `insert into tenant_settings (tenant_id, public_booking_enabled, pix_key, pix_key_type,
+                                  pix_holder_name, whatsapp_contact, updated_at)
+     values ($1, true, 'pix@pousada.com', 'EMAIL', 'Pousada Teste', '+5511999990000', now())`,
+    [reg.tenantId],
+  );
+  const roomIds = [
+    (await createRoomAsOwner(owner, reg.tenantId, type.id, { name: '101' })).id,
+    (await createRoomAsOwner(owner, reg.tenantId, type.id, { name: '102' })).id,
+  ];
+  const { rows } = await owner.query<{ id: string }>(
+    'select id from rate_plan where room_type_id = $1',
+    [type.id],
+  );
+  return {
+    tenantId: reg.tenantId,
+    slug,
+    headers,
+    roomTypeId: type.id,
+    ratePlanId: rows[0]!.id,
+    roomIds,
+  };
+}
+
+async function setStatus(h: Hotel, status: string): Promise<void> {
+  await owner.query('update tenant set status = $1::tenant_status where id = $2', [
+    status,
+    h.tenantId,
+  ]);
+}
+
+const deskInput = (h: Hotel, roomId: string) => ({
+  guest: { name: 'João da Silva' },
+  stays: [{ roomId, ratePlanId: h.ratePlanId, checkIn: CHECK_IN, checkOut: CHECK_OUT, adults: 2 }],
+});
+
+const publicInput = (h: Hotel) => ({
+  guest: { name: 'Joana Lima', phone: '+5511987654321', email: 'joana.lima@gmail.com' },
+  items: [
+    {
+      roomTypeId: h.roomTypeId,
+      ratePlanId: h.ratePlanId,
+      checkIn: CHECK_IN,
+      checkOut: CHECK_OUT,
+      adults: 2,
+    },
+  ],
+  consent: true as const,
+});
+
+/** Reserva do balcão (com o hotel ainda em teste) já hospedada. */
+async function checkedIn(h: Hotel): Promise<{ reservationId: string; code: string }> {
+  const created = await createDeskReservation(h.headers, h.slug, deskInput(h, h.roomIds[0]!));
+  await checkIn(
+    h.headers,
+    h.slug,
+    { reservationId: created.reservationId },
+    { now: () => ARRIVAL },
+  );
+  return created;
+}
+
+async function reservationStatus(reservationId: string): Promise<string> {
+  const { rows } = await owner.query<{ status: string }>(
+    'select status::text from reservation where id = $1',
+    [reservationId],
+  );
+  return rows[0]!.status;
+}
+
+async function reservationCount(tenantId: string): Promise<number> {
+  const { rows } = await owner.query<{ n: number }>(
+    'select count(*)::int as n from reservation where tenant_id = $1',
+    [tenantId],
+  );
+  return rows[0]!.n;
+}
+
+beforeAll(async () => {
+  owner = new pg.Client(ownerUrl());
+  await owner.connect();
+});
+
+afterAll(async () => {
+  for (const id of tenants) await deleteTenantAsOwner(owner, id);
+  await owner.end();
+  await db.$disconnect();
+});
+
+describe('canCreateReservations', () => {
+  it('só RESTRICTED e SUSPENDED não criam reserva', () => {
+    for (const status of ['TRIAL', 'ACTIVE', 'PAST_DUE'] as const) {
+      expect(canCreateReservations(status), status).toBe(true);
+    }
+    expect(canCreateReservations('RESTRICTED')).toBe(false);
+    expect(canCreateReservations('SUSPENDED')).toBe(false);
+  });
+});
+
+describe('hotel RESTRICTED', () => {
+  it('criar reserva no balcão e na vitrine é recusado, com a mensagem da assinatura', async () => {
+    const h = await hotel('restr-new');
+    await setStatus(h, 'RESTRICTED');
+    const desk = createDeskReservation(h.headers, h.slug, deskInput(h, h.roomIds[0]!));
+    await expect(desk).rejects.toBeInstanceOf(SubscriptionRestrictedError);
+    await expect(desk).rejects.toThrow(
+      'Reservas novas estão pausadas até a assinatura ser regularizada.',
+    );
+    await expect(
+      createPublicReservation(h.slug, publicInput(h), ip(), { now: () => ARRIVAL }),
+    ).rejects.toBeInstanceOf(SubscriptionRestrictedError);
+    expect(await reservationCount(h.tenantId)).toBe(0);
+  });
+
+  it('com hóspede hospedado: consumo, estorno, pagamento e check-out funcionam', async () => {
+    const h = await hotel('restr-stay');
+    const { reservationId } = await checkedIn(h);
+    await setStatus(h, 'RESTRICTED');
+
+    const water = await addFolioItem(h.headers, h.slug, {
+      reservationId,
+      description: 'Água mineral',
+      quantity: 2,
+      unitPrice: 1200,
+    });
+    const extra = await addFolioItem(h.headers, h.slug, {
+      reservationId,
+      description: 'Jantar',
+      quantity: 1,
+      unitPrice: 3000,
+    });
+    await voidFolioItem(
+      h.headers,
+      h.slug,
+      { itemId: extra.itemId, reason: 'Lançado errado' },
+      { now: () => DEPARTURE },
+    );
+    expect(water.itemId).toBeTruthy();
+    await recordDeskPayment(h.headers, h.slug, {
+      reservationId,
+      method: 'CASH',
+      kind: 'BALANCE',
+      amount: 2 * NIGHTLY + 2400,
+    });
+    await checkOut(h.headers, h.slug, { reservationId }, { now: () => DEPARTURE });
+    expect(await reservationStatus(reservationId)).toBe('CHECKED_OUT');
+  });
+
+  it('a vitrine fica no ar com bookable false', async () => {
+    const h = await hotel('restr-site');
+    await setStatus(h, 'RESTRICTED');
+    expect(await resolvePublicHotel(h.slug)).toMatchObject({ bookable: false });
+    expect(await getPublicBookingPage(h.slug)).toMatchObject({ bookable: false });
+    await setStatus(h, 'PAST_DUE');
+    expect(await resolvePublicHotel(h.slug)).toMatchObject({ bookable: true });
+  });
+});
+
+describe('hotel SUSPENDED', () => {
+  it('criar quarto (e qualquer ação fora das liberadas) recusa com SubscriptionSuspendedError', async () => {
+    const h = await hotel('susp-room');
+    await setStatus(h, 'SUSPENDED');
+    const room = createRoom(h.headers, h.slug, { roomTypeId: h.roomTypeId, name: '103' });
+    await expect(room).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(room).rejects.toThrow(
+      'Assinatura suspensa. Só o dono pode reativar, na página Assinatura.',
+    );
+    await expect(
+      createDeskReservation(h.headers, h.slug, deskInput(h, h.roomIds[0]!)),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    // Leitura do painel continua (sem ação, e as leituras liberadas).
+    await expect(listInventory(h.headers, h.slug)).resolves.toBeTruthy();
+    const { rows } = await owner.query<{ n: number }>(
+      'select count(*)::int as n from room where tenant_id = $1',
+      [h.tenantId],
+    );
+    expect(rows[0]!.n).toBe(2);
+  });
+
+  it('o check-out da reserva hospedada funciona, e a ficha da reserva segue legível', async () => {
+    const h = await hotel('susp-out');
+    const { reservationId, code } = await checkedIn(h);
+    await setStatus(h, 'SUSPENDED');
+
+    await expect(getReservationFolio(h.headers, h.slug, code)).resolves.toBeTruthy();
+    await addFolioItem(h.headers, h.slug, {
+      reservationId,
+      description: 'Água mineral',
+      quantity: 1,
+      unitPrice: 1200,
+    });
+    await recordDeskPayment(h.headers, h.slug, {
+      reservationId,
+      method: 'CASH',
+      kind: 'BALANCE',
+      amount: 2 * NIGHTLY + 1200,
+    });
+    await checkOut(h.headers, h.slug, { reservationId }, { now: () => DEPARTURE });
+    expect(await reservationStatus(reservationId)).toBe('CHECKED_OUT');
+  });
+
+  it('createSubscriptionCharge (billing.manage) funciona para o Dono reativar', async () => {
+    const h = await hotel('susp-pay');
+    await saveBillingDocument(h.headers, h.slug, { document: '11.222.333/0001-81' });
+    await setStatus(h, 'SUSPENDED');
+    const mp = new FakeMp({ idBase: 1_000_000_000 + Math.floor(Math.random() * 1_000_000_000) });
+    const charge = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      { now: () => ARRIVAL, platform: { client: mp, accessToken: 'AT-PLATAFORMA' } },
+    );
+    expect(charge).toMatchObject({ status: 'PENDING', amount: 19900 });
+    expect(charge.qrCode).toBeTruthy();
+  });
+
+  it('a vitrine some (null), e a página da reserva do hóspede ainda devolve dados', async () => {
+    const h = await hotel('susp-site');
+    const { token, code } = await createPublicReservation(h.slug, publicInput(h), ip(), {
+      now: () => ARRIVAL,
+    });
+    await setStatus(h, 'SUSPENDED');
+    expect(await resolvePublicHotel(h.slug)).toBeNull();
+    expect(await getPublicBookingPage(h.slug)).toBeNull();
+    const view = await getPublicReservationView(h.slug, token);
+    expect(view).toMatchObject({ code, status: 'PENDING', pix: null, mpPix: null });
+  });
+});

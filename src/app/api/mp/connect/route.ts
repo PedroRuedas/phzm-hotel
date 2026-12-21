@@ -1,3 +1,4 @@
+import { SubscriptionSuspendedError } from '@/modules/billing/gates';
 import { MpNotConfiguredError, startConnect } from '@/modules/payments/connection';
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@/server/auth/errors';
 
@@ -22,6 +23,9 @@ export async function GET(request: Request): Promise<Response> {
       error instanceof NotFoundError
     ) {
       return new Response('Sem permissão.', { status: 403, headers: NO_STORE });
+    }
+    if (error instanceof SubscriptionSuspendedError) {
+      return new Response(error.message, { status: 403, headers: NO_STORE });
     }
     if (error instanceof MpNotConfiguredError) {
       return new Response('Mercado Pago não configurado.', { status: 503, headers: NO_STORE });

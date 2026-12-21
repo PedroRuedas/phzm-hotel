@@ -56,7 +56,10 @@ export async function addFolioItem(
   tenantSlug: string,
   rawInput: AddFolioItemInput,
 ): Promise<{ itemId: string }> {
-  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  // Passa no suspenso: o hóspede hospedado precisa sair e acertar a conta (D4).
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate', {
+    allowWhenSuspended: true,
+  });
   const input = addInput.parse(rawInput);
   return mapped(() =>
     withTenant(tenantId, async (tx) => {
@@ -116,7 +119,10 @@ export async function voidFolioItem(
   rawInput: VoidFolioItemInput,
   options: ChargeOptions = {},
 ): Promise<void> {
-  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
+  // Passa no suspenso: o hóspede hospedado precisa sair e acertar a conta (D4).
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write', {
+    allowWhenSuspended: true,
+  });
   const input = voidInput.parse(rawInput);
   const now = (options.now ?? (() => new Date()))();
   await mapped(() =>

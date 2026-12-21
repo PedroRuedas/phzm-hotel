@@ -23,7 +23,10 @@ export async function getNoShowSuggestions(
   slug: string,
   deps: { now?: () => Date } = {},
 ): Promise<NoShowSuggestion[]> {
-  const { tenantId } = await requireMembership(headers, slug, 'reservations.write');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, slug, 'reservations.write', {
+    allowWhenSuspended: true,
+  });
   const now = (deps.now ?? (() => new Date()))();
   return withTenant(tenantId, async (tx) => {
     const tenant = await tx.tenant.findFirst({

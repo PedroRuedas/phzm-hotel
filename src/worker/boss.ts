@@ -1,5 +1,6 @@
 import { PgBoss } from 'pg-boss';
 
+import { runBillingTick } from './jobs/billing-tick';
 import { runExpireReservations } from './jobs/expire-reservations';
 import { runHeartbeat } from './jobs/heartbeat';
 import { runIcalSync } from './jobs/ical-sync';
@@ -15,6 +16,7 @@ export const QUEUES = {
   refreshMpTokens: 'payments.refresh-tokens',
   paymentsSweep: 'payments.sweep',
   icalSync: 'ical.sync',
+  billingTick: 'billing.tick',
 } as const;
 
 /** Dependências injetadas nos handlers (relógio, e nas próximas fases, clientes externos). */
@@ -80,4 +82,11 @@ export async function registerJobs(
     await runIcalSync(deps);
   });
   await boss.schedule(QUEUES.icalSync, '*/15 * * * *');
+
+  // Assinatura: status do dia (no fuso de cada hotel) e cobranças vencidas.
+  await boss.createQueue(QUEUES.billingTick);
+  await boss.work(QUEUES.billingTick, workOptions, async () => {
+    await runBillingTick(deps);
+  });
+  await boss.schedule(QUEUES.billingTick, '15 3 * * *');
 }

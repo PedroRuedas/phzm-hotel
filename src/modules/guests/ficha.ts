@@ -171,7 +171,10 @@ export async function getFicha(
   tenantSlug: string,
   rawCode: string,
 ): Promise<FichaView> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate', {
+    allowWhenSuspended: true,
+  });
   const code = rawCode.trim().toUpperCase();
   if (!CODE.test(code)) throw new NotFoundError();
   return withTenant(tenantId, async (tx) => {

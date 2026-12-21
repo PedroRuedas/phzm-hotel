@@ -2,6 +2,7 @@
  * Recusas da reserva pública em mensagens para o hóspede. Fora do `actions.ts` (que só pode
  * exportar funções assíncronas) para ter teste de unidade.
  */
+import { SubscriptionRestrictedError } from '@/modules/billing/gates';
 import { PublicPlanError } from '@/modules/booking/public-booking';
 import { InvalidStayError } from '@/modules/rates/quote';
 import { RoomUnavailableError } from '@/modules/reservations/occupancy';
@@ -21,6 +22,9 @@ export interface CreateReservationFailure {
 
 export const UNAVAILABLE = 'Este hotel não está recebendo reservas pelo site agora.';
 export const GENERIC = 'Não foi possível concluir agora. Tente de novo em instantes.';
+/** Hotel com a assinatura restrita: a vitrine fica no ar, sem reserva nova. */
+export const RESTRICTED_NOTICE =
+  'Reservas indisponíveis no momento. Fale com o hotel pelo WhatsApp ou telefone.';
 
 /** Erro conhecido do serviço → resultado da action; desconhecido → `null` (quem chama loga). */
 export function reservationFailure(error: unknown): CreateReservationFailure | null {
@@ -38,6 +42,7 @@ export function reservationFailure(error: unknown): CreateReservationFailure | n
   if (error instanceof MinStayError || error instanceof InvalidStayError) {
     return { ok: false, error: error.message, stale: true };
   }
+  if (error instanceof SubscriptionRestrictedError) return { ok: false, error: RESTRICTED_NOTICE };
   if (error instanceof RateLimitedError) return { ok: false, error: error.message };
   if (error instanceof NotFoundError) return { ok: false, error: UNAVAILABLE };
   return null;

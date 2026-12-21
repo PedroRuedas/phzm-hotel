@@ -332,7 +332,10 @@ export interface ConnectionView {
 
 /** Status da conexão para a tela de Pagamentos (dono e gerente). Nunca os tokens. */
 export async function getConnectionView(headers: Headers, slug: string): Promise<ConnectionView> {
-  const { tenantId, role } = await requireMembership(headers, slug, 'settings.manage');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId, role } = await requireMembership(headers, slug, 'settings.manage', {
+    allowWhenSuspended: true,
+  });
   const row = await withTenant(tenantId, (tx) =>
     tx.mpConnection.findFirst({
       where: { tenantId },

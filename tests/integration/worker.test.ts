@@ -102,6 +102,14 @@ describe('worker (pg-boss)', () => {
     expect(schedules.map((s) => s.cron)).toEqual(['*/15 * * * *']);
   });
 
+  it('registerJobs schedules billing.tick daily at 03:15', async () => {
+    await registerJobs(boss, { now: () => BEAT });
+
+    const schedules = await boss.getSchedules(QUEUES.billingTick);
+    expect(QUEUES.billingTick).toBe('billing.tick');
+    expect(schedules.map((s) => s.cron)).toEqual(['15 3 * * *']);
+  });
+
   it('stop() resolves cleanly', async () => {
     await registerJobs(boss, { now: () => BEAT }, FAST);
     stopped = true;

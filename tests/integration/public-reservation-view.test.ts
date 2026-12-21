@@ -245,12 +245,15 @@ describe('getPublicReservationView', () => {
     );
   });
 
-  it('hotel suspenso: a página e o polling dão null (igual a token inexistente)', async () => {
+  it('hotel suspenso: a página e o polling continuam, só leitura e sem Pix novo (D11)', async () => {
     const h = await hotel('suspenso');
-    const { token } = await reserve(h);
+    const { token, code } = await reserve(h);
     await owner.query(`update tenant set status = 'SUSPENDED' where id = $1`, [h.tenantId]);
-    expect(await getPublicReservationView(h.slug, token)).toBeNull();
-    expect(await getPublicReservationStatus(h.slug, token, ip())).toBeNull();
+    const view = await getPublicReservationView(h.slug, token);
+    expect(view).toMatchObject({ code, status: 'PENDING', pix: null, mpPix: null });
+    expect(await getPublicReservationStatus(h.slug, token, ip())).toMatchObject({
+      status: 'PENDING',
+    });
   });
 });
 

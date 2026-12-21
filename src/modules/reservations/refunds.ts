@@ -180,7 +180,10 @@ export async function countRefundableOrphans(
   headers: Headers,
   tenantSlug: string,
 ): Promise<number> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve', {
+    allowWhenSuspended: true,
+  });
   const ceiling = refundCeilingQuery(Prisma.sql`
     counted.tenant_id = p.tenant_id and counted.reservation_id = p.reservation_id`);
   const filter = Prisma.sql`p.orphan and (${ceiling}) > 0`;
@@ -313,7 +316,10 @@ export async function previewCancellation(
   rawInput: z.input<typeof previewInput>,
   options: RefundOptions = {},
 ): Promise<RefundQuote> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write', {
+    allowWhenSuspended: true,
+  });
   const { reservationId, byHotel } = previewInput.parse(rawInput);
   const now = (options.now ?? (() => new Date()))();
   return withTenant(tenantId, async (tx) => {
@@ -627,7 +633,10 @@ export async function listPendingRefunds(
   headers: Headers,
   tenantSlug: string,
 ): Promise<PendingRefunds> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve', {
+    allowWhenSuspended: true,
+  });
   return withTenant(tenantId, async (tx) => {
     const where = { tenantId, status: 'PENDING' as const };
     const rows = await tx.refundRequest.findMany({
@@ -701,7 +710,10 @@ export async function refundCredit(
   rawInput: RefundCreditInput,
   options: RefundOptions = {},
 ): Promise<{ paymentId: string }> {
-  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve');
+  // Passa no suspenso: o hóspede hospedado precisa sair e acertar a conta (D4).
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve', {
+    allowWhenSuspended: true,
+  });
   const input = creditInput.parse(rawInput);
   const now = (options.now ?? (() => new Date()))();
   const { paymentId, refundPaymentIds } = await mapped(() =>

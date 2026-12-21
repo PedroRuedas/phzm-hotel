@@ -1,4 +1,6 @@
+import { isPanelLocked, SubscriptionSuspendedError } from '@/modules/billing/gates';
 import { db } from '@/server/db/client';
+import { withTenant } from '@/server/db/tenant';
 
 import { getAuth } from './auth';
 import { ForbiddenError, NotFoundError, UnauthorizedError } from './errors';
@@ -17,14 +19,34 @@ export async function requireSession(headers: Headers): Promise<{ userId: string
   return { userId: session.user.id, email: session.user.email };
 }
 
+/** Ações que passam com o hotel suspenso (D4): pagar a assinatura, LGPD e remover acessos. */
+const ALLOWED_WHEN_SUSPENDED: ReadonlySet<Action> = new Set<Action>([
+  'billing.manage',
+  'guests.export_delete',
+  'members.manage',
+]);
+
+export interface MembershipOptions {
+  /**
+   * Passa mesmo com o hotel suspenso: leituras do painel (que fica só para consulta) e o que o
+   * hóspede já hospedado precisa para sair (check-out, pagamento, consumo, devolver crédito).
+   */
+  allowWhenSuspended?: boolean;
+}
+
 /**
  * Porta de autorização de toda página/ação do hotel: sessão válida, hotel existente,
  * vínculo do usuário com ele e (opcional) permissão para a ação. Falha fechada.
+ *
+ * Com o hotel em `SUSPENDED`, uma ação recusa com `SubscriptionSuspendedError`, menos as de
+ * `ALLOWED_WHEN_SUSPENDED`, as chamadas sem ação (leitura de página) e as com
+ * `allowWhenSuspended`. A permissão é conferida antes: quem não pode recebe `ForbiddenError`.
  */
 export async function requireMembership(
   headers: Headers,
   tenantSlug: string,
   action?: Action,
+  opts: MembershipOptions = {},
 ): Promise<{ userId: string; tenantId: string; role: Role }> {
   const { userId } = await requireSession(headers);
 
@@ -47,6 +69,14 @@ export async function requireMembership(
   const role = parseRole(member.role);
   if (!role) throw new ForbiddenError();
   if (action && !can(role, action)) throw new ForbiddenError();
+
+  if (action && !opts.allowWhenSuspended && !ALLOWED_WHEN_SUSPENDED.has(action)) {
+    const tenant = await withTenant(tenantId, (tx) =>
+      tx.tenant.findUnique({ where: { id: tenantId }, select: { status: true } }),
+    );
+    if (!tenant) throw new NotFoundError();
+    if (isPanelLocked(tenant.status)) throw new SubscriptionSuspendedError();
+  }
 
   return { userId, tenantId, role };
 }

@@ -1,5 +1,8 @@
 import { hotelLiderFloorPlan } from '@/brands/hotel-lider/floor-plan';
 import { addDays, todayIn } from '@/lib/dates';
+import { recordAudit } from '@/modules/audit/audit';
+import { subscriptionState } from '@/modules/billing/state';
+import { addCalendarMonths } from '@/modules/billing/subscription-sync';
 import { createPublicReservation } from '@/modules/booking/public-booking';
 import {
   connectTestAccount,
@@ -79,6 +82,9 @@ export async function seedPilot(
 ): Promise<SeedDemoResult & { brandChanged: boolean }> {
   const { brandKey, ...demo } = options;
   const existing = await findPilotOwner(ownerDb, demo.slug, demo.email);
+  // Um piloto antigo com o teste vencido pode estar suspenso, e o seed usa ações que o suspenso
+  // e o restrito recusam (reserva, configurações): a assinatura é ativada antes delas.
+  const now = demo.now ?? new Date();
   let result: SeedDemoResult;
   if (demo.slug === PILOT.slug) {
     const hotel =
@@ -91,10 +97,12 @@ export async function seedPilot(
         hotelName: demo.hotelName,
         ownerName: demo.ownerName ?? PILOT.ownerName,
       }));
+    // A limpeza só apaga e pode recusar: vem antes, para uma recusa não mudar nada.
     const removed = await pruneLegacyLiderInventory(hotel.tenantId, hotel.userId!);
     if (removed.length > 0) {
       demo.log?.(`Tipos antigos da demo removidos do Hotel Líder: ${removed.join(', ')}.`);
     }
+    await activatePilotSubscription(hotel.tenantId, now);
     const seeded = await seedLiderInventory(hotel.tenantId, hotel.userId!, demo.now ?? new Date());
     if (seeded) demo.log?.('Inventário do Hotel Líder preparado com 48 apartamentos.');
     const operated = await seedLiderOperations(
@@ -109,7 +117,12 @@ export async function seedPilot(
     }
     result = { created: !existing, slug: demo.slug, email: demo.email };
   } else {
+    if (existing) await activatePilotSubscription(existing.tenantId, now);
     result = await seedDemo(demo);
+    if (!existing) {
+      const created = await findPilotOwner(ownerDb, demo.slug, demo.email);
+      if (created) await activatePilotSubscription(created.tenantId, now);
+    }
   }
   const headers = await signIn(demo.email, demo.password);
   await seedPilotBooking(ownerDb, result.slug, headers, demo);
@@ -125,6 +138,49 @@ export async function seedPilot(
     }
   }
   return { ...result, brandChanged };
+}
+
+/**
+ * O piloto fica numa assinatura paga (D10): plano `HOTEL`, período de 1 ano a partir da
+ * execução e status `ACTIVE`. Idempotente: com um período ainda em vigor, não mexe nas datas;
+ * só renova quando não há período ou ele já venceu. O status sai das datas, como no job.
+ */
+export async function activatePilotSubscription(tenantId: string, now: Date): Promise<void> {
+  await withTenant(tenantId, async (tx) => {
+    await tx.$queryRaw`select id from tenant where id = ${tenantId}::uuid for update`;
+    const tenant = await tx.tenant.findUniqueOrThrow({
+      where: { id: tenantId },
+      select: { status: true, timezone: true, trialEndsAt: true },
+    });
+    const current = await tx.subscription.findUnique({
+      where: { tenantId },
+      select: { plan: true, currentPeriodEnd: true },
+    });
+    const inForce = current?.currentPeriodEnd && current.currentPeriodEnd.getTime() > now.getTime();
+    const currentPeriodEnd = inForce ? current.currentPeriodEnd! : addCalendarMonths(now, 12);
+    if (!current || current.plan !== 'HOTEL' || !inForce) {
+      await tx.subscription.upsert({
+        where: { tenantId },
+        create: { tenantId, plan: 'HOTEL', billingCycle: 'YEARLY', currentPeriodEnd },
+        update: { plan: 'HOTEL', billingCycle: 'YEARLY', currentPeriodEnd },
+      });
+    }
+    const status = subscriptionState(
+      now,
+      { trialEndsAt: tenant.trialEndsAt, currentPeriodEnd },
+      tenant.timezone,
+    );
+    if (status !== tenant.status) {
+      await tx.tenant.update({ where: { id: tenantId }, data: { status } });
+      await recordAudit(tx, {
+        actorUserId: null,
+        action: 'subscription.status_changed',
+        entity: 'tenant',
+        entityId: tenantId,
+        metadata: { from: tenant.status, to: status, source: 'seed.pilot' },
+      });
+    }
+  });
 }
 
 /** Prazo do sinal da reserva de exemplo do piloto: 7 dias. */

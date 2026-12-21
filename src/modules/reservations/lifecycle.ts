@@ -334,10 +334,14 @@ export async function checkOut(
   rawInput: CheckOutInput,
   options: LifecycleOptions = {},
 ): Promise<CheckOutResult> {
+  // Passa no suspenso: o hóspede hospedado precisa sair e acertar a conta (D4).
   const { userId, tenantId, role } = await requireMembership(
     headers,
     tenantSlug,
     'reservations.write',
+    {
+      allowWhenSuspended: true,
+    },
   );
   const { reservationId, pendingReason, chargeUnusedNights } = checkOutInput.parse(rawInput);
   if (pendingReason !== undefined && !can(role, 'refunds.approve')) {

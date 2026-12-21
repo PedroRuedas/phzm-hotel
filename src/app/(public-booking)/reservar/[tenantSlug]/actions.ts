@@ -22,6 +22,7 @@ import {
   type SearchInput,
   type SearchResult,
 } from '@/modules/booking/public-search';
+import { SubscriptionRestrictedError } from '@/modules/billing/gates';
 import { isValidCpf } from '@/modules/payments/cpf';
 import { InvalidStayError } from '@/modules/rates/quote';
 import { NotFoundError } from '@/server/auth/errors';
@@ -32,6 +33,7 @@ import {
   type BookingField,
   type CreateReservationFailure,
   GENERIC,
+  RESTRICTED_NOTICE,
   UNAVAILABLE,
   reservationFailure,
 } from './_lib/errors';
@@ -93,6 +95,8 @@ export async function searchAction(
     }
     if (error instanceof RateLimitedError) return { ok: false, error: error.message };
     if (error instanceof NotFoundError) return { ok: false, error: UNAVAILABLE };
+    if (error instanceof SubscriptionRestrictedError)
+      return { ok: false, error: RESTRICTED_NOTICE };
     console.error('searchAction: falha na busca', error);
     return { ok: false, error: GENERIC };
   }

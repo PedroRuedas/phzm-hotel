@@ -62,7 +62,10 @@ export async function loadKpiDataset(
   rawPeriod: { from: string; to: string },
   now: Date,
 ): Promise<KpiDataset> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'finance.view');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'finance.view', {
+    allowWhenSuspended: true,
+  });
   const { from, to } = kpiPeriod.parse(rawPeriod);
   // O período chega resolvido (`resolvePeriod`, com o "hoje" do hotel); `now` fica na
   // assinatura como nos outros carregadores, sem uso aqui.
@@ -185,7 +188,10 @@ export async function loadTodayMovements(
   tenantSlug: string,
   now: Date,
 ): Promise<{ today: LocalDate; arrivals: TodayMovement[]; departures: TodayMovement[] }> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'finance.view');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'finance.view', {
+    allowWhenSuspended: true,
+  });
   return withTenant(tenantId, async (tx) => {
     const today = todayIn(await timezoneOf(tx, tenantId), now);
     const select = {

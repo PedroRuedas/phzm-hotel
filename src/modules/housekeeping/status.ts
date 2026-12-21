@@ -136,7 +136,10 @@ export async function housekeepingBoard(
   tenantSlug: string,
   now: Date,
 ): Promise<HousekeepingBoard> {
-  const { tenantId } = await requireMembership(headers, tenantSlug, 'housekeeping.update');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'housekeeping.update', {
+    allowWhenSuspended: true,
+  });
   return withTenant(tenantId, async (tx) => {
     const tenant = await tx.tenant.findUnique({
       where: { id: tenantId },

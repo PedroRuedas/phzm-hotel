@@ -112,7 +112,10 @@ export async function getRoomCalendars(
   roomId: string,
   deps: { now?: () => Date } = {},
 ): Promise<RoomCalendars> {
-  const { tenantId, role } = await requireMembership(headers, slug, 'reservations.write');
+  // Leitura: o painel suspenso fica só para consulta (D4).
+  const { tenantId, role } = await requireMembership(headers, slug, 'reservations.write', {
+    allowWhenSuspended: true,
+  });
   if (!roomIdInput.safeParse(roomId).success) throw new NotFoundError();
   const now = (deps.now ?? (() => new Date()))();
   const canManage = can(role, 'settings.manage');
