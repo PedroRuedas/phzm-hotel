@@ -17,6 +17,7 @@ import {
 import {
   addCalendarMonths,
   approveSubscriptionPayment,
+  SUBSCRIPTION_SWEEP_WINDOW_MS,
   sweepSubscriptionPayments,
   syncSubscriptionPayment,
 } from '@/modules/billing/subscription-sync';
@@ -418,6 +419,61 @@ describe('aprovação', () => {
     expect((await paymentsOf(h.tenantId))[0]!.status).toBe('APPROVED');
     expect((await stateOf(h.tenantId)).status).toBe('ACTIVE');
     expect((await paymentsOf(other.tenantId))[0]!.status).toBe('PENDING');
+  });
+
+  it('a varredura confere o Pix CANCELLED com id do MP: pago no MP sem webhook, credita os dias', async () => {
+    // Troca de plano com o cancelamento no MP falhando: o Pix antigo segue pagável lá.
+    async function switched(tag: string) {
+      const h = await charged(tag);
+      mp.failNext('UNAVAILABLE');
+      const next = await createSubscriptionCharge(
+        h.headers,
+        h.slug,
+        { plan: 'HOTEL', billingCycle: 'YEARLY' },
+        deps(),
+      );
+      expect((await paymentsOf(h.tenantId)).map((r) => r.status)).toEqual(['CANCELLED', 'PENDING']);
+      return { ...h, next };
+    }
+    const paid = await switched('cxpaid');
+    const unpaid = await switched('cxunpaid');
+    mp.approve(paid.mpId);
+
+    const result = await sweepSubscriptionPayments(only(paid.tenantId, unpaid.tenantId), deps());
+    expect(result).toEqual({ synced: 4, failed: 0 });
+
+    const trialEnd = new Date(NOW.getTime() + 20 * DAY);
+    const [old, current] = await paymentsOf(paid.tenantId);
+    expect(old).toMatchObject({ id: paid.charge.id, status: 'APPROVED' });
+    expect(current).toMatchObject({ id: paid.next.id, status: 'PENDING' });
+    const state = await stateOf(paid.tenantId);
+    expect(state.status).toBe('ACTIVE');
+    expect(state.current_period_end!.getTime()).toBe(addCalendarMonths(trialEnd, 1).getTime());
+    const { rows: alerts } = await owner.query<{ metadata: Record<string, unknown> }>(
+      `select metadata from audit_log
+        where tenant_id = $1 and action = 'subscription.late_payment' and entity_id = $2`,
+      [paid.tenantId, paid.charge.id],
+    );
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.metadata).toMatchObject({
+      alert: true,
+      previousStatus: 'CANCELLED',
+      planApplied: false,
+    });
+
+    // Não pago: fica como estava.
+    expect((await paymentsOf(unpaid.tenantId)).map((r) => r.status)).toEqual([
+      'CANCELLED',
+      'PENDING',
+    ]);
+    expect((await stateOf(unpaid.tenantId)).status).toBe('TRIAL');
+
+    // Passadas 24 h do vencimento, o CANCELLED sai da varredura (não é reconsultado para sempre).
+    const later = new Date(NOW.getTime() + DAY + SUBSCRIPTION_SWEEP_WINDOW_MS + 60_000);
+    expect(await sweepSubscriptionPayments(only(unpaid.tenantId), deps(later))).toEqual({
+      synced: 0,
+      failed: 0,
+    });
   });
 
   it('o job payments.sweep roda a assinatura sem o app OAuth; sem plataforma, não', async () => {

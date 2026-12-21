@@ -466,6 +466,13 @@ O CI constrói os dois alvos a cada PR (job `docker`), sem publicar.
 deixe os dois subirem do mesmo commit. Como um dos dois pode ficar brevemente à frente ou atrás do
 schema, as migrações precisam continuar aditivas (nada de remover ou renomear coluna em uso).
 
+**Pix da assinatura sem id do MP.** A varredura do worker confere, até 24 h depois do vencimento,
+os Pix da assinatura pendentes e os encerrados aqui que ainda têm o id do MP. Uma cobrança
+`CANCELLED` com o motivo `create_failed` no audit não guardou esse id (o MP pode ter criado o Pix
+e a resposta se perdido), então nada a confere sozinho. Se o dono disser que pagou, procure no
+painel do Mercado Pago da Phzm o pagamento cujo `external_reference` é o id da cobrança e, se
+estiver aprovado, confirme o pagamento manual em `/admin/assinaturas`.
+
 Depois do primeiro deploy, confirme `https://<seu-domínio>/api/health`: responde 200 com o banco no
 ar (mesmo com o worker `stale`, para o deploy não oscilar) e 503 com o banco fora.
 

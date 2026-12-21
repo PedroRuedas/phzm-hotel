@@ -270,9 +270,14 @@ export async function syncSubscriptionPayment(
 export type SubscriptionSweepResult = { synced: number; failed: number };
 
 /**
- * Varredura das cobranças `PENDING` do Pix da plataforma, até 24 h depois do vencimento
- * (webhook perdido, ou o MP não alcança a URL). A conexão owner só lista hotel e id; a
- * sincronização de cada uma roda em `withTenant`. Um erro não para as outras.
+ * Varredura das cobranças do Pix da plataforma, até 24 h depois do vencimento (webhook perdido,
+ * ou o MP não alcança a URL). Confere as `PENDING` e também as `CANCELLED` com id do MP: Pix
+ * encerrado aqui (troca de plano, confirmação manual, vencido trocado por outro) cujo
+ * cancelamento no MP pode ter falhado, e que o MP ainda aceita até o vencimento. Pago lá, a
+ * sincronização credita os dias com o alerta `subscription.late_payment`; senão, nada muda. A
+ * janela limita a reconsulta: passadas 24 h do vencimento, a linha sai da varredura.
+ * A conexão owner só lista hotel e id; a sincronização de cada uma roda em `withTenant`. Um
+ * erro não para as outras.
  */
 export async function sweepSubscriptionPayments(
   ownerDb: OwnerQuery,
@@ -281,7 +286,7 @@ export async function sweepSubscriptionPayments(
   const now = (deps.now ?? (() => new Date()))();
   const { rows } = await ownerDb.query<{ tenant_id: string; id: string }>(
     `select tenant_id::text as tenant_id, id::text as id from subscription_payment
-      where status = 'PENDING' and method = 'PIX_MP' and provider_payment_id is not null
+      where status in ('PENDING', 'CANCELLED') and method = 'PIX_MP' and provider_payment_id is not null
         and expires_at > $1
       order by expires_at, id
       limit ${SWEEP_BATCH}`,
