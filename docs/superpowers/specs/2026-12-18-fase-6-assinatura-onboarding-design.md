@@ -258,8 +258,10 @@ o comprovante para <contato>; liberamos em até 1 dia útil."
 
 ### 5.5 Administrador da plataforma
 
-- **Quem é.** A variável `PLATFORM_ADMIN_EMAILS` (lista) define quem é. Não há papel novo no banco 🟡.
-- **Onde.** A tela `/admin/assinaturas` fica fora de qualquer hotel. Recusa com 404 quem não está na
+- **Quem é.** A variável `PLATFORM_ADMIN_USER_IDS` (lista de ids de usuário) define quem é. O id se
+  descobre com `pnpm admin:id <e-mail>`. O e-mail não serve de identidade, porque o cadastro não o
+  verifica (§10, D14). Não há papel novo no banco 🟡.
+- **Onde.** A tela `/admin/assinaturas` fica fora de qualquer hotel. Recusa com 404 quem não tem o id na
   lista, para não revelar que a tela existe.
 - **O que mostra.** Hotéis, status, fim do período, pagamentos pendentes.
 - **Ações:**
@@ -269,8 +271,8 @@ o comprovante para <contato>; liberamos em até 1 dia útil."
   - "Estender teste" (+N dias).
 
   Tudo auditado no hotel com `actor` = admin.
-- **Banco.** Roda como dono (`DATABASE_URL_OWNER`), só nessas ações e só lendo e gravando assinatura e
-  status.
+- **Banco.** O serviço web não usa a credencial de dono (§10, D9). A lista lê pela função
+  `platform_subscription_overview()` como `phzm_app`, e as ações rodam em `withTenant(tenantId)`.
 
 ### 5.6 Onboarding "Primeiros passos"
 
@@ -322,7 +324,7 @@ sozinho.
 - **`.env.example`.** Ganha as variáveis novas:
   - `MP_PLATFORM_ACCESS_TOKEN`, `MP_PLATFORM_WEBHOOK_SECRET`;
   - `PLATFORM_PIX_KEY`, `PLATFORM_CONTACT`;
-  - `PLATFORM_ADMIN_EMAILS`.
+  - `PLATFORM_ADMIN_USER_IDS`.
 - **README.** Ganha a seção "Deploy no Railway", passo a passo:
   1. criar o projeto;
   2. Postgres;
@@ -460,7 +462,7 @@ Todas são 🟡 e foram tomadas por delegação em 2026-12-18.
     - o último pagamento pendente.
 
     Não devolve dado pessoal além do nome do hotel.
-  - As ações do admin rodam em `withTenant(tenantId)`, depois de conferir que o e-mail da sessão está em `PLATFORM_ADMIN_EMAILS`.
+  - As ações do admin rodam em `withTenant(tenantId)`, depois de conferir que o id do usuário da sessão está em `PLATFORM_ADMIN_USER_IDS` (§10, D14).
   - O webhook da plataforma usa `subscription_payment_lookup(provider_id)`, que devolve tenant e id. Depois disso, roda em `withTenant`.
 - **D10. Líder.**
   - O seed do Líder cria a assinatura `ACTIVE`, plano `HOTEL`, período de 1 ano a partir da execução, e põe o status em `ACTIVE`.
@@ -477,3 +479,9 @@ Todas são 🟡 e foram tomadas por delegação em 2026-12-18.
 - **D13. Cobrança pendente e troca de plano ou ciclo.**
   - Se já existe um `PENDING` e o Dono escolhe outro plano ou ciclo, o Pix antigo é cancelado (`cancelPayment`, e no banco `CANCELLED`) e um novo é gerado.
   - Com o mesmo plano e ciclo, o existente é devolvido.
+
+- **D14. Identidade do administrador (revisão de segurança, 2026-12-21).**
+  - O cadastro não verifica o e-mail. Quem se cadastrasse com um e-mail da lista passaria por administrador, então o e-mail não pode ser a identidade.
+  - O administrador é identificado pelo id do usuário, na variável `PLATFORM_ADMIN_USER_IDS`. O id se descobre com `pnpm admin:id <e-mail>`.
+  - Isto substitui `PLATFORM_ADMIN_EMAILS` em todo o texto acima, inclusive na Review Focus do plano (a recusa com 404 vale para qualquer id fora da lista).
+  - A leitura do admin passa por `platform_subscription_overview()` como `phzm_app` (D9). O web nunca usa `DATABASE_URL_OWNER`.

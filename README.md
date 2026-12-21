@@ -345,6 +345,30 @@ ainda usam códigos provisórios; a Fase 5B troca pelos da API da FNRH. O seed d
 pagamentos, e deixa sujos os quartos de quem saiu hoje, para os Indicadores e a Governança terem o
 que mostrar.
 
+## Fase 6A: assinatura e onboarding
+
+O hotel escolhe um plano, paga a assinatura por Pix da conta Mercado Pago da plataforma e fica
+restrito ou suspenso se atrasar. Spec e plano em `docs/superpowers/` (2026-12-18).
+
+- **Planos:** Essencial (até 10 quartos, R$ 99/mês), Pousada (até 25, R$ 199) e Hotel (até 50,
+  R$ 349). O anual custa 10 vezes o mensal; o preço de fundador é 50% de desconto; há tolerância
+  de 2 quartos acima do limite e teste de 30 dias.
+- **Estados:** teste, ativa, vencida (1 a 7 dias de atraso, só aviso), restrita (8 a 59 dias: sem
+  reserva nova no balcão nem na vitrine, mas check-out, pagamento e consumo seguem) e suspensa
+  (60 dias ou mais: painel só para consulta; o dono ainda paga). O job diário `billing.tick`
+  recalcula o estado das datas, no fuso do hotel.
+- **Assinatura:** página do dono com o plano recomendado, CPF/CNPJ cifrado e Pix com QR code,
+  confirmado pelo webhook da plataforma ou pela varredura do worker. Sem o token da plataforma, a
+  página mostra o Pix manual. Faixa de atraso no painel e "Primeiros passos" para o hotel novo.
+- **Administração:** `/admin/assinaturas` para a equipe da Phzm, lida pela função
+  `platform_subscription_overview()` com o papel do app. Os administradores são identificados pelo
+  id de usuário em `PLATFORM_ADMIN_USER_IDS`; descubra o id com `pnpm admin:id <e-mail>`.
+- **Landing:** preços, perguntas frequentes, termos e privacidade. O cadastro exige o aceite.
+- **Piloto:** o seed do Hotel Líder o deixa numa assinatura Hotel ativa por 1 ano.
+- **Deploy:** Dockerfile e roteiro do Railway abaixo.
+
+Ficam para a 6B: ir ao ar, cobrança recorrente no cartão e a revisão jurídica dos termos.
+
 ## Variáveis de ambiente
 
 Todas estão documentadas, com exemplo e comentário, em [`.env.example`](.env.example); as de fases
@@ -384,8 +408,9 @@ O CI constrói os dois alvos a cada PR (job `docker`), sem publicar.
      (as migrações), sem health check nem porta (o Railway não
      escolhe o alvo do Dockerfile; a imagem do `web` já contém o `dist/worker.js`).
 
-5. **Variáveis.** Defina nos dois serviços (use "shared variables" do Railway). Nunca commite
-   valores reais.
+5. **Variáveis.** Defina cada variável só nos serviços da coluna "Serviço" (as de `web` e `worker`
+   cabem em "shared variables" do Railway). A `DATABASE_URL_OWNER` fica só no `worker`; o `web` nunca
+   a recebe. Nunca commite valores reais.
 
    | Variável                                                                                                                                        | Serviço          | Produção                | Para que serve                                                                              |
    | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------- | ------------------------------------------------------------------------------------------- |
@@ -457,4 +482,6 @@ A `main` é a versão oficial: todo trabalho parte dela e volta para ela. O flux
    saldo zerado, governança no celular, indicadores, ficha FNRH com pré-check-in por link e
    exportação e anonimização LGPD. A 5B depende de contas externas: WhatsApp Cloud API (Meta),
    envio da ficha à FNRH (gov.br com Cadastur) e documentos no R2.
-6. **Assinatura, landing e onboarding**: planos e cobrança, landing, onboarding e deploy de produção.
+6. **Assinatura, landing e onboarding**: 6A pronta, com planos, assinatura por Pix da plataforma,
+   estados de atraso, administração, "Primeiros passos", landing com preços e preparo do deploy.
+   A 6B fica para depois: ir ao ar, cobrança recorrente no cartão e revisão jurídica.

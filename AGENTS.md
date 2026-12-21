@@ -40,11 +40,16 @@ todo trabalho novo parte dela.
   hotel)**: conta da estadia com consumos, check-out com saldo zerado ou pendência do gerente,
   quarto sujo depois da saída, Governança no celular, Indicadores, ficha FNRH com pré-check-in por
   link e exportação e anonimização LGPD. Spec e plano em `docs/superpowers/` (2026-12-16).
-- **Próxima: Fase 5B (WhatsApp, FNRH e documentos).** Depende de contas externas: WhatsApp Cloud
-  API (Meta), API da FNRH (gov.br com Cadastur) e bucket R2 para os documentos. Cobre templates e
-  lembretes pelo WhatsApp, envio da ficha à FNRH por fila com os domínios da API, upload de
-  documentos e os dados sensíveis (spec da 5A, §1). Começa pela spec e pelo plano em
-  `docs/superpowers/`, numa branch nova a partir da `main`.
-- Depois: Fase 6 (ver "Fases do roadmap" no `README.md` e a spec geral
+  **Fase 6A (assinatura e onboarding)**: planos, assinatura por Pix da conta Mercado Pago da
+  plataforma, estados de atraso, administração em `/admin`, "Primeiros passos", landing com
+  preços e preparo do deploy no Railway. Spec e plano em `docs/superpowers/` (2026-12-18).
+- **Próximas: Fase 5B e Fase 6B**, ambas dependem de contas externas. A 5B (WhatsApp, FNRH e
+  documentos) precisa da WhatsApp Cloud API (Meta), da API da FNRH (gov.br com Cadastur) e de um
+  bucket R2: templates e lembretes pelo WhatsApp, envio da ficha à FNRH por fila com os domínios da
+  API, upload de documentos e os dados sensíveis (spec da 5A, §1). A 6B (ir ao ar, cobrança
+  recorrente no cartão e revisão jurídica) precisa do domínio, da conta de produção do Mercado
+  Pago e de um advogado. Cada uma começa pela spec e pelo plano em `docs/superpowers/`, numa
+  branch nova a partir da `main`.
+- Depois: o que restar do roadmap (ver "Fases do roadmap" no `README.md` e a spec geral
   `docs/superpowers/specs/2026-12-01-phzm-hotel-design.md`). Cada fase nova ganha spec e plano em
   `docs/superpowers/` antes do código.
