@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { bannerFor, paidUntilOf, payByLabel, statusText } from '@/modules/billing/status-text';
+import { subscriptionState } from '@/modules/billing/state';
+import {
+  bannerFor,
+  paidUntilOf,
+  pausedSinceLabel,
+  payByLabel,
+  statusText,
+} from '@/modules/billing/status-text';
 
 const TZ = 'America/Sao_Paulo';
 // 10/03 às 22:00 em São Paulo já é 11/03 em UTC: a data tem de sair no fuso do hotel.
@@ -27,8 +34,23 @@ describe('statusText', () => {
 });
 
 describe('payByLabel', () => {
-  it('é o vencimento mais 7 dias', () => {
-    expect(payByLabel(PAID_UNTIL, TZ)).toBe('17/03');
+  it('é o último dia de PAST_DUE: o vencimento mais 6 dias (o vencimento é o dia 1)', () => {
+    expect(payByLabel(PAID_UNTIL, TZ)).toBe('16/03');
+  });
+});
+
+describe('pausedSinceLabel', () => {
+  it('é o primeiro dia de RESTRICTED, o dia seguinte ao "pague até"', () => {
+    expect(pausedSinceLabel(PAID_UNTIL, TZ)).toBe('17/03');
+  });
+});
+
+describe('as datas batem com o estado (state.ts)', () => {
+  const dates = { trialEndsAt: PAID_UNTIL, currentPeriodEnd: PAID_UNTIL };
+  it('no "pague até" ainda é PAST_DUE o dia todo; na "pausa", já é RESTRICTED', () => {
+    // 16/03 23:59 e 17/03 00:01 em São Paulo (UTC−3).
+    expect(subscriptionState(new Date('2034-03-17T02:59:00.000Z'), dates, TZ)).toBe('PAST_DUE');
+    expect(subscriptionState(new Date('2034-03-17T03:01:00.000Z'), dates, TZ)).toBe('RESTRICTED');
   });
 });
 
@@ -40,7 +62,7 @@ describe('bannerFor', () => {
   });
   it('usa o texto de cada estado de atraso', () => {
     expect(bannerFor('PAST_DUE', PAID_UNTIL, TZ)).toBe(
-      'Sua assinatura venceu em 10/03. Pague até 17/03 para não pausar as reservas novas.',
+      'Sua assinatura venceu em 10/03. Pague até 16/03 para não pausar as reservas novas.',
     );
     expect(bannerFor('RESTRICTED', PAID_UNTIL, TZ)).toBe(
       'Reservas novas estão pausadas. Pague a assinatura para liberar.',

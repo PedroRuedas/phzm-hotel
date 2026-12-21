@@ -6,7 +6,7 @@ import type { TenantStatus } from '@/generated/prisma/enums';
 import { diffDays, todayIn } from '@/lib/dates';
 
 /** Último dia de PAST_DUE e de RESTRICTED (dias de atraso, o vencimento é o dia 1). */
-const PAST_DUE_UNTIL_DAY = 7;
+export const PAST_DUE_UNTIL_DAY = 7;
 const RESTRICTED_UNTIL_DAY = 59;
 
 export interface SubscriptionDates {

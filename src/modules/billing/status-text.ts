@@ -5,8 +5,7 @@
 import type { TenantStatus } from '@/generated/prisma/enums';
 import { addDays, todayIn, type LocalDate } from '@/lib/dates';
 
-/** Dias entre o vencimento e a pausa das reservas novas (o "pague até" da faixa). */
-export const PAY_BY_DAYS = 7;
+import { PAST_DUE_UNTIL_DAY } from './state';
 
 /** No teste vale o fim do teste; nos outros estados, o fim do período pago (ou do teste, se nunca pagou). */
 export function paidUntilOf(
@@ -27,9 +26,17 @@ export function dueLabel(paidUntil: Date, tz: string): string {
   return dayMonth(todayIn(tz, paidUntil));
 }
 
-/** DD/MM do "pague até": o vencimento mais 7 dias. */
+/**
+ * DD/MM do "pague até": o último dia de `PAST_DUE`. O vencimento é o dia 1 de atraso
+ * (`state.ts`), então é o vencimento mais `PAST_DUE_UNTIL_DAY - 1` dias.
+ */
 export function payByLabel(paidUntil: Date, tz: string): string {
-  return dayMonth(addDays(todayIn(tz, paidUntil), PAY_BY_DAYS));
+  return dayMonth(addDays(todayIn(tz, paidUntil), PAST_DUE_UNTIL_DAY - 1));
+}
+
+/** DD/MM do primeiro dia de `RESTRICTED` (reservas novas pausadas): o dia seguinte ao "pague até". */
+export function pausedSinceLabel(paidUntil: Date, tz: string): string {
+  return dayMonth(addDays(todayIn(tz, paidUntil), PAST_DUE_UNTIL_DAY));
 }
 
 /** O estado em palavras, para a página "Assinatura". */
@@ -42,7 +49,7 @@ export function statusText(status: TenantStatus, paidUntil: Date, tz: string): s
     case 'PAST_DUE':
       return `Venceu em ${dueLabel(paidUntil, tz)}`;
     case 'RESTRICTED':
-      return `Reservas pausadas desde ${payByLabel(paidUntil, tz)}`;
+      return `Reservas pausadas desde ${pausedSinceLabel(paidUntil, tz)}`;
     case 'SUSPENDED':
       return 'Suspensa';
   }
