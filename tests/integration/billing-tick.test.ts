@@ -127,13 +127,15 @@ describe('runBillingTick', () => {
     ]);
   });
 
-  it('expira a cobrança PENDING vencida e deixa a válida', async () => {
+  it('expira a PENDING vencida há mais de 24 h; dentro da janela da varredura ela fica', async () => {
     // Teste em vigor: o status não muda, só as cobranças.
     const a = await tenant(at('2034-02-01'));
     const b = await tenant(at('2034-02-01'));
     const now = at('2034-01-20');
-    const stale = await pendingPayment(a, new Date(now.getTime() - 60_000));
-    const valid = await pendingPayment(b, new Date(now.getTime() + 60 * 60_000));
+    const HOUR = 60 * 60_000;
+    const stale = await pendingPayment(a, new Date(now.getTime() - 25 * HOUR));
+    // Vencida há 1 h: a varredura ainda reconsulta o MP, então continua PENDING.
+    const valid = await pendingPayment(b, new Date(now.getTime() - HOUR));
 
     await expect(runBillingTick({ now: () => now }, only(a, b))).resolves.toEqual({
       changed: 0,

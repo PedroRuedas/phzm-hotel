@@ -1,6 +1,7 @@
 import type { TenantStatus } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
 import { subscriptionState } from '@/modules/billing/state';
+import { SUBSCRIPTION_SWEEP_WINDOW_MS } from '@/modules/billing/subscription-sync';
 import { ownerQuery, type OwnerQuery } from '@/server/db/owner';
 import { withTenant } from '@/server/db/tenant';
 
@@ -17,7 +18,7 @@ type TenantRow = {
 /**
  * Job diário da assinatura (`billing.tick`, 03:15). Recalcula o status de cada hotel a partir
  * das datas (D8), no fuso dele, e grava só quando muda, auditando `subscription.status_changed`
- * com `{ from, to }`. Expira as cobranças `PENDING` vencidas. Rodar de novo no mesmo dia não
+ * com `{ from, to }`. Expira as cobranças `PENDING` vencidas há mais de 24 h (a janela da varredura). Rodar de novo no mesmo dia não
  * muda nada.
  *
  * A conexão owner só lista hotéis e cobranças; cada escrita roda em `withTenant`, que relê as
@@ -53,16 +54,19 @@ export async function runBillingTick(
     }
   }
 
+  // Só depois da janela da varredura (24 h após o vencimento): até lá a varredura ainda reconsulta
+  // o MP e aprova um Pix pago cujo webhook se perdeu. Expirar antes tiraria a cobrança dela.
+  const expireBefore = new Date(now.getTime() - SUBSCRIPTION_SWEEP_WINDOW_MS);
   const { rows: pending } = await ownerDb.query<{ tenant_id: string; id: string }>(
     `select tenant_id::text as tenant_id, id::text as id from subscription_payment
       where status = 'PENDING' and expires_at < $1
       order by expires_at, id`,
-    [now],
+    [expireBefore],
   );
   let expired = 0;
   for (const row of pending) {
     try {
-      if (await expirePayment(row.tenant_id, row.id, now)) expired += 1;
+      if (await expirePayment(row.tenant_id, row.id, expireBefore)) expired += 1;
     } catch (error) {
       failed += 1;
       logFailure('billing.tick_expire_failed', row.tenant_id, error);
@@ -108,11 +112,18 @@ async function applyStatus(tenantId: string, now: Date): Promise<boolean> {
   });
 }
 
-/** `PENDING` vencida → `EXPIRED`. Um webhook tardio ainda aprova (`subscription-sync.ts`). */
-async function expirePayment(tenantId: string, paymentId: string, now: Date): Promise<boolean> {
+/**
+ * `PENDING` vencida antes de `expireBefore` → `EXPIRED`. Um webhook tardio ainda aprova
+ * (`subscription-sync.ts`).
+ */
+async function expirePayment(
+  tenantId: string,
+  paymentId: string,
+  expireBefore: Date,
+): Promise<boolean> {
   return withTenant(tenantId, async (tx) => {
     const { count } = await tx.subscriptionPayment.updateMany({
-      where: { id: paymentId, tenantId, status: 'PENDING', expiresAt: { lt: now } },
+      where: { id: paymentId, tenantId, status: 'PENDING', expiresAt: { lt: expireBefore } },
       data: { status: 'EXPIRED' },
     });
     if (count === 0) return false;
