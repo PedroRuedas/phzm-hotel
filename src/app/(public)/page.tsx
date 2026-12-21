@@ -1,4 +1,4 @@
-import { CalendarCheck, MessageCircle, QrCode } from 'lucide-react';
+import { CalendarCheck, ClipboardCheck, QrCode } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 
@@ -23,9 +23,9 @@ const POINTS = [
     body: 'O hóspede reserva pela sua página e paga o sinal no Pix, sem comissão de canal.',
   },
   {
-    icon: MessageCircle,
-    title: 'WhatsApp automático',
-    body: 'Confirmação, instruções de chegada e lembrete de check-out enviados na hora certa.',
+    icon: ClipboardCheck,
+    title: 'Pré-check-in por link',
+    body: 'O hóspede preenche a ficha antes de chegar, e a recepção só confere. O WhatsApp oficial chega em breve.',
   },
 ] as const;
 
@@ -79,8 +79,8 @@ export default function LandingPage() {
               Pousada cheia, recepção tranquila.
             </h1>
             <p className="max-w-[38ch] text-lg leading-relaxed text-muted-foreground sm:text-xl">
-              Reservas organizadas, zero overbooking e mais reservas diretas sem comissão, com Pix e
-              WhatsApp automáticos.
+              Reservas organizadas, zero overbooking e mais reservas diretas sem comissão, com Pix
+              direto na conta do seu hotel.
             </p>
             <div className="flex flex-col gap-3 sm:flex-row">
               <Button asChild size="lg">
