@@ -1,0 +1,29 @@
+# Segredos e ambiente local
+.env
+.env.*
+!.env.example
+
+# Controle de versão e ferramentas de agente
+.git
+.github
+.claude
+.superpowers
+.tmp
+.pg-data
+
+# Gerados e dependências (o build instala e gera de novo dentro da imagem)
+node_modules
+.next
+dist
+src/generated
+coverage
+playwright-report
+test-results
+*.tsbuildinfo
+*.log
+
+# Testes e documentação não entram na imagem
+tests
+docs
+playwright.config.ts
+vitest.config.mts

@@ -349,18 +349,95 @@ que mostrar.
 
 Todas estão documentadas, com exemplo e comentário, em [`.env.example`](.env.example); as de fases
 futuras trazem o marcador `# Fase N`. A validação em tempo de execução fica em `src/env.ts` (Zod).
+A tabela do deploy, com o que é obrigatório em produção, está no passo 5 de
+[Deploy no Railway](#deploy-no-railway).
 
-## Deploy (Railway)
+## Deploy no Railway
 
-Passos a completar na Fase 6. Plano:
+O `Dockerfile` da raiz gera uma imagem com os dois processos (Node 24, sem root). Ele tem dois
+alvos: `web` (o padrão: `next start`, usa a `PORT` do Railway) e `worker` (`node dist/worker.js`).
+O `scripts/release.mjs` roda `prisma migrate deploy` com `DATABASE_URL_OWNER` no pre-deploy do
+`web` e sai com erro se a migração falhar, o que cancela o deploy. Nunca roda `migrate reset`.
+O CI constrói os dois alvos a cada PR (job `docker`), sem publicar.
 
-1. Um projeto Railway com três serviços: `web` (`pnpm start`), `worker` (`node dist/worker.js`,
-   após `pnpm worker:build`) e Postgres gerenciado com backups.
-2. `prisma migrate deploy` no pre-deploy do `web`, com `DATABASE_URL_OWNER`.
-3. Crie o login `phzm_web` uma vez (`pnpm db:setup`) e configure as variáveis de `.env.example`.
-4. **Health check do `web`: caminho `/api/health`.** Responde 200 com o banco no ar (mesmo com o
-   worker `stale`, para o deploy não oscilar) e 503 com o banco fora.
-5. Ambientes `staging` e `production`.
+1. **Projeto.** Crie um projeto no Railway ligado a este repositório. Use um projeto por ambiente
+   (`staging` e `production`).
+2. **Postgres.** Adicione o serviço Postgres gerenciado e ative os backups. A migração `init` cria
+   o papel `phzm_app`; o login `phzm_web` vem no passo seguinte.
+3. **Papel `phzm_web`.** Uma vez por banco, e antes do primeiro deploy, rode da sua máquina contra o
+   banco gerenciado, com a URL pública do Postgres como dono e uma senha forte em
+   `APP_DB_PASSWORD`:
+
+   ```bash
+   railway run pnpm db:setup
+   ```
+
+   O comando cria o login `phzm_web` (sem `BYPASSRLS`) e as permissões. Use a mesma senha na
+   `DATABASE_URL` do passo 5.
+
+4. **Serviços `web` e `worker`.** Crie os dois a partir do mesmo repositório (builder Dockerfile):
+   - `web`: usa o `railway.json` (pre-deploy `node scripts/release.mjs`, health check
+     `/api/health`). Gere o domínio no passo 6. O Dockerfile termina no alvo `web`, então não
+     precisa de configuração extra.
+   - `worker`: em Settings, aponte o "Config as Code" para `/railway.worker.json`, que só troca o
+     comando de início para `node dist/worker.js`, sem health check nem porta (o Railway não
+     escolhe o alvo do Dockerfile; a imagem do `web` já contém o `dist/worker.js`). O worker não
+     roda migrações.
+
+5. **Variáveis.** Defina nos dois serviços (use "shared variables" do Railway). Nunca commite
+   valores reais.
+
+   | Variável                                                                                                                                        | Produção                | Para que serve                                                                                 |
+   | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------- |
+   | `DATABASE_URL`                                                                                                                                  | Obrigatória             | Conexão do app com o papel `phzm_web` (sujeito ao RLS).                                        |
+   | `DATABASE_URL_OWNER`                                                                                                                            | Obrigatória             | Papel dono do schema: migrations (pre-deploy) e worker pg-boss. O web não a usa nas consultas. |
+   | `BETTER_AUTH_SECRET`                                                                                                                            | Obrigatória             | Segredo das sessões (mínimo 32 caracteres; `openssl rand -base64 32`).                         |
+   | `BETTER_AUTH_URL`                                                                                                                               | Obrigatória             | URL pública do Better Auth, a mesma do `APP_URL`.                                              |
+   | `APP_URL`                                                                                                                                       | Obrigatória             | URL pública: links de e-mail e de pagamento, callback OAuth e notificações do Mercado Pago.    |
+   | `RESEND_API_KEY`                                                                                                                                | Obrigatória             | Envio de e-mails. Sem ela, vão para o console.                                                 |
+   | `EMAIL_FROM`                                                                                                                                    | Recomendada             | Remetente dos e-mails (tem padrão).                                                            |
+   | `NEXT_PUBLIC_APP_NAME`                                                                                                                          | Opcional                | Nome do produto na interface. Entra no build: defina antes do deploy.                          |
+   | `SIGNUP_LIMIT_PER_HOUR`                                                                                                                         | Opcional                | Cadastros por IP por hora (padrão 5).                                                          |
+   | `PAYMENTS_ENCRYPTION_KEY`                                                                                                                       | Obrigatória             | Chave de 32 bytes em base64 que cifra tokens do Mercado Pago, CPF/CNPJ, iCal e documentos.     |
+   | `MP_CLIENT_ID`, `MP_CLIENT_SECRET`                                                                                                              | Obrigatórias            | Aplicação OAuth do Mercado Pago, para o hotel conectar a conta dele (Pix automático).          |
+   | `MP_WEBHOOK_SECRET`                                                                                                                             | Obrigatória             | Valida a assinatura das notificações dos hotéis.                                               |
+   | `MP_PLATFORM_ACCESS_TOKEN`                                                                                                                      | Recomendada             | Token da conta Mercado Pago da Phzm: cobra a assinatura por Pix. Sem ele, só o Pix manual.     |
+   | `MP_PLATFORM_WEBHOOK_SECRET`                                                                                                                    | Com o token da Phzm     | Valida as notificações da conta da plataforma.                                                 |
+   | `PLATFORM_PIX_KEY`                                                                                                                              | Sem o token da Phzm     | Chave Pix da Phzm exibida no pagamento manual da assinatura.                                   |
+   | `PLATFORM_CONTACT`                                                                                                                              | Recomendada             | Contato para o hotel enviar o comprovante do Pix manual.                                       |
+   | `PLATFORM_ADMIN_USER_IDS`                                                                                                                       | Obrigatória (1º admin)  | Ids de usuário dos administradores, separados por vírgula. Vazio: `/admin` responde 404.       |
+   | `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`                                             | Futura (Fase 5B)        | WhatsApp Cloud API. Ainda não são lidas.                                                       |
+   | `FNRH_BASE_URL`                                                                                                                                 | Futura (Fase 5B)        | API da FNRH Digital. Ainda não é lida.                                                         |
+   | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`                                                                          | Futura (Fase 5B)        | Bucket dos documentos (R2). Ainda não são lidas.                                               |
+   | `SENTRY_DSN`                                                                                                                                    | Futura                  | Erros em produção. Ainda não é lida.                                                           |
+   | `APP_DB_PASSWORD`, `SHADOW_DATABASE_URL`, `SEED_DEMO_PASSWORD`, `SEED_PILOT_PASSWORD`, `MP_TEST_ACCESS_TOKEN`, `MP_FAKE`, `ICAL_ALLOW_INSECURE` | Não definir no servidor | Só desenvolvimento, testes e comandos locais (`db:setup`, `db:drift`, seeds, `mp:smoke`).      |
+
+   A porta vem da `PORT`, que o Railway define sozinho. Com `MP_CLIENT_ID`, a
+   `PAYMENTS_ENCRYPTION_KEY` precisa ter 32 bytes em base64, senão o app recusa subir.
+
+6. **Domínio.** No serviço `web`, gere o domínio do Railway ou aponte o seu e use a URL final em
+   `APP_URL` e `BETTER_AUTH_URL`. Faça um novo deploy depois de trocá-las.
+7. **Webhook do Mercado Pago da plataforma.** No painel de desenvolvedores da conta da Phzm,
+   cadastre a notificação `https://<seu-domínio>/api/webhooks/mercadopago/plataforma` (evento de
+   pagamentos) e copie o segredo para `MP_PLATFORM_WEBHOOK_SECRET`. O webhook dos hotéis é outro
+   (`/api/webhooks/mercadopago/<id do hotel>`) e usa `MP_WEBHOOK_SECRET`.
+8. **Primeiro administrador.** O administrador é identificado pelo **id do usuário**, não pelo
+   e-mail: o e-mail não é verificado, e listar um e-mail deixaria quem o cadastrasse primeiro virar
+   administrador. Por isso:
+   1. crie a conta em `/cadastro`;
+   2. descubra o id contra a produção, com a URL do dono do banco:
+
+      ```bash
+      railway run pnpm admin:id seu@email.com
+      ```
+
+      (o comando lê `DATABASE_URL_OWNER`; confira que ela aponta para o banco de produção);
+
+   3. cole o id em `PLATFORM_ADMIN_USER_IDS` (vários, separados por vírgula);
+   4. faça um novo deploy do `web`. `/admin/assinaturas` passa a abrir só para esse usuário.
+
+Depois do primeiro deploy, confirme `https://<seu-domínio>/api/health`: responde 200 com o banco no
+ar (mesmo com o worker `stale`, para o deploy não oscilar) e 503 com o banco fora.
 
 ## Fases do roadmap
 

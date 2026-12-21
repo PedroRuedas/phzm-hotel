@@ -92,3 +92,20 @@ jobs:
             test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  # Garante que o Dockerfile não quebra em silêncio. Sem push: só constrói os dois alvos.
+  # O segundo build reaproveita as camadas em cache do primeiro (mesmo runner).
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build do alvo web
+        run: docker build --target web --tag phzm-hotel:web .
+
+      - name: Build do alvo worker
+        run: docker build --target worker --tag phzm-hotel:worker .
