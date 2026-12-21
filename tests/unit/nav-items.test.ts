@@ -16,6 +16,7 @@ describe('bottomBarFor', () => {
       'tarifas',
       'configuracoes',
       'pagamentos',
+      'assinatura',
     ]);
     expect(more.filter((i) => !i.available)).toEqual([]);
   });
@@ -24,7 +25,7 @@ describe('bottomBarFor', () => {
     const { bar, more } = bottomBarFor('front_desk');
     expect(keys(bar)).toEqual(['hoje', 'mapa', 'reservas', 'governanca']);
     expect(keys([...bar, ...more])).not.toContain('quartos');
-    expect(keys(more)).toEqual(['equipe']);
+    expect(keys(more)).toEqual(['equipe', 'assinatura']);
   });
 
   it('Pagamentos: dono e gerente veem; recepção e governança não', () => {

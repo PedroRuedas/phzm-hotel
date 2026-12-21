@@ -69,7 +69,12 @@ export default async function TodayPage({ params }: PageProps<'/[tenantSlug]'>) 
             <p className="text-base text-muted-foreground">Bom te ver por aqui, {firstName}.</p>
           ) : null}
         </div>
-        {ctx.tenant.status === 'TRIAL' ? <TrialBadge days={days} /> : null}
+        {ctx.tenant.status === 'TRIAL' ? (
+          <TrialBadge
+            days={days}
+            chooseSlug={can(ctx.role, 'billing.manage') ? tenantSlug : undefined}
+          />
+        ) : null}
       </header>
 
       <section aria-label="Indicadores do dia" className="grid gap-4 sm:grid-cols-3">

@@ -2,6 +2,7 @@ import {
   BedDouble,
   CalendarDays,
   ChartColumn,
+  CreditCard,
   KeyRound,
   LayoutGrid,
   Landmark,
@@ -92,6 +93,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
     segment: 'configuracoes/pagamentos',
     icon: Landmark,
     action: 'settings.manage',
+    available: true,
+  },
+  {
+    // Todos veem o status; só o dono escolhe plano e paga (a página e as actions conferem).
+    // A Limpeza fica de fora em `navItemsFor`, e a página recusa com 403.
+    key: 'assinatura',
+    label: 'Assinatura',
+    segment: 'assinatura',
+    icon: CreditCard,
     available: true,
   },
 ];

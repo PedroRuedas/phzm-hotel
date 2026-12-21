@@ -1,10 +1,10 @@
 import { CircleAlert, MessageCircle } from 'lucide-react';
 import type { Metadata } from 'next';
-import Image from 'next/image';
 import { notFound } from 'next/navigation';
 import { cache } from 'react';
 
 import { describePolicy } from '@/app/(app)/[tenantSlug]/reservas/_lib/policy-text';
+import { PixQr } from '@/components/payments/pix-qr';
 import { Button } from '@/components/ui/button';
 import { formatBRL } from '@/lib/money';
 import { cn } from '@/lib/utils';
@@ -149,7 +149,13 @@ export default async function PublicReservationPage({
                   />
                 ) : null}
 
-                {qr ? <MpPixQr qr={qr} /> : null}
+                {qr ? (
+                  <PixQr
+                    qrCode={qr.qrCode}
+                    qrCodeBase64={qr.qrCodeBase64}
+                    alt="QR code do Pix do sinal"
+                  />
+                ) : null}
 
                 {pending && pixState === 'NEEDS_PAYER' ? (
                   <PayerForm tenantSlug={tenantSlug} token={token} needsEmail={view.needsEmail} />
@@ -263,35 +269,6 @@ export default async function PublicReservationPage({
         </div>
       </main>
     </>
-  );
-}
-
-/** QR do Pix do Mercado Pago (PNG que o MP devolve) e o copia e cola, com "Copiar". */
-function MpPixQr({ qr }: { qr: NonNullable<PublicReservationView['mpPix']> }) {
-  return (
-    <div className="flex flex-col items-center gap-4 border-t border-border pt-5">
-      {qr.qrCodeBase64 ? (
-        <Image
-          src={`data:image/png;base64,${qr.qrCodeBase64}`}
-          alt="QR code do Pix do sinal"
-          width={224}
-          height={224}
-          unoptimized
-          data-testid="pix-qr"
-          className="size-56 rounded-xl border border-border bg-white p-2"
-        />
-      ) : null}
-      <div className="flex w-full flex-col gap-3">
-        <p className="text-sm text-muted-foreground">Pix copia e cola</p>
-        <p
-          data-testid="pix-copy-paste"
-          className="max-h-28 overflow-y-auto rounded-lg bg-muted px-4 py-3 font-mono text-sm break-all"
-        >
-          {qr.qrCode}
-        </p>
-        <CopyButton value={qr.qrCode} label="Copiar código Pix" />
-      </div>
-    </div>
   );
 }
 

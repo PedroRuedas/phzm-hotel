@@ -98,6 +98,14 @@ const MODULES = {
     permission: 'payments.connect',
     denied: 'Só o dono do hotel pode conectar ou desconectar o Mercado Pago.',
   },
+  assinatura: {
+    load: () => import('@/app/(app)/[tenantSlug]/assinatura/actions'),
+    shape: 'result',
+    // Todos veem o status, mas escolher plano e gerar o Pix é só do dono (billing.manage).
+    role: 'front_desk',
+    permission: 'billing.manage',
+    denied: 'Só o dono do hotel pode gerenciar a assinatura.',
+  },
   mapa: {
     load: () => import('@/app/(app)/[tenantSlug]/mapa/actions'),
     shape: 'result',

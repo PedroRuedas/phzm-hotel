@@ -21,6 +21,8 @@ export interface TenantContext {
     name: string;
     status: TenantStatus;
     trialEndsAt: Date;
+    /** Fim do período pago; nulo enquanto nunca pagou. */
+    currentPeriodEnd: Date | null;
     timezone: string;
   };
   hotels: Array<{ slug: string; name: string }>;
@@ -36,9 +38,9 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
   const requestHeaders = await headers();
   return guardPage(`/${slug}`, async () => {
     const { userId, tenantId, role } = await requireMembership(requestHeaders, slug);
-    const [tenant, hotels, user] = await Promise.all([
-      withTenant(tenantId, (tx) =>
-        tx.tenant.findUnique({
+    const [found, hotels, user] = await Promise.all([
+      withTenant(tenantId, async (tx) => {
+        const row = await tx.tenant.findUnique({
           where: { id: tenantId },
           select: {
             slug: true,
@@ -48,11 +50,17 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
             timezone: true,
             brandKey: true,
           },
-        }),
-      ),
+        });
+        const subscription = await tx.subscription.findUnique({
+          where: { tenantId },
+          select: { currentPeriodEnd: true },
+        });
+        return row ? { ...row, currentPeriodEnd: subscription?.currentPeriodEnd ?? null } : null;
+      }),
       listMyTenants(userId),
       db.user.findUnique({ where: { id: userId }, select: { name: true } }),
     ]);
+    const tenant = found;
     if (!tenant)
       throw new Error(`Tenant ${tenantId} sem registro em tenant (cadastro incompleto).`);
     return {
