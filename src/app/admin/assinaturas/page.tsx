@@ -1,0 +1,138 @@
+import type { Metadata } from 'next';
+import { headers } from 'next/headers';
+import { notFound } from 'next/navigation';
+
+import type { TenantStatus } from '@/generated/prisma/enums';
+import { centsToInput, formatBRL } from '@/lib/money';
+import { chargeAmount, PLANS } from '@/modules/billing/plans';
+import { listSubscriptionsOverview } from '@/modules/billing/platform-admin';
+import { NotFoundError } from '@/server/auth/errors';
+
+import { ExtendTrialForm, FounderForm, ManualPaymentForm } from './admin-forms';
+
+export const metadata: Metadata = {
+  title: 'Assinaturas · Administração',
+  robots: { index: false, follow: false },
+};
+
+const STATUS_LABEL: Record<TenantStatus, string> = {
+  TRIAL: 'Em teste',
+  ACTIVE: 'Em dia',
+  PAST_DUE: 'Atrasado',
+  RESTRICTED: 'Restrito',
+  SUSPENDED: 'Suspenso',
+};
+
+const DATE = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+});
+
+function day(date: Date | null): string {
+  return date ? DATE.format(date) : '—';
+}
+
+/**
+ * Administração da plataforma: hotéis, status, datas e cobrança pendente, com as três ações.
+ * Fora de `PLATFORM_ADMIN_EMAILS` (ou sem sessão) responde 404, igual a uma rota inexistente.
+ * Layout próprio, fora do painel do hotel.
+ */
+export default async function AdminSubscriptionsPage() {
+  const requestHeaders = await headers();
+  let rows;
+  try {
+    rows = await listSubscriptionsOverview(requestHeaders);
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    throw error;
+  }
+
+  return (
+    <main className="mx-auto flex w-full max-w-5xl flex-col gap-8 px-4 py-8 sm:px-8">
+      <header className="flex flex-col gap-1.5">
+        <p className="text-sm font-medium text-muted-foreground">Phzm Hotel · Administração</p>
+        <h1 className="font-heading text-4xl font-semibold tracking-tight">Assinaturas</h1>
+        <p className="text-base text-muted-foreground">
+          {rows.length === 1 ? '1 hotel' : `${rows.length} hotéis`}. Datas no horário de Brasília.
+        </p>
+      </header>
+
+      {rows.length === 0 ? (
+        <p className="text-base text-muted-foreground">Nenhum hotel cadastrado ainda.</p>
+      ) : (
+        <ul className="flex flex-col gap-6">
+          {rows.map((row) => (
+            <li key={row.tenantId}>
+              <article
+                aria-labelledby={`hotel-${row.tenantId}`}
+                className="flex flex-col gap-5 rounded-xl border bg-card p-5"
+              >
+                <div className="flex flex-col gap-1">
+                  <h2 id={`hotel-${row.tenantId}`} className="text-xl font-semibold break-words">
+                    {row.name}
+                  </h2>
+                  <p className="text-sm break-all text-muted-foreground">/{row.slug}</p>
+                </div>
+
+                <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <dt className="text-muted-foreground">Status</dt>
+                    <dd className="font-medium">{STATUS_LABEL[row.status]}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Plano</dt>
+                    <dd className="font-medium">
+                      {PLANS[row.plan].label}
+                      {row.founderDiscount ? ' · fundador (−50%)' : ''}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Fim do teste</dt>
+                    <dd className="font-medium">{day(row.trialEndsAt)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Fim do período pago</dt>
+                    <dd className="font-medium">{day(row.currentPeriodEnd)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Quartos ativos</dt>
+                    <dd className="font-medium">{row.activeRooms}</dd>
+                  </div>
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <dt className="text-muted-foreground">Cobrança pendente</dt>
+                    <dd className="font-medium">
+                      {row.pendingAmount === null
+                        ? 'Nenhuma'
+                        : `${formatBRL(row.pendingAmount)} desde ${day(row.pendingCreatedAt)}`}
+                    </dd>
+                  </div>
+                </dl>
+
+                <div className="grid gap-6 border-t pt-5 lg:grid-cols-2">
+                  <ManualPaymentForm
+                    tenantId={row.tenantId}
+                    hotelName={row.name}
+                    plan={row.plan}
+                    suggestedAmount={centsToInput(
+                      chargeAmount(row.plan, 'MONTHLY', row.founderDiscount),
+                    )}
+                  />
+                  <div className="flex flex-col gap-6">
+                    <ExtendTrialForm tenantId={row.tenantId} hotelName={row.name} />
+                    <FounderForm
+                      tenantId={row.tenantId}
+                      hotelName={row.name}
+                      on={row.founderDiscount}
+                    />
+                  </div>
+                </div>
+              </article>
+            </li>
+          ))}
+        </ul>
+      )}
+    </main>
+  );
+}

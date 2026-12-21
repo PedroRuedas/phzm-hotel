@@ -437,3 +437,97 @@ describe('hotel suspenso (D4)', () => {
     expect((result as { error?: string }).error).not.toBe(SUSPENDED);
   });
 });
+
+/**
+ * Actions da administração da plataforma (`src/app/admin`): fora do hotel, sem papel. Sem sessão
+ * e com um Dono de hotel fora de `PLATFORM_ADMIN_EMAILS`, toda action responde `notFound()`
+ * (igual à página) e nada é gravado.
+ */
+const ADMIN_APP = path.resolve(__dirname, '../../src/app/admin');
+const ADMIN_MODULES = {
+  assinaturas: () => import('@/app/admin/assinaturas/actions'),
+} as const;
+
+describe('admin: actions da plataforma', () => {
+  const PASSWORD = 'senha-super-segura';
+  const tag = randomUUID().slice(0, 8);
+  const slug = `actions-auth-admin-${tag}`;
+  const email = `actions-auth-admin-${tag}@example.com`;
+  const savedAdmins = process.env.PLATFORM_ADMIN_EMAILS;
+  let owner: pg.Client;
+  let ownerHeaders: Headers;
+  let tenantId: string;
+
+  async function writes(): Promise<{ audit: number; payments: number; trial: string }> {
+    const { rows } = await owner.query<{ audit: number; payments: number; trial: string }>(
+      `select (select count(*)::int from audit_log where tenant_id = $1) as audit,
+              (select count(*)::int from subscription_payment where tenant_id = $1) as payments,
+              (select trial_ends_at::text from tenant where id = $1) as trial`,
+      [tenantId],
+    );
+    return rows[0]!;
+  }
+
+  function adminForm(): FormData {
+    const form = new FormData();
+    form.set('tenantId', tenantId);
+    form.set('plan', 'POUSADA');
+    form.set('billingCycle', 'MONTHLY');
+    form.set('amount', '199,00');
+    form.set('days', '10');
+    form.set('on', 'true');
+    return form;
+  }
+
+  beforeAll(async () => {
+    owner = new pg.Client(ownerUrl());
+    await owner.connect();
+    ({ tenantId } = await registerHotel({
+      acceptTerms: true,
+      ownerName: 'Helena Prado',
+      email,
+      password: PASSWORD,
+      hotelName: `Pousada ${tag}`,
+      slug,
+    }));
+    ownerHeaders = await signInHeaders(email, PASSWORD);
+    process.env.PLATFORM_ADMIN_EMAILS = `admin-plataforma-${tag}@example.com`;
+  });
+
+  afterAll(async () => {
+    process.env.PLATFORM_ADMIN_EMAILS = savedAdmins;
+    await deleteTenantBySlugAsOwner(owner, slug);
+    await owner.query(`delete from "user" where email = $1`, [email]);
+    await owner.end();
+    await db.$disconnect();
+  });
+
+  it('todo actions.ts da administração está na lista deste teste', () => {
+    expect(actionModulesOnDisk(ADMIN_APP)).toEqual(Object.keys(ADMIN_MODULES).sort());
+  });
+
+  it.each(Object.keys(ADMIN_MODULES) as Array<keyof typeof ADMIN_MODULES>)(
+    '%s: sem sessão e com Dono de hotel, toda action responde 404 e nada é gravado',
+    async (name) => {
+      const entries = Object.entries(await ADMIN_MODULES[name]()) as Array<
+        [string, (prev: unknown, formData: FormData) => Promise<unknown>]
+      >;
+      expect(entries.length).toBeGreaterThan(0);
+      const before = await writes();
+      for (const headersCase of [new Headers(), ownerHeaders]) {
+        requestHeaders = headersCase;
+        for (const [key, action] of entries) {
+          expect(typeof action, `${name}/actions.ts exporta "${key}"`).toBe('function');
+          let digest = 'não lançou';
+          try {
+            await action(null, adminForm());
+          } catch (error) {
+            digest = (error as { digest?: string }).digest ?? String(error);
+          }
+          expect(digest, key).toBe('NEXT_HTTP_ERROR_FALLBACK;404');
+        }
+      }
+      expect(await writes()).toEqual(before);
+    },
+  );
+});
