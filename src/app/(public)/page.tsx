@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { BrandMark } from '@/components/brand/brand-mark';
 import { Button } from '@/components/ui/button';
 
+import { PLANS } from '@/modules/billing/plans';
+
 import { Pricing } from './_components/pricing';
 
 export const metadata: Metadata = {
@@ -15,7 +17,7 @@ const POINTS = [
   {
     icon: CalendarCheck,
     title: 'Um só calendário',
-    body: 'Booking, Airbnb e reservas diretas no mesmo mapa. Quarto vendido some de todo lugar.',
+    body: 'Booking, Airbnb e reservas diretas no mesmo mapa. Os calendários são sincronizados a cada 15 minutos, com aviso de conflito.',
   },
   {
     icon: QrCode,
@@ -29,10 +31,14 @@ const POINTS = [
   },
 ] as const;
 
+const PLAN_ROOMS = Object.values(PLANS)
+  .map((p) => `${p.label} até ${p.rooms} quartos`)
+  .join(', ');
+
 const FAQ = [
   {
     q: 'Preciso de cartão para testar?',
-    a: 'Não. O teste dura 30 dias, com todos os recursos, e você não informa cartão. Depois, a assinatura é paga por Pix.',
+    a: 'Não. O teste dura 30 dias, com tudo o que está disponível hoje, e você não informa cartão. Depois, a assinatura é paga por Pix.',
   },
   {
     q: 'Como recebo os Pix das reservas?',
@@ -40,11 +46,15 @@ const FAQ = [
   },
   {
     q: 'Funciona com Booking e Airbnb?',
-    a: 'Sim, por calendário iCal. Importamos os calendários dos canais e exportamos o seu, e tudo é sincronizado a cada 15 minutos para evitar overbooking.',
+    a: 'Sim, por calendário iCal. Importamos os calendários dos canais e exportamos o seu, e tudo é sincronizado a cada 15 minutos, com aviso se houver conflito de datas. Nas reservas feitas pela Phzm Hotel, o mesmo quarto não é vendido duas vezes.',
   },
   {
     q: 'Meus dados ficam seguros?',
     a: 'Cada hotel enxerga somente os seus próprios dados: reservas, hóspedes e pagamentos ficam isolados entre os hotéis. Você pode exportar ou anonimizar os dados de um hóspede.',
+  },
+  {
+    q: 'Quantos quartos posso ter?',
+    a: `Depende do plano: ${PLAN_ROOMS}. Se você crescer, é só mudar de plano.`,
   },
   {
     q: 'E a ficha FNRH e o WhatsApp?',
@@ -57,8 +67,7 @@ const FAQ = [
 ] as const;
 
 /**
- * Landing provisória (a completa vem na Fase 6). Composição tipográfica com o motivo
- * da janela colonial em formas CSS; fotografia real da pousada entra na Fase 6.
+ * Landing: composição tipográfica com o motivo da janela colonial em formas CSS.
  */
 export default function LandingPage() {
   return (
@@ -79,8 +88,8 @@ export default function LandingPage() {
               Pousada cheia, recepção tranquila.
             </h1>
             <p className="max-w-[38ch] text-lg leading-relaxed text-muted-foreground sm:text-xl">
-              Reservas organizadas, zero overbooking e mais reservas diretas sem comissão, com Pix
-              direto na conta do seu hotel.
+              Reservas organizadas, calendários sincronizados e mais reservas diretas sem comissão,
+              com Pix direto na conta do seu hotel.
             </p>
             <div className="flex flex-col gap-3 sm:flex-row">
               <Button asChild size="lg">
