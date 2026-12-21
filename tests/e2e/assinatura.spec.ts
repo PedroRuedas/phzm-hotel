@@ -11,9 +11,9 @@ import { seedOwner } from './support/map-seed';
 /**
  * Assinatura do hotel (Fase 6A, D3): do cadastro ao pagamento. O servidor do E2E roda com
  * `MP_FAKE=1`, então a página "Assinatura" está no modo automático (Pix da plataforma falso).
- * O job diário e a aprovação do pagamento rodam direto neste processo, no mesmo banco: o
- * webhook do Mercado Pago não existe aqui. O processo do teste precisa das mesmas conexões do
- * servidor, por isso as variáveis abaixo.
+ * O job diário e a aprovação do pagamento rodam em `support/billing-helper.ts`, num processo à
+ * parte, no mesmo banco: o webhook do Mercado Pago não existe aqui. Esse processo recebe as
+ * mesmas conexões do servidor (as variáveis em `runHelper`).
  */
 const HELPER = path.resolve(__dirname, 'support/billing-helper.ts');
 

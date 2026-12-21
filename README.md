@@ -456,8 +456,10 @@ O CI constrói os dois alvos a cada PR (job `docker`), sem publicar.
       railway run pnpm admin:id seu@email.com
       ```
 
-      (o comando lê `DATABASE_URL_OWNER`: use o serviço `worker`, que a tem, com
-      `railway run -s worker pnpm admin:id seu@email.com`, se a conexão falhar (o host interno do Railway não resolve fora dele), exporte `DATABASE_URL_OWNER` com a URL pública do Postgres e rode sem o `railway run`);
+      O comando lê `DATABASE_URL_OWNER`, então use o serviço `worker`, que a tem:
+      `railway run -s worker pnpm admin:id seu@email.com`. Se a conexão falhar (o host interno do
+      Railway não resolve fora dele), exporte `DATABASE_URL_OWNER` com a URL pública do Postgres e
+      rode o comando sem o `railway run`.
 
    3. cole o id em `PLATFORM_ADMIN_USER_IDS` (vários, separados por vírgula);
    4. faça um novo deploy do `web`. `/admin/assinaturas` passa a abrir só para esse usuário.
