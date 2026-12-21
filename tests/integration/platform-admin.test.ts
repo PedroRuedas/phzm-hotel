@@ -21,6 +21,7 @@ import {
   setFounderDiscount,
 } from '@/modules/billing/platform-admin';
 import type { PlatformMp } from '@/modules/billing/platform-mp';
+import { findUserIdByEmail } from '@/modules/billing/platform-admin-id';
 import { createSubscriptionCharge, saveBillingDocument } from '@/modules/billing/subscription';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
 import { registerHotel } from '@/modules/tenants/register-hotel';
@@ -37,7 +38,7 @@ const PASSWORD = 'senha-super-segura';
 const DAY = 24 * 60 * 60 * 1000;
 const TAG = randomUUID().slice(0, 8);
 const ADMIN_EMAIL = `admin-plataforma-${TAG}@example.com`;
-const ORIGINAL_ADMINS = process.env.PLATFORM_ADMIN_EMAILS;
+const ORIGINAL_ADMINS = process.env.PLATFORM_ADMIN_USER_IDS;
 
 let owner: pg.Client;
 let adminHeaders: Headers;
@@ -113,12 +114,12 @@ beforeAll(async () => {
   });
   adminUserId = res.user.id;
   adminHeaders = await signInHeaders(ADMIN_EMAIL, PASSWORD);
-  // Maiúsculas, espaços e entradas vazias: a comparação é em minúsculas e ignora as vazias.
-  process.env.PLATFORM_ADMIN_EMAILS = ` , outra-pessoa@example.com,  ${ADMIN_EMAIL.toUpperCase()} ,,`;
+  // Espaços e entradas vazias são ignorados.
+  process.env.PLATFORM_ADMIN_USER_IDS = ` , ${randomUUID()},  ${adminUserId} ,,`;
 });
 
 afterAll(async () => {
-  process.env.PLATFORM_ADMIN_EMAILS = ORIGINAL_ADMINS;
+  process.env.PLATFORM_ADMIN_USER_IDS = ORIGINAL_ADMINS;
   for (const id of tenants) await deleteTenantAsOwner(owner, id);
   await owner.query(`delete from "user" where email like $1`, [`%-${TAG}@example.com`]);
   await owner.end();
@@ -131,7 +132,7 @@ describe('requirePlatformAdmin', () => {
     await expect(listSubscriptionsOverview(new Headers())).rejects.toBeInstanceOf(NotFoundError);
   });
 
-  it('Dono de hotel com e-mail fora da lista → NotFoundError, também nas ações', async () => {
+  it('Dono de hotel fora da lista → NotFoundError, também nas ações', async () => {
     const h = await hotel('dono');
     await expect(requirePlatformAdmin(h.headers)).rejects.toBeInstanceOf(NotFoundError);
     await expect(listSubscriptionsOverview(h.headers)).rejects.toBeInstanceOf(NotFoundError);
@@ -152,24 +153,52 @@ describe('requirePlatformAdmin', () => {
     expect(await auditOf(h.tenantId, 'subscription.trial_extended')).toHaveLength(0);
   });
 
-  it('o e-mail da lista passa, sem diferença de maiúsculas', async () => {
+  it('o id da lista passa', async () => {
     expect(await requirePlatformAdmin(adminHeaders)).toEqual({
       userId: adminUserId,
       email: ADMIN_EMAIL,
     });
   });
 
-  it('lista vazia ou ausente: ninguém é administrador', async () => {
-    const saved = process.env.PLATFORM_ADMIN_EMAILS;
+  it('o mesmo e-mail em outro id de usuário é recusado (o e-mail não é verificado)', async () => {
+    const email = `admin-trocado-${TAG}@example.com`;
+    const first = await getAuth().api.signUpEmail({
+      body: { name: 'Admin antigo', email, password: PASSWORD },
+    });
+    const saved = process.env.PLATFORM_ADMIN_USER_IDS;
     try {
-      process.env.PLATFORM_ADMIN_EMAILS = '';
+      process.env.PLATFORM_ADMIN_USER_IDS = first.user.id;
+      // A conta listada troca de e-mail (ou some); outra pessoa cadastra o e-mail antigo.
+      await owner.query(`update "user" set email = $2 where id = $1`, [
+        first.user.id,
+        `admin-antigo-${TAG}@example.com`,
+      ]);
+      const other = await getAuth().api.signUpEmail({
+        body: { name: 'Outra pessoa', email, password: PASSWORD },
+      });
+      expect(other.user.id).not.toBe(first.user.id);
+      const otherHeaders = await signInHeaders(email, PASSWORD);
+      await expect(requirePlatformAdmin(otherHeaders)).rejects.toBeInstanceOf(NotFoundError);
+      await expect(listSubscriptionsOverview(otherHeaders)).rejects.toBeInstanceOf(NotFoundError);
+      // O dono do id continua admin com o e-mail novo.
+      const firstHeaders = await signInHeaders(`admin-antigo-${TAG}@example.com`, PASSWORD);
+      expect((await requirePlatformAdmin(firstHeaders)).userId).toBe(first.user.id);
+    } finally {
+      process.env.PLATFORM_ADMIN_USER_IDS = saved;
+    }
+  });
+
+  it('lista vazia ou ausente: ninguém é administrador', async () => {
+    const saved = process.env.PLATFORM_ADMIN_USER_IDS;
+    try {
+      process.env.PLATFORM_ADMIN_USER_IDS = '';
       await expect(requirePlatformAdmin(adminHeaders)).rejects.toBeInstanceOf(NotFoundError);
-      process.env.PLATFORM_ADMIN_EMAILS = ' , ,';
+      process.env.PLATFORM_ADMIN_USER_IDS = ' , ,';
       await expect(requirePlatformAdmin(adminHeaders)).rejects.toBeInstanceOf(NotFoundError);
-      delete process.env.PLATFORM_ADMIN_EMAILS;
+      delete process.env.PLATFORM_ADMIN_USER_IDS;
       await expect(requirePlatformAdmin(adminHeaders)).rejects.toBeInstanceOf(NotFoundError);
     } finally {
-      process.env.PLATFORM_ADMIN_EMAILS = saved;
+      process.env.PLATFORM_ADMIN_USER_IDS = saved;
     }
   });
 });
@@ -400,5 +429,13 @@ describe('actions da tela', () => {
       message: 'Preço de fundador ligado.',
     });
     expect(revalidated).toEqual(['/admin/assinaturas', '/admin/assinaturas']);
+  });
+});
+
+describe('pnpm admin:id (findUserIdByEmail)', () => {
+  it('acha o id pelo e-mail, sem diferença de maiúsculas; sem conta, null', async () => {
+    expect(await findUserIdByEmail(owner, `  ${ADMIN_EMAIL.toUpperCase()} `)).toBe(adminUserId);
+    expect(await findUserIdByEmail(owner, `ninguem-${TAG}@example.com`)).toBeNull();
+    expect(await findUserIdByEmail(owner, '   ')).toBeNull();
   });
 });

@@ -1,9 +1,11 @@
 /**
  * Administração da plataforma (Fase 6A, §5.5 e D9): a tela mínima `/admin/assinaturas`.
  *
- * - Quem é admin: o e-mail da sessão em `PLATFORM_ADMIN_EMAILS` (lista separada por vírgula,
- *   comparada em minúsculas, lida a cada chamada). Lista vazia ou ausente: ninguém. Fora dela, ou
- *   sem sessão, `NotFoundError`: a tela responde 404, igual a uma rota que não existe.
+ * - Quem é admin: o id do usuário da sessão em `PLATFORM_ADMIN_USER_IDS` (lista separada por
+ *   vírgula, lida a cada chamada). Lista vazia ou ausente: ninguém. Fora dela, ou sem sessão,
+ *   `NotFoundError`: a tela responde 404, igual a uma rota que não existe. Por id, nunca por
+ *   e-mail: o e-mail do cadastro não é verificado, então quem cadastrasse primeiro um e-mail da
+ *   lista viraria admin. O id sai de `pnpm admin:id <email>` depois de a conta existir.
  * - Leitura entre hotéis só pela função `SECURITY DEFINER` `platform_subscription_overview()`;
  *   o web nunca usa a credencial de dono.
  * - Cada ação roda em `withTenant(tenantId)` e audita no hotel com o admin como ator (só o id,
@@ -31,28 +33,27 @@ export type PlatformAdminDeps = {
   platform?: PlatformMp | null;
 };
 
-/** E-mails de `PLATFORM_ADMIN_EMAILS`, em minúsculas, sem as entradas vazias. */
-function platformAdminEmails(): Set<string> {
-  const raw = process.env.PLATFORM_ADMIN_EMAILS ?? '';
+/** Ids de `PLATFORM_ADMIN_USER_IDS`, sem espaços e sem as entradas vazias. */
+function platformAdminUserIds(): Set<string> {
+  const raw = process.env.PLATFORM_ADMIN_USER_IDS ?? '';
   return new Set(
     raw
       .split(',')
-      .map((e) => e.trim().toLowerCase())
-      .filter((e) => e.length > 0),
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0),
   );
 }
 
-/** Sessão válida com e-mail da lista; senão `NotFoundError` (a rota "não existe"). */
+/** Sessão válida de um usuário da lista; senão `NotFoundError` (a rota "não existe"). */
 export async function requirePlatformAdmin(
   headers: Headers,
 ): Promise<{ userId: string; email: string }> {
-  const admins = platformAdminEmails();
+  const admins = platformAdminUserIds();
   if (admins.size === 0) throw new NotFoundError();
   const session = await getAuth().api.getSession({ headers });
   if (!session) throw new NotFoundError();
-  const email = session.user.email;
-  if (!admins.has(email.trim().toLowerCase())) throw new NotFoundError();
-  return { userId: session.user.id, email };
+  if (!admins.has(session.user.id)) throw new NotFoundError();
+  return { userId: session.user.id, email: session.user.email };
 }
 
 export type SubscriptionOverviewRow = {

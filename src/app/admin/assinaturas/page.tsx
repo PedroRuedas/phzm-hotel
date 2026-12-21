@@ -36,7 +36,7 @@ function day(date: Date | null): string {
 
 /**
  * Administração da plataforma: hotéis, status, datas e cobrança pendente, com as três ações.
- * Fora de `PLATFORM_ADMIN_EMAILS` (ou sem sessão) responde 404, igual a uma rota inexistente.
+ * Fora de `PLATFORM_ADMIN_USER_IDS` (ou sem sessão) responde 404, igual a uma rota inexistente.
  * Layout próprio, fora do painel do hotel.
  */
 export default async function AdminSubscriptionsPage() {

@@ -440,7 +440,7 @@ describe('hotel suspenso (D4)', () => {
 
 /**
  * Actions da administração da plataforma (`src/app/admin`): fora do hotel, sem papel. Sem sessão
- * e com um Dono de hotel fora de `PLATFORM_ADMIN_EMAILS`, toda action responde `notFound()`
+ * e com um Dono de hotel fora de `PLATFORM_ADMIN_USER_IDS`, toda action responde `notFound()`
  * (igual à página) e nada é gravado.
  */
 const ADMIN_APP = path.resolve(__dirname, '../../src/app/admin');
@@ -453,7 +453,7 @@ describe('admin: actions da plataforma', () => {
   const tag = randomUUID().slice(0, 8);
   const slug = `actions-auth-admin-${tag}`;
   const email = `actions-auth-admin-${tag}@example.com`;
-  const savedAdmins = process.env.PLATFORM_ADMIN_EMAILS;
+  const savedAdmins = process.env.PLATFORM_ADMIN_USER_IDS;
   let owner: pg.Client;
   let ownerHeaders: Headers;
   let tenantId: string;
@@ -491,11 +491,11 @@ describe('admin: actions da plataforma', () => {
       slug,
     }));
     ownerHeaders = await signInHeaders(email, PASSWORD);
-    process.env.PLATFORM_ADMIN_EMAILS = `admin-plataforma-${tag}@example.com`;
+    process.env.PLATFORM_ADMIN_USER_IDS = randomUUID();
   });
 
   afterAll(async () => {
-    process.env.PLATFORM_ADMIN_EMAILS = savedAdmins;
+    process.env.PLATFORM_ADMIN_USER_IDS = savedAdmins;
     await deleteTenantBySlugAsOwner(owner, slug);
     await owner.query(`delete from "user" where email = $1`, [email]);
     await owner.end();
