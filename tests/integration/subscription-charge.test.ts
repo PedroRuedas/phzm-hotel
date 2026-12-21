@@ -300,23 +300,53 @@ describe('createSubscriptionCharge', () => {
     expect(charge.amount).toBe(4950);
   });
 
-  it('fora do teste, plano menor que os quartos ativos é recusado; no teste, não', async () => {
+  it('plano menor que os quartos ativos (com a tolerância) é recusado em todo status, teste incluído', async () => {
     const h = await hotel('lim');
     const type = await createRoomTypeAsOwner(owner, h.tenantId);
     for (let i = 0; i < 13; i++) {
       await createRoomAsOwner(owner, h.tenantId, type.id, { name: `Q${i}` });
     }
     const essencial = { plan: 'ESSENCIAL', billingCycle: 'MONTHLY' } as const;
-    await expect(
-      createSubscriptionCharge(h.headers, h.slug, essencial, deps()),
-    ).resolves.toHaveProperty('status', 'PENDING');
+    for (const status of ['TRIAL', 'ACTIVE', 'PAST_DUE', 'RESTRICTED']) {
+      await owner.query(`update tenant set status = $2::tenant_status where id = $1`, [
+        h.tenantId,
+        status,
+      ]);
+      const error = await createSubscriptionCharge(h.headers, h.slug, essencial, deps()).catch(
+        (e: unknown) => e,
+      );
+      expect(error, status).toBeInstanceOf(RoomLimitError);
+      expect((error as RoomLimitError).limit).toBe(12);
+    }
+    expect(await paymentsOf(h.tenantId)).toHaveLength(0);
+    expect(mp.callsTo('createPix')).toHaveLength(0);
 
-    await owner.query(`update tenant set status = 'PAST_DUE' where id = $1`, [h.tenantId]);
-    const error = await createSubscriptionCharge(h.headers, h.slug, essencial, deps()).catch(
-      (e: unknown) => e,
-    );
-    expect(error).toBeInstanceOf(RoomLimitError);
-    expect((error as RoomLimitError).limit).toBe(12);
+    // O plano que cabe passa, também no teste.
+    await owner.query(`update tenant set status = 'TRIAL' where id = $1`, [h.tenantId]);
+    await expect(
+      createSubscriptionCharge(
+        h.headers,
+        h.slug,
+        { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+        deps(),
+      ),
+    ).resolves.toHaveProperty('status', 'PENDING');
+  });
+
+  it('no limite da tolerância (plano + 2 quartos) a cobrança passa no teste', async () => {
+    const h = await hotel('tol');
+    const type = await createRoomTypeAsOwner(owner, h.tenantId);
+    for (let i = 0; i < 12; i++) {
+      await createRoomAsOwner(owner, h.tenantId, type.id, { name: `Q${i}` });
+    }
+    await expect(
+      createSubscriptionCharge(
+        h.headers,
+        h.slug,
+        { plan: 'ESSENCIAL', billingCycle: 'MONTHLY' },
+        deps(),
+      ),
+    ).resolves.toHaveProperty('status', 'PENDING');
   });
 
   it('sem token e sem falso → PlatformPaymentsUnavailableError', async () => {

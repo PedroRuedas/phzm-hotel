@@ -189,7 +189,8 @@ async function cancelPending(
 
 /**
  * Gera (ou devolve) o Pix da assinatura no plano e ciclo escolhidos. Valem quando o pagamento
- * for aprovado. Recusas: sem plataforma, sem documento, ou quartos acima do plano fora do teste.
+ * for aprovado. Recusas: sem plataforma, sem documento, ou quartos ativos acima do plano com a
+ * tolerância (em todo status, teste incluído).
  */
 export async function createSubscriptionCharge(
   headers: Headers,
@@ -215,10 +216,6 @@ export async function createSubscriptionCharge(
   // 1. Intenção, numa transação curta com o hotel travado (cobranças simultâneas se enfileiram).
   const intent = await withTenant(tenantId, async (tx) => {
     await tx.$queryRaw`select id from tenant where id = ${tenantId}::uuid for update`;
-    const tenant = await tx.tenant.findUniqueOrThrow({
-      where: { id: tenantId },
-      select: { status: true },
-    });
     const subscription = await tx.subscription.findUnique({
       where: { tenantId },
       select: { founderDiscount: true, billingDocumentEnc: true, billingDocumentType: true },
@@ -226,11 +223,11 @@ export async function createSubscriptionCharge(
     if (!subscription?.billingDocumentEnc || !subscription.billingDocumentType) {
       throw new BillingDocumentMissingError();
     }
-    if (tenant.status !== 'TRIAL') {
-      const limit = PLANS[plan].rooms + ROOM_TOLERANCE;
-      const active = await tx.room.count({ where: { tenantId, active: true } });
-      if (active > limit) throw new RoomLimitError(limit);
-    }
+    // Em todo status, teste incluído: pagar tira o hotel do teste, então vale o limite do plano
+    // pago (D5). O limite do teste (Hotel + 2) vale só para cadastrar quartos.
+    const limit = PLANS[plan].rooms + ROOM_TOLERANCE;
+    const active = await tx.room.count({ where: { tenantId, active: true } });
+    if (active > limit) throw new RoomLimitError(limit);
 
     const now = clock();
     const existing = await tx.subscriptionPayment.findFirst({
