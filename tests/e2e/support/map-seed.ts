@@ -84,6 +84,9 @@ export async function resetHotel(db: pg.Client, tenantId: string): Promise<void>
     'ical_export_token',
     'room',
     'room_type',
+    // Fase 6A: cobranças e assinatura do hotel (a assinatura depois das cobranças).
+    'subscription_payment',
+    'subscription',
   ]) {
     await db.query(`delete from ${table} where tenant_id = $1`, [tenantId]);
   }

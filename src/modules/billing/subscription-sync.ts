@@ -45,9 +45,14 @@ function later(a: Date, b: Date): Date {
 }
 
 /**
- * Aprova a cobrança na transação do chamador. Idempotente: trava a linha e, já `APPROVED`,
- * devolve `'ALREADY'` sem mexer no período. Uma cobrança encerrada aqui (`EXPIRED`,
- * `CANCELLED`) que o MP diz paga também é aprovada: o dinheiro entrou.
+ * Aprova a cobrança na transação do chamador. Idempotente: trava o hotel (como a criação da
+ * cobrança, para duas aprovações do mesmo hotel se enfileirarem e cada uma somar o seu período)
+ * e depois a linha; já `APPROVED`, devolve `'ALREADY'` sem mexer no período.
+ *
+ * Uma cobrança encerrada aqui (`EXPIRED`, `CANCELLED`) que o MP diz paga também é aprovada: o
+ * dinheiro entrou, então os dias são creditados, com o alerta `subscription.late_payment` para
+ * o administrador decidir o estorno. Plano e ciclo só são gravados quando não há cobrança mais
+ * nova (`PENDING` ou `APPROVED`): pagar um QR antigo não faz o plano regredir.
  *
  * Período: no `TRIAL` começa no maior entre `now` e o fim do teste (D7); nos outros estados, no
  * maior entre `now` e o fim do período pago. Termina 1 mês ou 1 ano depois, no calendário.
@@ -58,15 +63,24 @@ export async function approveSubscriptionPayment(
   paymentId: string,
   now: Date,
 ): Promise<'APPROVED' | 'ALREADY'> {
+  await tx.$queryRaw`select id from tenant where id = ${tenantId}::uuid for update`;
   const rows = await tx.$queryRaw<
-    { status: SubscriptionPaymentStatus; plan: string; billing_cycle: string; amount: number }[]
-  >`select status::text as status, plan::text as plan, billing_cycle::text as billing_cycle, amount
+    {
+      status: SubscriptionPaymentStatus;
+      plan: string;
+      billing_cycle: string;
+      amount: number;
+      created_at: Date;
+    }[]
+  >`select status::text as status, plan::text as plan, billing_cycle::text as billing_cycle,
+           amount, created_at
       from subscription_payment
      where id = ${paymentId}::uuid and tenant_id = ${tenantId}::uuid
        for update`;
   const payment = rows[0];
   if (!payment) throw new Error('Cobrança da assinatura não encontrada.');
   if (payment.status === 'APPROVED') return 'ALREADY';
+  const late = payment.status === 'CANCELLED' || payment.status === 'EXPIRED';
 
   const tenant = await tx.tenant.findUniqueOrThrow({
     where: { id: tenantId },
@@ -75,6 +89,15 @@ export async function approveSubscriptionPayment(
   const subscription = await tx.subscription.findUnique({
     where: { tenantId },
     select: { currentPeriodEnd: true },
+  });
+  const newer = await tx.subscriptionPayment.findFirst({
+    where: {
+      tenantId,
+      id: { not: paymentId },
+      status: { in: ['PENDING', 'APPROVED'] },
+      createdAt: { gt: payment.created_at },
+    },
+    select: { id: true },
   });
   const plan = payment.plan as 'ESSENCIAL' | 'POUSADA' | 'HOTEL';
   const billingCycle = payment.billing_cycle as 'MONTHLY' | 'YEARLY';
@@ -92,7 +115,9 @@ export async function approveSubscriptionPayment(
   await tx.subscription.upsert({
     where: { tenantId },
     create: { tenantId, plan, billingCycle, currentPeriodEnd: periodEnd },
-    update: { plan, billingCycle, currentPeriodEnd: periodEnd },
+    update: newer
+      ? { currentPeriodEnd: periodEnd }
+      : { plan, billingCycle, currentPeriodEnd: periodEnd },
   });
   const status = subscriptionState(
     now,
@@ -107,6 +132,30 @@ export async function approveSubscriptionPayment(
     entityId: paymentId,
     metadata: { plan, billingCycle, amount: payment.amount },
   });
+  if (late) {
+    // Pix já encerrado aqui e pago assim mesmo: os dias valem, o administrador decide o estorno.
+    console.error(
+      JSON.stringify({
+        event: 'subscription.late_payment',
+        tenantId,
+        subscriptionPaymentId: paymentId,
+      }),
+    );
+    await recordAudit(tx, {
+      actorUserId: null,
+      action: 'subscription.late_payment',
+      entity: 'subscription_payment',
+      entityId: paymentId,
+      metadata: {
+        alert: true,
+        previousStatus: payment.status,
+        plan,
+        billingCycle,
+        amount: payment.amount,
+        planApplied: !newer,
+      },
+    });
+  }
   if (status !== tenant.status) {
     await recordAudit(tx, {
       actorUserId: null,

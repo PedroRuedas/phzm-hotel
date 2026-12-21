@@ -334,10 +334,12 @@ export async function createSubscriptionCharge(
     throw new SubscriptionChargeFailedError();
   }
 
-  // 3. Grava o que o MP devolveu, se a cobrança continua aberta e sem Pix gravado.
-  return withTenant(tenantId, async (tx) => {
-    await tx.subscriptionPayment.updateMany({
-      where: { id: intent.id, tenantId, providerPaymentId: null },
+  // 3. Grava o que o MP devolveu. O id do MP é guardado sempre (um webhook tardio ainda acha a
+  // cobrança); o QR, só se ela continua `PENDING`. Encerrada no meio do caminho (outra cobrança
+  // a trocou), o Pix é cancelado no MP e nenhum QR pagável volta para a tela.
+  const row = await withTenant(tenantId, async (tx) => {
+    const { count } = await tx.subscriptionPayment.updateMany({
+      where: { id: intent.id, tenantId, providerPaymentId: null, status: 'PENDING' },
       data: {
         providerPaymentId: created.id,
         qrCode: created.qrCode,
@@ -345,10 +347,27 @@ export async function createSubscriptionCharge(
         expiresAt: created.dateOfExpiration ?? intent.expiresAt,
       },
     });
-    const row = await tx.subscriptionPayment.findFirstOrThrow({
+    if (count === 0) {
+      await tx.subscriptionPayment.updateMany({
+        where: { id: intent.id, tenantId, providerPaymentId: null },
+        data: { providerPaymentId: created.id },
+      });
+    }
+    return tx.subscriptionPayment.findFirstOrThrow({
       where: { id: intent.id, tenantId },
       select: CHARGE_SELECT,
     });
-    return toCharge(row);
   });
+  if (row.status === 'PENDING') return toCharge(row);
+
+  if (row.providerPaymentId === created.id) {
+    try {
+      await platform.client.cancelPayment(platform.accessToken, created.id);
+    } catch (error) {
+      const code = error instanceof MpError ? error.code : 'UNEXPECTED';
+      console.error(JSON.stringify({ event: 'subscription.pix_cancel_failed', tenantId, code }));
+    }
+  }
+  console.error(JSON.stringify({ event: 'subscription.pix_closed_during_create', tenantId }));
+  return { ...toCharge(row), qrCode: null, qrCodeBase64: null };
 }
