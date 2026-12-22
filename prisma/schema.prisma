@@ -156,6 +156,9 @@ model Tenant {
   /// Chave da marca em src/brands (sem CHECK: o registro vive no código). Só `brand:set` escreve.
   brandKey     String?      @map("brand_key")
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Fase 5B: identificação do estabelecimento (tela FNRH). Opcionais.
+  cnpj         String?
+  cadastur     String?
 
   organization         Organization          @relation(fields: [id], references: [id], onDelete: Cascade)
   auditLogs            AuditLog[]
@@ -183,6 +186,12 @@ model Tenant {
   preCheckins          PreCheckin[]
   subscription         Subscription?
   subscriptionPayments SubscriptionPayment[]
+  reservationGuests    ReservationGuest[]
+  guestDocuments       GuestDocument[]
+  guestSensitives      GuestSensitive[]
+  fnrhConnection       FnrhConnection?
+  fnrhSubmissions      FnrhSubmission[]
+  messageLogs          MessageLog[]
 
   @@map("tenant")
 }
@@ -370,23 +379,32 @@ enum PixKeyType {
 /// Configurações do hotel (1:1 com tenant; a linha nasce na primeira gravação, e sem linha
 /// valem os padrões de src/modules/settings). CHECKs e RLS ficam na migration (SQL manual).
 model TenantSettings {
-  tenantId             String      @id @map("tenant_id") @db.Uuid
+  tenantId              String                  @id @map("tenant_id") @db.Uuid
   /// PCT: percentual (0..100); FIXED: centavos; FULL: ignorado.
-  depositType          DepositType @default(PCT) @map("deposit_type")
-  depositValue         Int         @default(30) @map("deposit_value")
-  siteHoldMinutes      Int         @default(30) @map("site_hold_minutes")
-  deskHoldHours        Int         @default(24) @map("desk_hold_hours")
+  depositType           DepositType             @default(PCT) @map("deposit_type")
+  depositValue          Int                     @default(30) @map("deposit_value")
+  siteHoldMinutes       Int                     @default(30) @map("site_hold_minutes")
+  deskHoldHours         Int                     @default(24) @map("desk_hold_hours")
   /// HH:MM no fuso do hotel.
-  noShowCutoffTime     String      @default("18:00") @map("no_show_cutoff_time")
-  pixKey               String?     @map("pix_key")
-  pixKeyType           PixKeyType? @map("pix_key_type")
-  pixHolderName        String?     @map("pix_holder_name")
+  noShowCutoffTime      String                  @default("18:00") @map("no_show_cutoff_time")
+  pixKey                String?                 @map("pix_key")
+  pixKeyType            PixKeyType?             @map("pix_key_type")
+  pixHolderName         String?                 @map("pix_holder_name")
   /// E.164.
-  whatsappContact      String?     @map("whatsapp_contact")
-  addressLine          String?     @map("address_line")
-  publicDescription    String?     @map("public_description")
-  publicBookingEnabled Boolean     @default(false) @map("public_booking_enabled")
-  updatedAt            DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  whatsappContact       String?                 @map("whatsapp_contact")
+  addressLine           String?                 @map("address_line")
+  publicDescription     String?                 @map("public_description")
+  publicBookingEnabled  Boolean                 @default(false) @map("public_booking_enabled")
+  /// Fase 5B: lembrete antes da chegada, instruções, avaliação e privacidade.
+  reminderEnabled       Boolean                 @default(true) @map("reminder_enabled")
+  reminderDaysBefore    Int                     @default(2) @map("reminder_days_before")
+  arrivalInstructions   String?                 @map("arrival_instructions")
+  reviewEnabled         Boolean                 @default(false) @map("review_enabled")
+  reviewUrl             String?                 @map("review_url")
+  precheckinDocuments   PrecheckinDocumentsMode @default(OPTIONAL) @map("precheckin_documents")
+  documentRetentionDays Int                     @default(90) @map("document_retention_days")
+  autoAnonymizeYears    Int?                    @map("auto_anonymize_years")
+  updatedAt             DateTime                @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
 
@@ -467,43 +485,62 @@ enum PaymentStatus {
 
 /// Hóspede. `phone` em E.164. Ficha no formato FNRH (Fase 5A) nos campos abaixo do CPF.
 model Guest {
-  id                  String    @id @default(uuid()) @db.Uuid
-  tenantId            String    @map("tenant_id") @db.Uuid
-  name                String
-  phone               String?
-  email               String?
-  notes               String?
-  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  id                   String               @id @default(uuid()) @db.Uuid
+  tenantId             String               @map("tenant_id") @db.Uuid
+  name                 String
+  phone                String?
+  email                String?
+  notes                String?
+  createdAt            DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   /// Versão do texto de consentimento aceito e quando (reserva direta).
-  consentVersion      String?   @map("consent_version")
-  consentAt           DateTime? @map("consent_at") @db.Timestamptz(3)
+  consentVersion       String?              @map("consent_version")
+  consentAt            DateTime?            @map("consent_at") @db.Timestamptz(3)
   /// CPF (11 dígitos) cifrado com PAYMENTS_ENCRYPTION_KEY; nunca sai em claro nem em log.
-  cpfEnc              String?   @map("cpf_enc")
+  cpfEnc               String?              @map("cpf_enc")
   /// Ficha FNRH (Fase 5A). Tudo opcional; documentos cifrados como `cpfEnc`.
-  socialName          String?   @map("social_name")
-  nationalityType     String?   @map("nationality_type")
-  nationalityCountry  String?   @map("nationality_country")
-  residenceCountry    String?   @map("residence_country")
-  gender              String?
-  birthDate           DateTime? @map("birth_date") @db.Date
-  documentType        String?   @map("document_type")
-  documentNumberEnc   String?   @map("document_number_enc")
-  zipCode             String?   @map("zip_code")
-  street              String?
-  number              String?
-  complement          String?
-  district            String?
-  cityCode            String?   @map("city_code")
-  cityName            String?   @map("city_name")
-  state               String?
-  guardianDocumentEnc String?   @map("guardian_document_enc")
+  socialName           String?              @map("social_name")
+  nationalityType      String?              @map("nationality_type")
+  nationalityCountry   String?              @map("nationality_country")
+  residenceCountry     String?              @map("residence_country")
+  gender               String?
+  birthDate            DateTime?            @map("birth_date") @db.Date
+  documentType         String?              @map("document_type")
+  documentNumberEnc    String?              @map("document_number_enc")
+  zipCode              String?              @map("zip_code")
+  street               String?
+  number               String?
+  complement           String?
+  district             String?
+  cityCode             String?              @map("city_code")
+  cityName             String?              @map("city_name")
+  state                String?
+  guardianDocumentEnc  String?              @map("guardian_document_enc")
   /// Quando os dados pessoais foram anonimizados (LGPD).
-  anonymizedAt        DateTime? @map("anonymized_at") @db.Timestamptz(3)
+  anonymizedAt         DateTime?            @map("anonymized_at") @db.Timestamptz(3)
+  /// Fase 5B: hashes de busca (`lookupHash`), sem o valor em claro.
+  cpfLookup            String?              @map("cpf_lookup")
+  passportLookup       String?              @map("passport_lookup")
+  phoneLookup          String?              @map("phone_lookup")
+  /// Autorização de avisos pelo WhatsApp (versão em WHATSAPP_CONSENT_VERSION).
+  whatsappOptInAt      DateTime?            @map("whatsapp_opt_in_at") @db.Timestamptz(3)
+  whatsappOptInVersion String?              @map("whatsapp_opt_in_version")
+  whatsappOptInSource  WhatsappOptInSource? @map("whatsapp_opt_in_source")
+  whatsappOptOutAt     DateTime?            @map("whatsapp_opt_out_at") @db.Timestamptz(3)
 
-  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  reservations Reservation[]
+  tenant                Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservations          Reservation[]
+  reservationGuests     ReservationGuest[] @relation("ReservationGuestGuest")
+  guardianOfReservation ReservationGuest[] @relation("ReservationGuestGuardian")
+  documents             GuestDocument[]
+  sensitive             GuestSensitive?    @relation("GuestSensitiveGuest")
+  guardianOfSensitive   GuestSensitive[]   @relation("GuestSensitiveGuardian")
+  fnrhSubmissions       FnrhSubmission[]
+  messageLogs           MessageLog[]
 
   @@unique([tenantId, id])
+  @@index([tenantId, cpfLookup])
+  @@index([tenantId, passportLookup])
+  @@index([tenantId, phoneLookup])
   @@map("guest")
 }
 
@@ -535,15 +572,23 @@ model Reservation {
   /// Saldo deixado em aberto no check-out por decisão do gerente (centavos); null = sem pendência.
   pendingBalance  Int?               @map("pending_balance")
   pendingReason   String?            @map("pending_reason")
+  /// Fase 5B: id da reserva no governo (FNRH) e quando o check-in e o check-out aconteceram.
+  fnrhReservaId   String?            @map("fnrh_reserva_id")
+  checkedInAt     DateTime?          @map("checked_in_at") @db.Timestamptz(3)
+  checkedOutAt    DateTime?          @map("checked_out_at") @db.Timestamptz(3)
 
-  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  guest          Guest           @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
-  stays          Stay[]
-  payments       Payment[]
-  refundRequests RefundRequest[]
-  folioItems     FolioItem[]
+  tenant          Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  guest           Guest              @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
+  stays           Stay[]
+  payments        Payment[]
+  refundRequests  RefundRequest[]
+  folioItems      FolioItem[]
   // 1:n no Prisma (recusa 1:1 sobre FK composta); no banco é no máximo um, pelo unique de reservation_id.
-  preCheckins    PreCheckin[]
+  preCheckins     PreCheckin[]
+  guests          ReservationGuest[]
+  documents       GuestDocument[]
+  fnrhSubmissions FnrhSubmission[]
+  messageLogs     MessageLog[]
 
   @@unique([tenantId, code])
   @@unique([tenantId, id])
@@ -948,18 +993,26 @@ model HousekeepingEvent {
 
 /// Link público de pré-check-in de uma reserva. Só o hash do token fica no banco.
 model PreCheckin {
-  id             String    @id @default(uuid()) @db.Uuid
-  tenantId       String    @map("tenant_id") @db.Uuid
-  reservationId  String    @unique @map("reservation_id") @db.Uuid
-  tokenHash      String    @unique @map("token_hash")
-  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
-  submittedAt    DateTime? @map("submitted_at") @db.Timestamptz(3)
-  consentVersion String?   @map("consent_version")
-  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  id                      String    @id @default(uuid()) @db.Uuid
+  tenantId                String    @map("tenant_id") @db.Uuid
+  reservationId           String    @unique @map("reservation_id") @db.Uuid
+  tokenHash               String    @unique @map("token_hash")
+  expiresAt               DateTime  @map("expires_at") @db.Timestamptz(3)
+  submittedAt             DateTime? @map("submitted_at") @db.Timestamptz(3)
+  consentVersion          String?   @map("consent_version")
+  createdAt               DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Fase 5B: versões dos consentimentos de documentos e de dados sensíveis, opt-in informativo
+  /// do WhatsApp e quando o link atual foi emitido (a reemissão troca o hash, não o id).
+  documentsConsentVersion String?   @map("documents_consent_version")
+  sensitiveConsentVersion String?   @map("sensitive_consent_version")
+  whatsappOptIn           Boolean?  @map("whatsapp_opt_in")
+  issuedAt                DateTime  @default(now()) @map("issued_at") @db.Timestamptz(3)
 
-  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation     @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+  documents   GuestDocument[]
 
+  @@unique([tenantId, id])
   @@map("pre_checkin")
 }
 
@@ -1051,4 +1104,312 @@ model SubscriptionPayment {
 
   @@index([tenantId, createdAt])
   @@map("subscription_payment")
+}
+
+// ---------------------------------------------------------------------------
+// Fase 5B: acompanhantes, documentos, dados sensíveis, FNRH e mensagens.
+// ---------------------------------------------------------------------------
+
+enum GuestDocumentKind {
+  FRONT
+  BACK
+  PASSPORT
+  OTHER
+
+  @@map("guest_document_kind")
+}
+
+enum DocumentDeleteReason {
+  MANUAL
+  RETENTION
+  ANONYMIZED
+  ORPHAN
+
+  @@map("document_delete_reason")
+}
+
+enum SensitiveSource {
+  PRECHECKIN
+  DESK
+
+  @@map("sensitive_source")
+}
+
+enum SensitiveConsentBy {
+  SELF
+  GUARDIAN
+  DESK
+
+  @@map("sensitive_consent_by")
+}
+
+enum FnrhConnectionStatus {
+  CONNECTED
+  NEEDS_RECONNECT
+
+  @@map("fnrh_connection_status")
+}
+
+enum FnrhOperation {
+  REGISTER
+  ADD_GUEST
+  CHECKOUT
+
+  @@map("fnrh_operation")
+}
+
+enum FnrhSubmissionStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+  BLOCKED
+  CANCELLED
+
+  @@map("fnrh_submission_status")
+}
+
+enum MessageChannel {
+  WHATSAPP
+  EMAIL
+
+  @@map("message_channel")
+}
+
+enum MessageStatus {
+  QUEUED
+  SENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  CANCELLED
+
+  @@map("message_status")
+}
+
+enum WhatsappOptInSource {
+  CHECKOUT
+  DESK
+  PRECHECKIN
+
+  @@map("whatsapp_opt_in_source")
+}
+
+enum PrecheckinDocumentsMode {
+  OFF
+  OPTIONAL
+  REQUIRED
+
+  @@map("precheckin_documents_mode")
+}
+
+/// Hóspede de uma reserva (principal e acompanhantes). Um principal por reserva: índice único
+/// parcial na migração (fora do Prisma). Reservas sem a linha do principal (SQL cru) são tratadas
+/// por `reservationGuests`, que usa `Reservation.guestId` como principal.
+model ReservationGuest {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  reservationId      String    @map("reservation_id") @db.Uuid
+  guestId            String    @map("guest_id") @db.Uuid
+  isPrimary          Boolean   @default(false) @map("is_primary")
+  /// Responsável, quando o hóspede é menor.
+  guardianGuestId    String?   @map("guardian_guest_id") @db.Uuid
+  position           Int       @default(0)
+  fnrhHospedeId      String?   @map("fnrh_hospede_id")
+  /// "Não enviar este hóspede ao governo" (recepção).
+  fnrhExcludedAt     DateTime? @map("fnrh_excluded_at") @db.Timestamptz(3)
+  fnrhExcludedReason String?   @map("fnrh_excluded_reason")
+  fnrhCheckedOutAt   DateTime? @map("fnrh_checked_out_at") @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+  guest       Guest       @relation("ReservationGuestGuest", fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
+  guardian    Guest?      @relation("ReservationGuestGuardian", fields: [tenantId, guardianGuestId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, reservationId, guestId])
+  @@index([tenantId, guestId])
+  @@map("reservation_guest")
+}
+
+/// Foto de documento do hóspede. O objeto fica cifrado no storage (`storageKey`); a linha fica
+/// depois do expurgo como registro de que existiu. A FK de `pre_checkin_id` é
+/// `ON DELETE SET NULL (pre_checkin_id)` na migração: um SET NULL simples anularia `tenant_id`.
+model GuestDocument {
+  id                String                @id @default(uuid()) @db.Uuid
+  tenantId          String                @map("tenant_id") @db.Uuid
+  guestId           String?               @map("guest_id") @db.Uuid
+  reservationId     String                @map("reservation_id") @db.Uuid
+  preCheckinId      String?               @map("pre_checkin_id") @db.Uuid
+  /// Índice do hóspede no formulário do pré-check-in (0 = principal).
+  slot              Int?
+  /// Primeiros 16 caracteres do `tokenHash` do link usado no upload.
+  uploadTokenPrefix String?               @map("upload_token_prefix")
+  kind              GuestDocumentKind
+  storageKey        String?               @map("storage_key")
+  mime              String
+  sizeBytes         Int                   @map("size_bytes")
+  sha256            String?
+  consentVersion    String                @map("consent_version")
+  /// Null = enviado pelo hóspede.
+  uploadedByUserId  String?               @map("uploaded_by_user_id")
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  deletedAt         DateTime?             @map("deleted_at") @db.Timestamptz(3)
+  deleteReason      DocumentDeleteReason? @map("delete_reason")
+  purgedAt          DateTime?             @map("purged_at") @db.Timestamptz(3)
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  guest       Guest?      @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
+  reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+  preCheckin  PreCheckin? @relation(fields: [tenantId, preCheckinId], references: [tenantId, id], onDelete: SetNull)
+
+  @@index([tenantId, guestId])
+  @@index([tenantId, reservationId])
+  @@index([tenantId, preCheckinId])
+  @@index([deletedAt, purgedAt])
+  @@map("guest_document")
+}
+
+/// Raça e deficiência (dados sensíveis, LGPD art. 11), 1:1 com o hóspede, cifrados com
+/// `sealBound(..., 'sensitive', tenantId:guestId)`. Só com consentimento específico.
+model GuestSensitive {
+  guestId           String             @map("guest_id") @db.Uuid
+  tenantId          String             @map("tenant_id") @db.Uuid
+  raceEnc           String?            @map("race_enc")
+  disabilityEnc     String?            @map("disability_enc")
+  disabilityTypeEnc String?            @map("disability_type_enc")
+  consentVersion    String             @map("consent_version")
+  consentAt         DateTime           @map("consent_at") @db.Timestamptz(3)
+  source            SensitiveSource
+  consentedBy       SensitiveConsentBy @map("consented_by")
+  guardianGuestId   String?            @map("guardian_guest_id") @db.Uuid
+  updatedAt         DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  guest    Guest  @relation("GuestSensitiveGuest", fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
+  guardian Guest? @relation("GuestSensitiveGuardian", fields: [tenantId, guardianGuestId], references: [tenantId, id], onDelete: Restrict)
+
+  @@id([tenantId, guestId])
+  @@map("guest_sensitive")
+}
+
+/// Credenciais da API da FNRH do hotel (usuário, chave e CPF do solicitante cifrados).
+/// Desconectar apaga a linha. Os contadores são da última importação de pré-check-ins do gov.br.
+model FnrhConnection {
+  tenantId            String               @id @map("tenant_id") @db.Uuid
+  userEnc             String               @map("user_enc")
+  keyEnc              String               @map("key_enc")
+  requesterCpfEnc     String               @map("requester_cpf_enc")
+  requesterCpfLast4   String               @map("requester_cpf_last4")
+  status              FnrhConnectionStatus
+  autoSubmit          Boolean              @default(true) @map("auto_submit")
+  /// Código curto (≤ 64 caracteres), nunca a resposta do governo.
+  lastError           String?              @map("last_error")
+  lastCheckedAt       DateTime?            @map("last_checked_at") @db.Timestamptz(3)
+  connectedByUserId   String               @map("connected_by_user_id")
+  connectedAt         DateTime             @default(now()) @map("connected_at") @db.Timestamptz(3)
+  updatedAt           DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+  lastImportAt        DateTime?            @map("last_import_at") @db.Timestamptz(3)
+  lastImportImported  Int                  @default(0) @map("last_import_imported")
+  lastImportUnmatched Int                  @default(0) @map("last_import_unmatched")
+  lastImportAmbiguous Int                  @default(0) @map("last_import_ambiguous")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@map("fnrh_connection")
+}
+
+/// Fila de envio à FNRH (outbox). Chave `<reservationId>:<operation>:<guestId|->`; toda escrita
+/// é upsert por ela. `guestId` é null no REGISTER.
+model FnrhSubmission {
+  id             String               @id @default(uuid()) @db.Uuid
+  tenantId       String               @map("tenant_id") @db.Uuid
+  reservationId  String               @map("reservation_id") @db.Uuid
+  guestId        String?              @map("guest_id") @db.Uuid
+  operation      FnrhOperation
+  status         FnrhSubmissionStatus @default(PENDING)
+  idempotencyKey String               @map("idempotency_key")
+  attempts       Int                  @default(0)
+  nextAttemptAt  DateTime             @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  /// Código curto (≤ 64 caracteres): FNRH_400_cpf, FICHA_INCOMPLETA, SEM_CONEXAO...
+  lastError      String?              @map("last_error")
+  fnrhId         String?              @map("fnrh_id")
+  sentAt         DateTime?            @map("sent_at") @db.Timestamptz(3)
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+  guest       Guest?      @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([status, nextAttemptAt])
+  @@index([tenantId, reservationId])
+  @@map("fnrh_submission")
+}
+
+/// Mensagem ao hóspede (outbox), uma linha por canal. As variáveis do template ficam cifradas
+/// (`paramsEnc`); o telefone e o e-mail são relidos do hóspede na hora do envio.
+model MessageLog {
+  id                String         @id @default(uuid()) @db.Uuid
+  tenantId          String         @map("tenant_id") @db.Uuid
+  reservationId     String?        @map("reservation_id") @db.Uuid
+  guestId           String?        @map("guest_id") @db.Uuid
+  channel           MessageChannel
+  template          String
+  status            MessageStatus  @default(QUEUED)
+  idempotencyKey    String         @map("idempotency_key")
+  paramsEnc         String?        @map("params_enc")
+  /// `lookupHash(normalizeWaId(phone))`; nunca o telefone em claro.
+  toLookup          String?        @map("to_lookup")
+  toLast4           String?        @map("to_last4")
+  senderId          String?        @map("sender_id")
+  /// `wamid` da Meta ou id do Resend.
+  providerMessageId String?        @unique @map("provider_message_id")
+  attempts          Int            @default(0)
+  nextAttemptAt     DateTime       @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  staleAt           DateTime?      @map("stale_at") @db.Timestamptz(3)
+  /// Código curto (≤ 64 caracteres): WA_131026, STORAGE_UNAVAILABLE...
+  lastError         String?        @map("last_error")
+  metaCode          String?        @map("meta_code")
+  pricingCategory   String?        @map("pricing_category")
+  queuedByUserId    String?        @map("queued_by_user_id")
+  createdAt         DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  sentAt            DateTime?      @map("sent_at") @db.Timestamptz(3)
+  deliveredAt       DateTime?      @map("delivered_at") @db.Timestamptz(3)
+  readAt            DateTime?      @map("read_at") @db.Timestamptz(3)
+  failedAt          DateTime?      @map("failed_at") @db.Timestamptz(3)
+
+  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reservation Reservation? @relation(fields: [tenantId, reservationId], references: [tenantId, id], onDelete: Restrict)
+  guest       Guest?       @relation(fields: [tenantId, guestId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([status, nextAttemptAt])
+  @@index([tenantId, reservationId])
+  @@index([toLookup, createdAt])
+  @@map("message_log")
+}
+
+/// Domínios oficiais da FNRH (global, sem RLS; o app só lê). Semeada na migração e atualizada
+/// pelo job `fnrh.domains-refresh`, que nunca apaga: o código que sumiu fica `active = false`.
+model FnrhDomain {
+  domain    String
+  code      String
+  label     String
+  active    Boolean  @default(true)
+  fetchedAt DateTime @default(now()) @map("fetched_at") @db.Timestamptz(3)
+
+  @@id([domain, code])
+  @@map("fnrh_domain")
+}
+
+/// Números que pediram PARAR pelo WhatsApp (global: vale para todos os hotéis). Sem privilégio
+/// direto para phzm_app; acesso só pelas funções SECURITY DEFINER da migração.
+model WhatsappSuppression {
+  toLookup  String   @id @map("to_lookup")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("whatsapp_suppression")
 }

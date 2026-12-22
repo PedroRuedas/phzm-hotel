@@ -96,7 +96,7 @@ export async function pruneLegacyLiderInventory(
     const reservations = touched.map((r) => r.id);
 
     // Ordem das FKs (todas ON DELETE RESTRICT): ocupação → estadia/bloqueio → pagamentos e
-    // pedidos de reembolso → reserva → regras, tarifas e quartos → tipo.
+    // pedidos de reembolso → hóspedes da reserva → reserva → regras, tarifas e quartos → tipo.
     await tx.roomOccupancy.deleteMany({ where: { tenantId, roomId: { in: rooms } } });
     await tx.stay.deleteMany({ where: { tenantId, reservationId: { in: reservations } } });
     await tx.block.deleteMany({ where: { tenantId, roomId: { in: rooms } } });
@@ -105,6 +105,10 @@ export async function pruneLegacyLiderInventory(
       where: { tenantId, reservationId: { in: reservations }, refundOfPaymentId: { not: null } },
     });
     await tx.payment.deleteMany({ where: { tenantId, reservationId: { in: reservations } } });
+    // Fase 5B: a migração criou a linha do hóspede principal de cada reserva antiga.
+    await tx.reservationGuest.deleteMany({
+      where: { tenantId, reservationId: { in: reservations } },
+    });
     await tx.reservation.deleteMany({ where: { tenantId, id: { in: reservations } } });
     await tx.priceRule.deleteMany({ where: { tenantId, roomTypeId: { in: typeIds } } });
     await tx.ratePlan.deleteMany({ where: { tenantId, id: { in: plans } } });

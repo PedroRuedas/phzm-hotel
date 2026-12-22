@@ -36,6 +36,14 @@ export async function createTenantAsOwner(
  */
 export async function deleteTenantAsOwner(owner: pg.Client, id: string): Promise<void> {
   // Todas as FKs de tenant são RESTRICT: apaga dos filhos para os pais.
+  // Fase 5B: mensagens, FNRH, documentos (antes do pré-check-in), dados sensíveis e hóspedes da
+  // reserva, todos antes de guest/reservation; a conexão FNRH só depende do hotel.
+  await owner.query('delete from message_log where tenant_id = $1', [id]);
+  await owner.query('delete from fnrh_submission where tenant_id = $1', [id]);
+  await owner.query('delete from guest_document where tenant_id = $1', [id]);
+  await owner.query('delete from guest_sensitive where tenant_id = $1', [id]);
+  await owner.query('delete from reservation_guest where tenant_id = $1', [id]);
+  await owner.query('delete from fnrh_connection where tenant_id = $1', [id]);
   await owner.query('delete from folio_item where tenant_id = $1', [id]);
   await owner.query('delete from pre_checkin where tenant_id = $1', [id]);
   await owner.query('delete from housekeeping_event where tenant_id = $1', [id]);

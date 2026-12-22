@@ -66,6 +66,14 @@ export interface MapSeed {
 /** Apaga reservas, bloqueios e inventário do hotel (dos filhos para os pais; FKs RESTRICT). */
 export async function resetHotel(db: pg.Client, tenantId: string): Promise<void> {
   for (const table of [
+    // Fase 5B: mensagens, FNRH, documentos (antes do pré-check-in), dados sensíveis, hóspedes da
+    // reserva e a conexão FNRH, todos antes de guest/reservation.
+    'message_log',
+    'fnrh_submission',
+    'guest_document',
+    'guest_sensitive',
+    'reservation_guest',
+    'fnrh_connection',
     // Fase 5A: consumos, pré-check-in e o histórico da governança (o check-out suja o quarto).
     'folio_item',
     'pre_checkin',
