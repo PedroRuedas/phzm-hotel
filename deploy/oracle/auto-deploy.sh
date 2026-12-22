@@ -33,7 +33,7 @@ case "$ci" in
 esac
 
 log "deploy ${current:0:7} -> ${target:0:7}"
-"$app/deploy/oracle/backup.sh"
+bash "$app/deploy/oracle/backup.sh"
 git reset -q --hard "$target"
 
 healthy() {
