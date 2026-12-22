@@ -367,7 +367,7 @@ restrito ou suspenso se atrasar. Spec e plano em `docs/superpowers/` (2026-12-18
 - **Piloto:** o seed do Hotel Líder o deixa numa assinatura Hotel ativa por 1 ano.
 - **Deploy:** Dockerfile e roteiro do Railway abaixo.
 
-Ficam para a 6B: ir ao ar, cobrança recorrente no cartão e a revisão jurídica dos termos.
+Ficam para a 6B: cobrança no cartão, e-mails, operação e jurídico.
 
 ## Variáveis de ambiente
 
@@ -483,11 +483,16 @@ ar (mesmo com o worker `stale`, para o deploy não oscilar) e 503 com o banco fo
 
 O piloto roda em https://phzm.com.br numa VM Always Free da Oracle (Ampere, Ubuntu 24.04), com os
 arquivos de `deploy/oracle/`: `docker-compose.yml` (Postgres 17, `release` com as migrações e o
-login `phzm_web`, worker, web e Caddy com HTTPS automático), `Caddyfile` e `backup.sh` (pg_dump
-diário às 03:30 em `/opt/phzm/backups`, 14 dias). O DNS fica na Cloudflare em "DNS only".
+login `phzm_web`, worker, web e Caddy com HTTPS automático), `Caddyfile`, `backup.sh` (dump diário
+às 03:30, cifrado com `age` e copiado para o R2), `restore.sh` e `crontab`. O DNS fica na Cloudflare
+em "DNS only".
+
+**Operação:** monitor, heartbeats, Sentry, cofre, backup e restauração, site fora, deploy falhou e
+recriar a VM estão no runbook, [`docs/operacao/runbook.md`](docs/operacao/runbook.md).
 
 - **Segredos:** `/opt/phzm/deploy/oracle/.env` (modo 600), gerado no próprio servidor e nunca no
-  git. Guarde uma cópia num gerenciador de senhas: ele tem a `PAYMENTS_ENCRYPTION_KEY`.
+  git. A cópia fica no cofre junto com a chave privada do `age` (runbook, §2): ele tem a
+  `PAYMENTS_ENCRYPTION_KEY`.
 - **Trocar um segredo** sem ele aparecer na tela: copie o valor e rode no PowerShell
   `Get-Clipboard | ssh -i ~/.ssh/phzm_oracle ubuntu@<ip> /opt/phzm/deploy/oracle/set-secret.sh NOME`.
   O script grava no `.env` e reinicia web e worker.
@@ -513,4 +518,5 @@ A `main` é a versão oficial: todo trabalho parte dela e volta para ela. O flux
    envio da ficha à FNRH (gov.br com Cadastur) e documentos no R2.
 6. **Assinatura, landing e onboarding**: 6A pronta, com planos, assinatura por Pix da plataforma,
    estados de atraso, administração, "Primeiros passos", landing com preços e preparo do deploy.
-   A 6B fica para depois: ir ao ar, cobrança recorrente no cartão e revisão jurídica.
+   6B: cobrança no cartão, e-mails, operação e jurídico (spec e plano em `docs/superpowers/`,
+   2026-12-22).
