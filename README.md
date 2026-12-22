@@ -380,68 +380,69 @@ A tabela do deploy, com o que é obrigatório em produção, está no passo 5 de
 
 O `Dockerfile` da raiz gera uma imagem com os dois processos (Node 24, sem root). Ele tem dois
 alvos: `web` (o padrão: `next start`, usa a `PORT` do Railway) e `worker` (`node dist/worker.js`).
-O `scripts/release.mjs` roda `prisma migrate deploy` com `DATABASE_URL_OWNER` no pre-deploy do
-`worker` (o `web` nunca recebe a URL do dono do banco) e sai com erro se a migração falhar, o que cancela o deploy. Nunca roda `migrate reset`.
+O `scripts/release.mjs` roda no pre-deploy do `worker`: `prisma migrate deploy` com
+`DATABASE_URL_OWNER` (o `web` nunca recebe a URL do dono do banco) e, depois, cria ou atualiza o
+login `phzm_web` (sem `BYPASSRLS`) com a senha de `APP_DB_PASSWORD`, o mesmo código do
+`pnpm db:setup`. Se qualquer passo falhar, o deploy é cancelado. Nunca roda `migrate reset`.
 O CI constrói os dois alvos a cada PR (job `docker`), sem publicar.
 
-1. **Projeto.** Crie um projeto no Railway ligado a este repositório. Use um projeto por ambiente
-   (`staging` e `production`).
-2. **Postgres.** Adicione o serviço Postgres gerenciado e ative os backups. A migração `init` cria
-   o papel `phzm_app`; o login `phzm_web` vem no passo seguinte.
-3. **Papel `phzm_web`.** Uma vez por banco, e antes do primeiro deploy, rode da sua máquina contra o
-   banco gerenciado, com a URL pública do Postgres como dono e uma senha forte em
-   `APP_DB_PASSWORD`:
+A infraestrutura fica em [`.railway/railway.ts`](.railway/railway.ts) (Infrastructure as Code do
+Railway): o Postgres, os serviços `web` e `worker`, os comandos, o health check e as variáveis.
+O `railway.json` antigo (Config as Code) deixa de ser lido pelo Railway em 2027-01-01.
 
-   ```bash
-   railway run -s worker pnpm db:setup
-   ```
+1. **Projeto.** Instale a CLI (`npm i -g @railway/cli`), entre (`railway login`) e crie um projeto
+   por ambiente (`railway init -n phzm-hotel`). Na primeira vez, autorize o Railway a ler este
+   repositório no GitHub.
+2. **Aplicar.** Na raiz do repositório, `railway config plan` mostra o que vai ser criado e
+   `railway config apply` cria o Postgres e os dois serviços. O arquivo descreve o projeto inteiro:
+   um recurso que sair dele é apagado no próximo apply. Ative os backups do Postgres no painel.
+3. **Segredos gerados.** `BETTER_AUTH_SECRET`, `PAYMENTS_ENCRYPTION_KEY` e `APP_DB_PASSWORD` são
+   gerados pelo Railway no primeiro apply e mantidos depois. `DATABASE_URL`, `DATABASE_URL_OWNER`,
+   `APP_URL` e `BETTER_AUTH_URL` são referências montadas no próprio arquivo. Guarde uma cópia da
+   `PAYMENTS_ENCRYPTION_KEY` fora do Railway: sem ela, tokens, CPF/CNPJ e documentos cifrados
+   ficam ilegíveis.
+4. **Segredos colados.** As variáveis com `preserve()` no arquivo (`RESEND_API_KEY`,
+   `PLATFORM_ADMIN_USER_IDS`) recebem o valor no painel, no serviço `web`; o `worker` as
+   referencia. As do Mercado Pago entram da mesma forma, quando a conta de produção existir.
 
-   O comando cria o login `phzm_web` (sem `BYPASSRLS`) e as permissões. Use a mesma senha na
-   `DATABASE_URL` do passo 5.
+5. **Variáveis.** Referência de todas elas. As que o `.railway/railway.ts` não define entram no
+   painel do serviço `web` e, quando o `worker` também precisar, como referência
+   (`${{web.NOME}}`). A `DATABASE_URL_OWNER` fica só no `worker`; o `web` nunca a recebe. Nunca
+   commite valores reais.
 
-4. **Serviços `web` e `worker`.** Crie os dois a partir do mesmo repositório (builder Dockerfile):
-   - `web`: usa o `railway.json` (health check
-     `/api/health`). Gere o domínio no passo 6. O Dockerfile termina no alvo `web`, então não
-     precisa de configuração extra.
-   - `worker`: em Settings, aponte o "Config as Code" para `/railway.worker.json`, que troca o
-     comando de início para `node dist/worker.js` e roda o pre-deploy `node scripts/release.mjs`
-     (as migrações), sem health check nem porta (o Railway não
-     escolhe o alvo do Dockerfile; a imagem do `web` já contém o `dist/worker.js`).
-
-5. **Variáveis.** Defina cada variável só nos serviços da coluna "Serviço" (as de `web` e `worker`
-   cabem em "shared variables" do Railway). A `DATABASE_URL_OWNER` fica só no `worker`; o `web` nunca
-   a recebe. Nunca commite valores reais.
-
-   | Variável                                                                                                                                        | Serviço          | Produção                | Para que serve                                                                              |
-   | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------- | ------------------------------------------------------------------------------------------- |
-   | `DATABASE_URL`                                                                                                                                  | `web` e `worker` | Obrigatória             | Conexão do app com o papel `phzm_web` (sujeito ao RLS).                                     |
-   | `DATABASE_URL_OWNER`                                                                                                                            | só `worker`      | Obrigatória             | Papel dono do schema: migrations (pre-deploy do worker) e pg-boss. Nunca no `web`.          |
-   | `BETTER_AUTH_SECRET`                                                                                                                            | `web` e `worker` | Obrigatória             | Segredo das sessões (mínimo 32 caracteres; `openssl rand -base64 32`).                      |
-   | `BETTER_AUTH_URL`                                                                                                                               | `web` e `worker` | Obrigatória             | URL pública do Better Auth, a mesma do `APP_URL`.                                           |
-   | `APP_URL`                                                                                                                                       | `web` e `worker` | Obrigatória             | URL pública: links de e-mail e de pagamento, callback OAuth e notificações do Mercado Pago. |
-   | `RESEND_API_KEY`                                                                                                                                | `web` e `worker` | Obrigatória             | Envio de e-mails. Sem ela, vão para o console.                                              |
-   | `EMAIL_FROM`                                                                                                                                    | `web` e `worker` | Recomendada             | Remetente dos e-mails (tem padrão).                                                         |
-   | `NEXT_PUBLIC_APP_NAME`                                                                                                                          | `web` e `worker` | Opcional                | Nome do produto na interface. Entra no build: defina antes do deploy.                       |
-   | `SIGNUP_LIMIT_PER_HOUR`                                                                                                                         | `web` e `worker` | Opcional                | Cadastros por IP por hora (padrão 5).                                                       |
-   | `PAYMENTS_ENCRYPTION_KEY`                                                                                                                       | `web` e `worker` | Obrigatória             | Chave de 32 bytes em base64 que cifra tokens do Mercado Pago, CPF/CNPJ, iCal e documentos.  |
-   | `MP_CLIENT_ID`, `MP_CLIENT_SECRET`                                                                                                              | `web` e `worker` | Obrigatórias            | Aplicação OAuth do Mercado Pago, para o hotel conectar a conta dele (Pix automático).       |
-   | `MP_WEBHOOK_SECRET`                                                                                                                             | `web` e `worker` | Obrigatória             | Valida a assinatura das notificações dos hotéis.                                            |
-   | `MP_PLATFORM_ACCESS_TOKEN`                                                                                                                      | `web` e `worker` | Recomendada             | Token da conta Mercado Pago da Phzm: cobra a assinatura por Pix. Sem ele, só o Pix manual.  |
-   | `MP_PLATFORM_WEBHOOK_SECRET`                                                                                                                    | `web` e `worker` | Com o token da Phzm     | Valida as notificações da conta da plataforma.                                              |
-   | `PLATFORM_PIX_KEY`                                                                                                                              | `web` e `worker` | Sem o token da Phzm     | Chave Pix da Phzm exibida no pagamento manual da assinatura.                                |
-   | `PLATFORM_CONTACT`                                                                                                                              | `web` e `worker` | Recomendada             | Contato para o hotel enviar o comprovante do Pix manual.                                    |
-   | `PLATFORM_ADMIN_USER_IDS`                                                                                                                       | `web`            | Obrigatória (1º admin)  | Ids de usuário dos administradores, separados por vírgula. Vazio: `/admin` responde 404.    |
-   | `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`                                             | `web` e `worker` | Futura (Fase 5B)        | WhatsApp Cloud API. Ainda não são lidas.                                                    |
-   | `FNRH_BASE_URL`                                                                                                                                 | `web` e `worker` | Futura (Fase 5B)        | API da FNRH Digital. Ainda não é lida.                                                      |
-   | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`                                                                          | `web` e `worker` | Futura (Fase 5B)        | Bucket dos documentos (R2). Ainda não são lidas.                                            |
-   | `SENTRY_DSN`                                                                                                                                    | `web` e `worker` | Futura                  | Erros em produção. Ainda não é lida.                                                        |
-   | `APP_DB_PASSWORD`, `SHADOW_DATABASE_URL`, `SEED_DEMO_PASSWORD`, `SEED_PILOT_PASSWORD`, `MP_TEST_ACCESS_TOKEN`, `MP_FAKE`, `ICAL_ALLOW_INSECURE` | nenhum           | Não definir no servidor | Só desenvolvimento, testes e comandos locais (`db:setup`, `db:drift`, seeds, `mp:smoke`).   |
+   | Variável                                                                                                                     | Serviço          | Produção                        | Para que serve                                                                              |
+   | ---------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------- | ------------------------------------------------------------------------------------------- |
+   | `DATABASE_URL`                                                                                                               | `web` e `worker` | Obrigatória                     | Conexão do app com o papel `phzm_web` (sujeito ao RLS).                                     |
+   | `DATABASE_URL_OWNER`                                                                                                         | só `worker`      | Obrigatória                     | Papel dono do schema: migrations (pre-deploy do worker) e pg-boss. Nunca no `web`.          |
+   | `BETTER_AUTH_SECRET`                                                                                                         | `web` e `worker` | Obrigatória                     | Segredo das sessões (mínimo 32 caracteres; `openssl rand -base64 32`).                      |
+   | `BETTER_AUTH_URL`                                                                                                            | `web` e `worker` | Obrigatória                     | URL pública do Better Auth, a mesma do `APP_URL`.                                           |
+   | `APP_URL`                                                                                                                    | `web` e `worker` | Obrigatória                     | URL pública: links de e-mail e de pagamento, callback OAuth e notificações do Mercado Pago. |
+   | `RESEND_API_KEY`                                                                                                             | `web` e `worker` | Obrigatória                     | Envio de e-mails. Sem ela, vão para o console.                                              |
+   | `EMAIL_FROM`                                                                                                                 | `web` e `worker` | Recomendada                     | Remetente dos e-mails (tem padrão).                                                         |
+   | `NEXT_PUBLIC_APP_NAME`                                                                                                       | `web` e `worker` | Opcional                        | Nome do produto na interface. Entra no build: defina antes do deploy.                       |
+   | `SIGNUP_LIMIT_PER_HOUR`                                                                                                      | `web` e `worker` | Opcional                        | Cadastros por IP por hora (padrão 5).                                                       |
+   | `PAYMENTS_ENCRYPTION_KEY`                                                                                                    | `web` e `worker` | Obrigatória                     | Chave de 32 bytes em base64 que cifra tokens do Mercado Pago, CPF/CNPJ, iCal e documentos.  |
+   | `MP_CLIENT_ID`, `MP_CLIENT_SECRET`                                                                                           | `web` e `worker` | Obrigatórias                    | Aplicação OAuth do Mercado Pago, para o hotel conectar a conta dele (Pix automático).       |
+   | `MP_WEBHOOK_SECRET`                                                                                                          | `web` e `worker` | Obrigatória                     | Valida a assinatura das notificações dos hotéis.                                            |
+   | `MP_PLATFORM_ACCESS_TOKEN`                                                                                                   | `web` e `worker` | Recomendada                     | Token da conta Mercado Pago da Phzm: cobra a assinatura por Pix. Sem ele, só o Pix manual.  |
+   | `MP_PLATFORM_WEBHOOK_SECRET`                                                                                                 | `web` e `worker` | Com o token da Phzm             | Valida as notificações da conta da plataforma.                                              |
+   | `PLATFORM_PIX_KEY`                                                                                                           | `web` e `worker` | Sem o token da Phzm             | Chave Pix da Phzm exibida no pagamento manual da assinatura.                                |
+   | `PLATFORM_CONTACT`                                                                                                           | `web` e `worker` | Recomendada                     | Contato para o hotel enviar o comprovante do Pix manual.                                    |
+   | `PLATFORM_ADMIN_USER_IDS`                                                                                                    | `web`            | Obrigatória (1º admin)          | Ids de usuário dos administradores, separados por vírgula. Vazio: `/admin` responde 404.    |
+   | `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`                          | `web` e `worker` | Futura (Fase 5B)                | WhatsApp Cloud API. Ainda não são lidas.                                                    |
+   | `FNRH_BASE_URL`                                                                                                              | `web` e `worker` | Futura (Fase 5B)                | API da FNRH Digital. Ainda não é lida.                                                      |
+   | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`                                                       | `web` e `worker` | Futura (Fase 5B)                | Bucket dos documentos (R2). Ainda não são lidas.                                            |
+   | `SENTRY_DSN`                                                                                                                 | `web` e `worker` | Futura                          | Erros em produção. Ainda não é lida.                                                        |
+   | `APP_DB_PASSWORD`                                                                                                            | só `worker`      | Gerada no `.railway/railway.ts` | Senha do login `phzm_web`, aplicada pelo pre-deploy; a `DATABASE_URL` a referencia.         |
+   | `SHADOW_DATABASE_URL`, `SEED_DEMO_PASSWORD`, `SEED_PILOT_PASSWORD`, `MP_TEST_ACCESS_TOKEN`, `MP_FAKE`, `ICAL_ALLOW_INSECURE` | nenhum           | Não definir no servidor         | Só desenvolvimento, testes e comandos locais (`db:setup`, `db:drift`, seeds, `mp:smoke`).   |
 
    A porta vem da `PORT`, que o Railway define sozinho. Com `MP_CLIENT_ID`, a
    `PAYMENTS_ENCRYPTION_KEY` precisa ter 32 bytes em base64, senão o app recusa subir.
 
-6. **Domínio.** No serviço `web`, gere o domínio do Railway ou aponte o seu e use a URL final em
-   `APP_URL` e `BETTER_AUTH_URL`. Faça um novo deploy depois de trocá-las.
+6. **Domínio.** Gere o domínio do Railway com `railway domain -s web` (o `APP_URL` já aponta para
+   ele). Para o domínio próprio, adicione-o ao serviço `web`, crie o CNAME no DNS (na Cloudflare, em
+   "DNS only") e troque o `APP_URL` no `.railway/railway.ts` pela URL final; o
+   `BETTER_AUTH_URL` acompanha. Aplique e faça um novo deploy.
 7. **Webhook do Mercado Pago da plataforma.** No painel de desenvolvedores da conta da Phzm,
    cadastre a notificação `https://<seu-domínio>/api/webhooks/mercadopago/plataforma` (evento de
    pagamentos) e copie o segredo para `MP_PLATFORM_WEBHOOK_SECRET`. O webhook dos hotéis é outro
