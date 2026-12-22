@@ -111,10 +111,14 @@ test.beforeEach(async () => {
   icsBody = ics([{ uid: 'reserva-booking-1@canal', start: blockStart, end: blockEnd }]);
 });
 
-async function syncNow(page: Page) {
+/**
+ * Espera o aviso (toast) da própria ação desta chamada, nunca um texto de estado que já pode
+ * estar na tela desde a sincronização anterior (spec da 5B, §5.7).
+ */
+async function syncNow(page: Page, expectedToast: string) {
   await db.query(`delete from rate_limit_hit where key like 'ical:sync:%'`);
   await page.getByRole('button', { name: 'Sincronizar agora' }).click();
-  await expect(page.getByText('Sincronizado agora há pouco.')).toBeVisible();
+  await expect(page.getByText(expectedToast, { exact: true })).toBeVisible();
 }
 
 /** Sem rolagem horizontal e com alvos de toque de 44px nos controles. */
@@ -155,7 +159,7 @@ test('dono importa o calendário do Booking, bloqueia o mapa e exporta para o Ai
   // A tela mostra só o domínio: o caminho do link é segredo.
   await expect(feeds).toContainText('127.0.0.1');
   await expect(feeds).not.toContainText('/booking/101.ics');
-  await syncNow(page);
+  await syncNow(page, 'Calendário sincronizado.');
 
   // O link "para o Airbnb" não leva nome de hóspede, e traz o bloqueio do Booking.
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -201,14 +205,25 @@ test('canal vende noite já reservada aqui: conflito em Hoje, reserva intacta', 
   const add = page.getByRole('form', { name: 'Adicionar calendário externo' });
   await add.getByLabel('Link do calendário (iCal)').fill(feedUrl);
   await add.getByRole('button', { name: 'Adicionar calendário' }).click();
-  await syncNow(page);
+  await syncNow(page, 'Calendário sincronizado.');
 
   // O canal passa a vender também noites da reserva local.
   icsBody = ics([
     { uid: 'reserva-booking-1@canal', start: blockStart, end: blockEnd },
     { uid: 'reserva-booking-2@canal', start: localIn, end: addDays(localIn, 1) },
   ]);
-  await syncNow(page);
+  await syncNow(page, 'Sincronizado, com 1 conflito: veja o aviso em Hoje.');
+  await expect
+    .poll(
+      async () =>
+        (
+          await db.query(
+            "select count(*)::int as n from sync_conflict where tenant_id = $1 and status = 'OPEN'",
+            [tenantId],
+          )
+        ).rows[0].n,
+    )
+    .toBe(1);
 
   await page.goto(`/${SLUG}`);
   const conflicts = page.getByRole('article', { name: /Conflitos de calendário/ });
