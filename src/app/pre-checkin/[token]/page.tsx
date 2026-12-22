@@ -49,7 +49,6 @@ export default async function PrecheckinPage({ params }: PageProps<'/pre-checkin
     socialName: '',
     phone: '',
     email: '',
-    nationalityType: '',
     nationalityCountry: '',
     residenceCountry: '',
     gender: '',
@@ -105,6 +104,7 @@ export default async function PrecheckinPage({ params }: PageProps<'/pre-checkin
             checkIn={view.checkIn}
             values={values}
             countries={countryOptions()}
+            domains={view.domains}
             consentVersion={PRECHECKIN_CONSENT_VERSION}
           />
         )}

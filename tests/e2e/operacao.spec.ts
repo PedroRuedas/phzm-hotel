@@ -213,8 +213,8 @@ test('recepção cria a reserva e manda o pré-check-in; o hóspede preenche a f
   const ficha = guest.getByRole('form', { name: 'Ficha de hóspede' });
   await ficha.getByLabel('Nome completo').fill(GUEST.name);
   await ficha.getByLabel('Data de nascimento').fill('1990-05-20');
-  await ficha.getByLabel('Gênero').selectOption('FEMININO');
-  await ficha.getByLabel('Nacionalidade', { exact: true }).selectOption('BRASILEIRO');
+  await ficha.getByLabel('Gênero').selectOption('MULHER');
+  await ficha.getByLabel('Nacionalidade', { exact: true }).selectOption('BR');
   await ficha.getByLabel('CPF', { exact: true }).fill(GUEST.cpf);
   await ficha.getByLabel('WhatsApp ou telefone').fill(GUEST.phone);
   await ficha.getByLabel('E-mail', { exact: true }).fill(GUEST.email);
@@ -227,7 +227,7 @@ test('recepção cria a reserva e manda o pré-check-in; o hóspede preenche a f
   await ficha.getByLabel('Cidade', { exact: true }).fill('São Paulo');
   await ficha.getByRole('button', { name: 'São Paulo (SP)', exact: true }).click();
   await expect(ficha.getByLabel('Cidade', { exact: true })).toHaveValue('São Paulo (SP)');
-  await ficha.getByLabel('Motivo da viagem').selectOption('LAZER');
+  await ficha.getByLabel('Motivo da viagem').selectOption('LAZER_FERIAS');
   await ficha.getByLabel('Meio de transporte').selectOption('AUTOMOVEL');
   await expectMobileFriendly(guest);
   await ficha.getByRole('checkbox', { name: /Autorizo/ }).check();

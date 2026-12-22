@@ -7,20 +7,18 @@ import { TextField } from '@/components/form/text-field';
 import type { LocalDate } from '@/lib/dates';
 import { formatPhone } from '@/lib/phone';
 import {
-  DOCUMENT_TYPES,
+  activeOptions,
+  documentTypeOptions,
   type DomainOption,
-  GENDERS,
-  NATIONALITY_TYPES,
-  TRANSPORT_MODES,
-  TRAVEL_REASONS,
+  type FnrhDomains,
 } from '@/modules/guests/fnrh-domains';
 import type { FichaView } from '@/modules/guests/ficha';
-import { isMinorOn } from '@/modules/guests/ficha-rules';
+import { isMinorOn, STALE_OPTION } from '@/modules/guests/ficha-rules';
 
 /*
  * Os campos da ficha do hóspede (formato FNRH), iguais para a recepção (folha na reserva) e
  * para o hóspede (pré-check-in pelo link). Só o formulário em volta muda. Código de cliente:
- * de `ficha.ts` só entram tipos.
+ * de `ficha.ts` só entram tipos. As opções oficiais (`domains`) chegam por props do servidor.
  */
 
 /** Nomes dos campos que mostram o próprio erro. */
@@ -29,7 +27,6 @@ export const FICHA_FORM_FIELDS = [
   'socialName',
   'phone',
   'email',
-  'nationalityType',
   'nationalityCountry',
   'residenceCountry',
   'gender',
@@ -57,12 +54,15 @@ export const EMPTY_FICHA_DOCUMENTS: FichaDocuments = {
   guardianDocument: null,
 };
 
-/** Opções de um domínio com a primeira linha vazia ("Escolha"). */
+/** Opções ativas de um domínio com a primeira linha vazia ("Escolha"). */
 function options(
   list: readonly DomainOption[],
   empty = 'Escolha',
 ): { value: string; label: string }[] {
-  return [{ value: '', label: empty }, ...list.map((o) => ({ value: o.code, label: o.label }))];
+  return [
+    { value: '', label: empty },
+    ...activeOptions(list).map((o) => ({ value: o.code, label: o.label })),
+  ];
 }
 
 interface City {
@@ -203,6 +203,8 @@ export function FichaFields({
   documents,
   checkIn,
   countries,
+  domains,
+  stale = [],
   fieldErrors,
   self = false,
 }: {
@@ -210,10 +212,17 @@ export function FichaFields({
   documents: FichaDocuments;
   checkIn: string;
   countries: readonly DomainOption[];
+  domains: FnrhDomains;
+  /** Campos cujo código gravado o governo não aceita mais (o select aparece vazio). */
+  stale?: readonly string[];
   fieldErrors: Record<string, string>;
   self?: boolean;
 }) {
-  const [nationality, setNationality] = useState(v.nationalityType);
+  const [nationality, setNationality] = useState(v.nationalityCountry);
+  const brazilian = nationality === 'BR';
+  /** O erro do envio; sem ele, a dica do código que deixou de valer. */
+  const errorOf = (field: string) =>
+    fieldErrors[field] ?? (stale.includes(field) ? STALE_OPTION : undefined);
   const [residence, setResidence] = useState(v.residenceCountry);
   const [birth, setBirth] = useState(v.birthDate);
   // Data ainda incompleta não decide nada; completa, a regra é a mesma do serviço.
@@ -256,37 +265,23 @@ export function FichaFields({
           label="Gênero"
           name="gender"
           defaultValue={v.gender}
-          options={options(GENDERS)}
-          error={fieldErrors.gender}
+          options={options(domains['pessoas/generos'])}
+          error={errorOf('gender')}
         />
         <SelectField
           label="Nacionalidade"
-          name="nationalityType"
+          name="nationalityCountry"
           value={nationality}
           onChange={(event) => setNationality(event.currentTarget.value)}
-          options={options(NATIONALITY_TYPES)}
-          error={fieldErrors.nationalityType}
+          options={countryOptions}
+          description="O país do passaporte ou da identidade."
+          error={fieldErrors.nationalityCountry}
         />
-        {nationality === 'ESTRANGEIRO' ? (
-          <SelectField
-            label="País da nacionalidade"
-            name="nationalityCountry"
-            defaultValue={v.nationalityCountry}
-            options={countryOptions}
-            error={fieldErrors.nationalityCountry}
-          />
-        ) : (
-          <input
-            type="hidden"
-            name="nationalityCountry"
-            value={nationality === 'BRASILEIRO' ? 'BR' : ''}
-          />
-        )}
       </Group>
 
       <Group legend="Documentos">
         <TextField
-          label={nationality === 'BRASILEIRO' ? 'CPF' : 'CPF (se tiver)'}
+          label={brazilian ? 'CPF' : 'CPF (se tiver)'}
           name="cpf"
           inputMode="numeric"
           autoComplete="off"
@@ -295,11 +290,12 @@ export function FichaFields({
           error={fieldErrors.cpf}
         />
         <SelectField
-          label={nationality === 'BRASILEIRO' ? 'Outro documento (opcional)' : 'Documento'}
+          label={brazilian ? 'Outro documento (opcional)' : 'Documento'}
           name="documentType"
           defaultValue={v.documentType}
-          options={options(DOCUMENT_TYPES)}
-          error={fieldErrors.documentType}
+          options={options(documentTypeOptions(domains))}
+          description={brazilian ? undefined : 'Para o governo, informe CPF ou passaporte.'}
+          error={errorOf('documentType')}
         />
         <TextField
           label="Número do documento"
@@ -414,15 +410,15 @@ export function FichaFields({
           label="Motivo da viagem"
           name="travelReason"
           defaultValue={v.travelReason}
-          options={options(TRAVEL_REASONS)}
-          error={fieldErrors.travelReason}
+          options={options(domains['fnrh/motivos_viagem'])}
+          error={errorOf('travelReason')}
         />
         <SelectField
           label="Meio de transporte"
           name="transportMode"
           defaultValue={v.transportMode}
-          options={options(TRANSPORT_MODES)}
-          error={fieldErrors.transportMode}
+          options={options(domains['fnrh/meios_transporte'])}
+          error={errorOf('transportMode')}
         />
       </Group>
     </>

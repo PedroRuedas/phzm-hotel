@@ -8,7 +8,11 @@ import { ZodError } from 'zod';
 
 import { normalizeBrPhone } from '@/lib/phone';
 import { GuestAnonymizedError, type SaveFichaInput } from '@/modules/guests/ficha';
-import { BIRTH_AFTER_CHECK_IN, NEW_DOCUMENT_NUMBER } from '@/modules/guests/ficha-rules';
+import {
+  BIRTH_AFTER_CHECK_IN,
+  NEW_DOCUMENT_NUMBER,
+  STALE_OPTION,
+} from '@/modules/guests/ficha-rules';
 import { PrecheckinClosedError } from '@/modules/guests/precheckin';
 
 import { type ActionFailure, type Guarded, runMemberAction } from '../../_lib/member-action';
@@ -23,8 +27,7 @@ export const FICHA_FIELD_MESSAGES = {
   socialName: 'Nome social em até 120 caracteres.',
   phone: 'Telefone com DDD, como (11) 98765-4321, ou com + e o código do país.',
   email: 'Confira o e-mail, como nome@exemplo.com.',
-  nationalityType: 'Escolha a nacionalidade.',
-  nationalityCountry: 'Escolha o país da nacionalidade.',
+  nationalityCountry: 'Escolha a nacionalidade.',
   residenceCountry: 'Escolha o país onde a pessoa mora.',
   gender: 'Escolha uma opção da lista.',
   birthDate: 'Confira a data de nascimento.',
@@ -57,7 +60,10 @@ function translateFichaError(error: unknown, at: number): ActionFailure {
     for (const issue of error.issues) {
       // Caminho do serviço: ['data', campo].
       const key = String(issue.path[0] === 'data' ? issue.path[1] : issue.path[0]);
-      const own = issue.message === BIRTH_AFTER_CHECK_IN || issue.message === NEW_DOCUMENT_NUMBER;
+      const own =
+        issue.message === BIRTH_AFTER_CHECK_IN ||
+        issue.message === NEW_DOCUMENT_NUMBER ||
+        issue.message === STALE_OPTION;
       const message = own ? issue.message : FICHA_FIELD_MESSAGES[key as Field];
       if (message) fieldErrors[key] ??= message;
     }

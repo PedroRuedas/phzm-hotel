@@ -7,11 +7,12 @@ import { ZodError } from 'zod';
 import { createRoomType } from '@/modules/inventory/inventory';
 import {
   GuestAnonymizedError,
-  fichaSchema,
+  fichaSchemaFor,
   getFicha,
   saveFicha,
   writeFicha,
 } from '@/modules/guests/ficha';
+import { loadFnrhDomains } from '@/modules/guests/fnrh-domains';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
@@ -113,10 +114,9 @@ const full = {
   socialName: 'Bia Lima',
   phone: '+5511987654321',
   email: 'beatriz.lima@example.com',
-  nationalityType: 'BRASILEIRO',
   nationalityCountry: 'BR',
   residenceCountry: 'BR',
-  gender: 'FEMININO',
+  gender: 'MULHER',
   birthDate: '2020-07-15',
   cpf: CPF,
   documentType: 'PASSAPORTE',
@@ -130,7 +130,7 @@ const full = {
   cityName: 'São Paulo',
   state: 'SP',
   guardianDocument: GUARDIAN,
-  travelReason: 'LAZER',
+  travelReason: 'LAZER_FERIAS',
   transportMode: 'AVIAO',
 };
 
@@ -179,7 +179,7 @@ describe('ficha do hóspede', () => {
     expect(row.name).toBe('Beatriz Lima');
     expect(row.birth_date).toBe('2020-07-15');
     expect(row.zip_code).toBe('01310100');
-    expect(row.travel_reason).toBe('LAZER');
+    expect(row.travel_reason).toBe('LAZER_FERIAS');
     expect(row.transport_mode).toBe('AVIAO');
     // Documentos nunca em claro no banco.
     for (const [sealed, plain] of [
@@ -209,7 +209,7 @@ describe('ficha do hóspede', () => {
     for (const field of metadata.fields as string[]) expect(field).toMatch(/^[a-z][A-Za-z]+$/);
 
     const after = await getFicha(h.desk, h.slug, code);
-    expect(after.status).toEqual({ complete: true, missing: [] });
+    expect(after.status).toEqual({ complete: true, missing: [], stale: [] });
     // A tela nunca recebe o documento inteiro.
     expect(JSON.stringify(after)).not.toContain(PASSPORT);
     expect(JSON.stringify(after)).not.toContain('52998224725');
@@ -298,7 +298,9 @@ describe('ficha do hóspede', () => {
       });
     await expect(
       withTenant(h.tenantId, (tx) =>
-        writeFicha(anonymizeFirst(tx), h.tenantId, reservationId, () => fichaSchema.parse(full)),
+        writeFicha(anonymizeFirst(tx), h.tenantId, reservationId, (_checkIn, domains) =>
+          fichaSchemaFor(domains).parse(full),
+        ),
       ),
     ).rejects.toBeInstanceOf(GuestAnonymizedError);
     const after = await owner.query<{ name: string; anonymized: boolean; doc: string | null }>(
@@ -337,10 +339,9 @@ describe('ficha do hóspede', () => {
       data: {
         name: 'John Smith',
         email: 'john@example.com',
-        nationalityType: 'ESTRANGEIRO',
         nationalityCountry: 'US',
         residenceCountry: 'US',
-        gender: 'MASCULINO',
+        gender: 'HOMEM',
         birthDate: '1980-01-02',
         documentType: 'PASSAPORTE',
         documentNumber: 'X99887766',
@@ -351,7 +352,57 @@ describe('ficha do hóspede', () => {
     expect((await getFicha(h.desk, h.slug, code)).status).toEqual({
       complete: true,
       missing: [],
+      stale: [],
     });
+    const { rows } = await owner.query<{ type: string }>(
+      `select g.nationality_type as type from reservation r join guest g on g.id = r.guest_id
+        where r.id = $1`,
+      [reservationId],
+    );
+    // A coluna da 5A segue o país (a v2 não tem tipo de nacionalidade).
+    expect(rows[0]!.type).toBe('ESTRANGEIRO');
+  });
+
+  it('domínios oficiais: semeados pela migração, com rótulos em pt-BR', async () => {
+    const h = await hotel('domains');
+    const domains = await withTenant(h.tenantId, (tx) => loadFnrhDomains(tx));
+    expect(domains['pessoas/generos'].map((o) => o.code).sort()).toEqual(
+      ['HOMEM', 'MULHER', 'NAOINFORMADO', 'OUTRO'].sort(),
+    );
+    expect(domains['pessoas/generos'].find((o) => o.code === 'HOMEM')).toEqual({
+      code: 'HOMEM',
+      label: 'Homem',
+      active: true,
+    });
+    expect(domains['fnrh/motivos_viagem'].map((o) => o.code)).toContain('LAZER_FERIAS');
+    expect(domains['pessoas/tipos_documento'].map((o) => o.code).sort()).toEqual([
+      'CPF',
+      'PASSAPORTE',
+    ]);
+  });
+
+  it('código antigo (NAO_BINARIO) é recusado; gravado antes, aparece vazio para escolher de novo', async () => {
+    const h = await hotel('stale');
+    const { reservationId, code } = await reservation(h);
+    const error = await saveFicha(h.desk, h.slug, {
+      reservationId,
+      data: { ...full, gender: 'NAO_BINARIO' },
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ZodError);
+    expect((error as ZodError).issues.map((i) => i.path)).toEqual([['data', 'gender']]);
+
+    await saveFicha(h.desk, h.slug, { reservationId, data: full });
+    // Uma ficha com código que não existe mais (o motivo `OUTRO` da 5A não tem equivalente).
+    await owner.query(`update reservation set travel_reason = 'OUTRO' where id = $1`, [
+      reservationId,
+    ]);
+    const view = await getFicha(h.desk, h.slug, code);
+    expect(view.status).toEqual({
+      complete: false,
+      missing: ['Motivo da viagem'],
+      stale: ['travelReason'],
+    });
+    expect(view.values.travelReason).toBe('');
   });
 
   it('a Limpeza não lê nem grava a ficha; dado inválido é recusado; outro hotel: 404', async () => {

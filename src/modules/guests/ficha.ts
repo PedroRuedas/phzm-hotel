@@ -23,17 +23,19 @@ import { openSecret, sealSecret } from '@/server/security/secrets';
 import {
   BIRTH_AFTER_CHECK_IN,
   birthAfterCheckIn,
-  fichaSchema,
+  fichaSchemaFor,
   fichaStatus,
   NEW_DOCUMENT_NUMBER,
   type FichaData,
   type FichaStatus,
 } from './ficha-rules';
+import { loadFnrhDomains, type FnrhDomains } from './fnrh-domains';
 
 export {
-  completeFichaSchema,
-  fichaSchema,
+  completeFichaSchemaFor,
+  fichaSchemaFor,
   fichaStatus,
+  fnrhReady,
   type FichaData,
   type FichaGuest,
   type FichaInput,
@@ -105,7 +107,6 @@ const PLAIN_GUEST_FIELDS = [
   'socialName',
   'phone',
   'email',
-  'nationalityType',
   'nationalityCountry',
   'residenceCountry',
   'gender',
@@ -163,6 +164,8 @@ export interface FichaView {
   status: FichaStatus;
   /** O último link de pré-check-in emitido (o token não volta: só existe no link enviado). */
   precheckin: { expiresAt: Date; submittedAt: Date | null } | null;
+  /** As opções oficiais da FNRH para os selects do formulário. */
+  domains: FnrhDomains;
 }
 
 /** A ficha do hóspede da reserva `code`, para a tela da recepção. */
@@ -179,13 +182,17 @@ export async function getFicha(
   if (!CODE.test(code)) throw new NotFoundError();
   return withTenant(tenantId, async (tx) => {
     const r = await loadReservation(tx, { tenantId, code });
+    const domains = await loadFnrhDomains(tx);
     const g = r.guest;
+    const status = fichaStatus(g, r, r.checkIn, domains);
     const values = Object.fromEntries(
       PLAIN_GUEST_FIELDS.map((field) => [field, g[field] ?? '']),
     ) as FichaView['values'];
     values.birthDate = g.birthDate ? fromDbDate(g.birthDate) : '';
     values.travelReason = r.travelReason ?? '';
     values.transportMode = r.transportMode ?? '';
+    // Código que o governo não aceita mais: o select aparece vazio, com a dica (§5.4.3).
+    for (const field of status.stale) values[field] = '';
     return {
       reservationId: r.id,
       checkIn: r.checkIn,
@@ -196,15 +203,20 @@ export async function getFicha(
         documentNumber: tail(g.documentNumberEnc),
         guardianDocument: tail(g.guardianDocumentEnc),
       },
-      status: fichaStatus(g, r, r.checkIn),
+      status,
       precheckin: r.preCheckins[0] ?? null,
+      domains,
     };
   });
 }
 
-const saveInput = z.object({ reservationId: z.uuid(), data: fichaSchema });
+const saveInput = z.object({ reservationId: z.uuid(), data: z.record(z.string(), z.unknown()) });
 
-export type SaveFichaInput = z.input<typeof saveInput>;
+export interface SaveFichaInput {
+  reservationId: string;
+  /** Validado no serviço com as opções oficiais em vigor (`fichaSchemaFor`). */
+  data: Record<string, unknown>;
+}
 
 function sameSecret(sealed: string | null, plain: string): boolean {
   if (!sealed) return false;
@@ -217,8 +229,8 @@ function sameSecret(sealed: string | null, plain: string): boolean {
 
 /**
  * Grava a ficha do hóspede principal da reserva, dentro da transação de quem chama (a recepção
- * em `saveFicha` e o hóspede em `submitPrecheckin`). `parse` recebe a chegada e devolve os
- * dados validados (cada chamador tem a sua regra: formato só, ou ficha completa). Campos em
+ * em `saveFicha` e o hóspede em `submitPrecheckin`). `parse` recebe a chegada e os domínios
+ * oficiais e devolve os dados validados (cada chamador tem a sua regra: formato só, ou ficha completa). Campos em
  * branco ficam vazios, menos os documentos: em branco mantém o já gravado. `keepBlank` estende
  * isso a outros campos (o pré-check-in mantém o telefone e o e-mail da reserva). Não audita:
  * devolve o hóspede e os campos que mudaram (vazio: nada gravado) para o chamador auditar.
@@ -227,13 +239,13 @@ export async function writeFicha(
   tx: TenantTx,
   tenantId: string,
   reservationId: string,
-  parse: (checkIn: LocalDate) => FichaData,
+  parse: (checkIn: LocalDate, domains: FnrhDomains) => FichaData,
   { keepBlank = [] }: { keepBlank?: readonly (typeof PLAIN_GUEST_FIELDS)[number][] } = {},
 ): Promise<{ guestId: string; fields: string[] }> {
   const r = await loadReservation(tx, { tenantId, id: reservationId });
   const g = r.guest;
   if (g.anonymizedAt) throw new GuestAnonymizedError();
-  const data = parse(r.checkIn);
+  const data = parse(r.checkIn, await loadFnrhDomains(tx));
   if (birthAfterCheckIn(data.birthDate, r.checkIn)) {
     throw new ZodError([
       { code: 'custom', path: ['data', 'birthDate'], message: BIRTH_AFTER_CHECK_IN, input: '' },
@@ -255,6 +267,11 @@ export async function writeFicha(
       guestData[field] = next;
       fields.push(field);
     }
+  }
+  // A v2 não tem tipo de nacionalidade: a coluna da 5A segue o país (`BR` → brasileiro).
+  if (guestData.nationalityCountry !== undefined) {
+    const country = guestData.nationalityCountry as string | null;
+    guestData.nationalityType = country ? (country === 'BR' ? 'BRASILEIRO' : 'ESTRANGEIRO') : null;
   }
   const birth = data.birthDate ?? null;
   if (birth !== (g.birthDate ? fromDbDate(g.birthDate) : null)) {
@@ -308,7 +325,13 @@ export async function saveFicha(
   return withTenant(tenantId, async (tx) => {
     // A mesma trava da anonimização (LGPD): as duas se enfileiram, nunca se cruzam.
     await lockReservation(tx, tenantId, reservationId);
-    const { guestId, fields } = await writeFicha(tx, tenantId, reservationId, () => data);
+    const { guestId, fields } = await writeFicha(
+      tx,
+      tenantId,
+      reservationId,
+      // Erros no caminho ['data', campo], como a action espera.
+      (_checkIn, domains) => z.object({ data: fichaSchemaFor(domains) }).parse({ data }).data,
+    );
     if (fields.length === 0) return { fields };
     await recordAudit(tx, {
       actorUserId: userId,

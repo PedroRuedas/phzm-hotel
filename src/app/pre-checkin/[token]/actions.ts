@@ -9,7 +9,11 @@ import {
 import { FormInputError } from '@/app/(app)/[tenantSlug]/_lib/settings-action';
 import type { ActionResult, ActionState } from '@/lib/action-result';
 import { GuestAnonymizedError } from '@/modules/guests/ficha';
-import { BIRTH_AFTER_CHECK_IN, NEW_DOCUMENT_NUMBER } from '@/modules/guests/ficha-rules';
+import {
+  BIRTH_AFTER_CHECK_IN,
+  NEW_DOCUMENT_NUMBER,
+  STALE_OPTION,
+} from '@/modules/guests/ficha-rules';
 import {
   CONSENT_REQUIRED,
   PrecheckinClosedError,
@@ -43,6 +47,7 @@ function fieldErrorsOf(error: ZodError): Record<string, string> {
       (issue.message.startsWith('Preencha:') ||
         issue.message === BIRTH_AFTER_CHECK_IN ||
         issue.message === NEW_DOCUMENT_NUMBER ||
+        issue.message === STALE_OPTION ||
         issue.message === CONSENT_REQUIRED);
     const message = own ? issue.message : FICHA_FIELD_MESSAGES[key as Field];
     if (message) out[key] ??= message;

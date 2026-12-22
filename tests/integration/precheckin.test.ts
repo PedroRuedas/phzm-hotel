@@ -120,10 +120,9 @@ const full = {
   name: 'Carlos Pereira da Silva',
   phone: '+5511987654321',
   email: 'carlos.pereira@example.com',
-  nationalityType: 'BRASILEIRO',
   nationalityCountry: 'BR',
   residenceCountry: 'BR',
-  gender: 'MASCULINO',
+  gender: 'HOMEM',
   birthDate: '1985-03-20',
   cpf: CPF,
   zipCode: '01310-100',
@@ -133,7 +132,7 @@ const full = {
   cityCode: '3550308',
   cityName: 'São Paulo',
   state: 'SP',
-  travelReason: 'LAZER',
+  travelReason: 'LAZER_FERIAS',
   transportMode: 'AVIAO',
 };
 

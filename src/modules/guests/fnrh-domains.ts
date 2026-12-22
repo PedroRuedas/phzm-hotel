@@ -1,65 +1,176 @@
 /**
- * Domínios da ficha do hóspede no formato da FNRH Digital (API v2, manual de 28/01/2026).
+ * Domínios da ficha do hóspede no formato da FNRH Digital (API v2.1, spec Fase 5B §5.4).
  *
- * ATENÇÃO: os códigos abaixo são estáveis e legíveis, escolhidos para a Fase 5A, e ainda não são
- * os códigos oficiais. Na Fase 5B eles são substituídos pelo cache dos endpoints `/dominios/*`
- * da API (spec geral, §11: "nunca codificados à mão"). Como o banco guarda o código como texto,
- * a troca é um mapeamento de dados, sem migração de esquema. `FNRH_DOMAINS_VERSION` identifica
- * esta lista.
+ * Os códigos oficiais vêm da tabela global `fnrh_domain` (semeada na migração com o manual v2.1 e
+ * atualizada pelo job `fnrh.domains-refresh`, que nunca apaga: o código que sumiu fica
+ * `active = false`). O servidor lê com `loadFnrhDomains` e passa as opções aos formulários por
+ * props. Os rótulos em português vêm de `LOCAL_LABELS`; o label do governo é o fallback.
  *
- * Só dados puros: este arquivo é importado pelo formulário no cliente.
+ * Este arquivo é importado pelo formulário no cliente: fora `loadFnrhDomains` (que só recebe a
+ * transação de quem chama), tudo aqui é dado puro.
  */
-export const FNRH_DOMAINS_VERSION = '2026-01-28';
+import type { TenantTx } from '@/server/db/tenant';
+
+export const FNRH_DOMAINS_VERSION = '2026-03-09';
 
 export interface DomainOption {
   code: string;
   label: string;
+  /** Falso quando o governo tirou o código da lista: fica para ler fichas antigas, não para escolher. */
+  active: boolean;
 }
 
-export const NATIONALITY_TYPES = [
-  { code: 'BRASILEIRO', label: 'Brasileira' },
-  { code: 'ESTRANGEIRO', label: 'Estrangeira' },
+export const FNRH_DOMAIN_NAMES = [
+  'pessoas/generos',
+  'fnrh/motivos_viagem',
+  'fnrh/meios_transporte',
+  'pessoas/tipos_documento',
+  'pessoas/racas',
+  'pessoas/opcao_deficiencia',
+  'pessoas/tipos_deficiencia',
+  'hospedes/situacoes',
+  'reservas/situacoes',
+] as const;
+
+export type FnrhDomainName = (typeof FNRH_DOMAIN_NAMES)[number];
+
+export type FnrhDomains = Record<FnrhDomainName, DomainOption[]>;
+
+/**
+ * Rótulos em pt-BR dos códigos oficiais, na ordem em que aparecem nos selects. Código que o
+ * governo criar depois aparece no fim, com o label dele.
+ */
+export const LOCAL_LABELS: Record<FnrhDomainName, Record<string, string>> = {
+  'pessoas/generos': {
+    MULHER: 'Mulher',
+    HOMEM: 'Homem',
+    OUTRO: 'Outro',
+    NAOINFORMADO: 'Prefere não informar',
+  },
+  'fnrh/motivos_viagem': {
+    LAZER_FERIAS: 'Lazer ou férias',
+    NEGOCIOS: 'Negócios ou trabalho',
+    CONGRESSO_FEIRA: 'Congresso, feira ou evento',
+    PARENTES_AMIGOS: 'Visita a parentes ou amigos',
+    ESTUDOS_CURSOS: 'Estudos ou cursos',
+    SAUDE: 'Saúde',
+    RELIGIAO: 'Religião',
+    COMPRAS: 'Compras',
+  },
+  'fnrh/meios_transporte': {
+    AUTOMOVEL: 'Carro',
+    AVIAO: 'Avião',
+    ONIBUS: 'Ônibus',
+    MOTO: 'Moto',
+    NAVIO_BARCO: 'Navio ou barco',
+    TREM: 'Trem',
+    BICICLETA: 'Bicicleta',
+    PE: 'A pé',
+  },
+  'pessoas/tipos_documento': {
+    CPF: 'CPF',
+    PASSAPORTE: 'Passaporte',
+  },
+  'pessoas/racas': {
+    AMARELA: 'Amarela',
+    BRANCA: 'Branca',
+    INDIGENA: 'Indígena',
+    PARDA: 'Parda',
+    PRETA: 'Preta',
+    NAOINFORMAR: 'Prefere não informar',
+  },
+  'pessoas/opcao_deficiencia': {
+    SIM: 'Sim',
+    NAO: 'Não',
+    NAOINFORMAR: 'Prefere não informar',
+  },
+  'pessoas/tipos_deficiencia': {
+    FISICA: 'Física',
+    AUDITIVA_SURDEZ: 'Auditiva ou surdez',
+    VISUAL: 'Visual',
+    INTELECTUAL: 'Intelectual',
+    MULTIPLA: 'Múltipla',
+  },
+  'hospedes/situacoes': {
+    PRECHECKIN_NAOVINCULADO: 'Pré-check-in sem vínculo',
+    PRECHECKIN_PENDENTE: 'Pré-check-in pendente',
+    PRECHECKIN_REALIZADO: 'Pré-check-in feito',
+    CHECKIN_REALIZADO: 'Check-in feito',
+    CHECKOUT_REALIZADO: 'Check-out feito',
+    NOSHOW: 'Não compareceu',
+    CANCELADO: 'Cancelado',
+  },
+  'reservas/situacoes': {
+    CRIADA: 'Criada',
+    EM_ANDAMENTO: 'Em andamento',
+    CONCLUIDA: 'Concluída',
+    NOSHOW: 'Não compareceu',
+    CANCELADA: 'Cancelada',
+  },
+};
+
+/**
+ * Documentos aceitos só para o registro local (a API do governo aceita só CPF e passaporte,
+ * §5.4.2). O CPF fica sempre em `guest.cpf_enc`, nunca no tipo de documento.
+ */
+export const DOCUMENT_TYPES_LOCAL = [
+  { code: 'RG', label: 'RG (carteira de identidade)', active: true },
+  { code: 'CNH', label: 'CNH (carteira de motorista)', active: true },
+  { code: 'RNM', label: 'RNM (registro de migrante)', active: true },
+  { code: 'DNI', label: 'Documento de identidade estrangeiro', active: true },
+  { code: 'CERTIDAO_NASCIMENTO', label: 'Certidão de nascimento', active: true },
 ] as const satisfies readonly DomainOption[];
 
-export const GENDERS = [
-  { code: 'FEMININO', label: 'Feminino' },
-  { code: 'MASCULINO', label: 'Masculino' },
-  { code: 'NAO_BINARIO', label: 'Não binário' },
-  { code: 'OUTRO', label: 'Outro' },
-  { code: 'NAO_INFORMADO', label: 'Prefere não informar' },
-] as const satisfies readonly DomainOption[];
+/**
+ * As opções do campo "Documento": os tipos do governo menos o CPF (que tem campo próprio) e os
+ * locais. Códigos inativos do governo vêm junto, com `active: false`.
+ */
+export function documentTypeOptions(domains: FnrhDomains): DomainOption[] {
+  return [
+    ...domains['pessoas/tipos_documento'].filter((o) => o.code !== 'CPF'),
+    ...DOCUMENT_TYPES_LOCAL,
+  ];
+}
 
-/** Documento de identificação. O CPF fica sempre em `guest.cpf_enc`, nunca aqui. */
-export const DOCUMENT_TYPES = [
-  { code: 'PASSAPORTE', label: 'Passaporte' },
-  { code: 'RG', label: 'RG (carteira de identidade)' },
-  { code: 'CNH', label: 'CNH (carteira de motorista)' },
-  { code: 'RNM', label: 'RNM (registro de migrante)' },
-  { code: 'DNI', label: 'Documento de identidade estrangeiro' },
-  { code: 'CERTIDAO_NASCIMENTO', label: 'Certidão de nascimento' },
-] as const satisfies readonly DomainOption[];
+/** Só as opções que ainda valem (o que o select oferece). */
+export function activeOptions(options: readonly DomainOption[]): DomainOption[] {
+  return options.filter((o) => o.active);
+}
 
-export const TRAVEL_REASONS = [
-  { code: 'LAZER', label: 'Lazer ou férias' },
-  { code: 'NEGOCIOS', label: 'Negócios ou trabalho' },
-  { code: 'EVENTO', label: 'Congresso, feira ou evento' },
-  { code: 'PARENTES_AMIGOS', label: 'Visita a parentes ou amigos' },
-  { code: 'ESTUDOS', label: 'Estudos ou cursos' },
-  { code: 'SAUDE', label: 'Saúde' },
-  { code: 'RELIGIAO', label: 'Religião' },
-  { code: 'COMPRAS', label: 'Compras' },
-  { code: 'OUTRO', label: 'Outro motivo' },
-] as const satisfies readonly DomainOption[];
+/** Linhas de `fnrh_domain` → domínios, com o rótulo local e a ordem do mapa local. */
+export function buildFnrhDomains(
+  rows: readonly { domain: string; code: string; label: string; active: boolean }[],
+): FnrhDomains {
+  const out = Object.fromEntries(FNRH_DOMAIN_NAMES.map((n) => [n, []])) as unknown as FnrhDomains;
+  for (const row of rows) {
+    if (!(FNRH_DOMAIN_NAMES as readonly string[]).includes(row.domain)) continue;
+    const name = row.domain as FnrhDomainName;
+    out[name].push({
+      code: row.code,
+      label: LOCAL_LABELS[name][row.code] ?? row.label,
+      active: row.active,
+    });
+  }
+  for (const name of FNRH_DOMAIN_NAMES) {
+    const order = Object.keys(LOCAL_LABELS[name]);
+    const rank = (code: string) => {
+      const i = order.indexOf(code);
+      return i === -1 ? order.length : i;
+    };
+    out[name].sort(
+      (a, b) => rank(a.code) - rank(b.code) || a.label.localeCompare(b.label, 'pt-BR'),
+    );
+  }
+  return out;
+}
 
-export const TRANSPORT_MODES = [
-  { code: 'AUTOMOVEL', label: 'Carro' },
-  { code: 'AVIAO', label: 'Avião' },
-  { code: 'ONIBUS', label: 'Ônibus' },
-  { code: 'MOTO', label: 'Moto' },
-  { code: 'NAVIO_BARCO', label: 'Navio ou barco' },
-  { code: 'TREM', label: 'Trem' },
-  { code: 'OUTRO', label: 'Outro meio' },
-] as const satisfies readonly DomainOption[];
+/** Os domínios oficiais em cache (servidor; o app só lê `fnrh_domain`). */
+export async function loadFnrhDomains(tx: TenantTx): Promise<FnrhDomains> {
+  const rows = await tx.fnrhDomain.findMany({
+    select: { domain: true, code: true, label: true, active: true },
+  });
+  return buildFnrhDomains(rows);
+}
 
 export const UFS = [
   'AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA',
@@ -97,9 +208,9 @@ export function countryName(code: string): string {
 /** Países em ordem alfabética do nome em português, Brasil primeiro (o caso comum). */
 export function countryOptions(): DomainOption[] {
   const others = COUNTRY_CODES.filter((c) => c !== 'BR')
-    .map((code) => ({ code, label: countryName(code) }))
+    .map((code) => ({ code, label: countryName(code), active: true }))
     .sort((a, b) => a.label.localeCompare(b.label, 'pt-BR'));
-  return [{ code: 'BR', label: countryName('BR') }, ...others];
+  return [{ code: 'BR', label: countryName('BR'), active: true }, ...others];
 }
 
 export function codesOf(options: readonly DomainOption[]): [string, ...string[]] {

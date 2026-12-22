@@ -40,6 +40,8 @@ function GuestFichaForm({
         documents={view.documents}
         checkIn={view.checkIn}
         countries={countries}
+        domains={view.domains}
+        stale={view.status.stale}
         fieldErrors={fieldErrors}
       />
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">

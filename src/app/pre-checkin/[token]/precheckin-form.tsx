@@ -14,7 +14,7 @@ import { FieldErrorText } from '@/components/form/field-error-text';
 import { FormAlert } from '@/components/form/form-alert';
 import { SubmitButton } from '@/components/form/submit-button';
 import { useActionForm } from '@/components/form/use-action-form';
-import type { DomainOption } from '@/modules/guests/fnrh-domains';
+import type { DomainOption, FnrhDomains } from '@/modules/guests/fnrh-domains';
 
 import { submitPrecheckinAction } from './actions';
 
@@ -43,6 +43,7 @@ export function PrecheckinForm({
   checkIn,
   values,
   countries,
+  domains,
   consentVersion,
 }: {
   token: string;
@@ -50,6 +51,7 @@ export function PrecheckinForm({
   checkIn: string;
   values: FichaValues;
   countries: readonly DomainOption[];
+  domains: FnrhDomains;
   consentVersion: string;
 }) {
   const [done, setDone] = useState(false);
@@ -79,6 +81,7 @@ export function PrecheckinForm({
         documents={EMPTY_FICHA_DOCUMENTS}
         checkIn={checkIn}
         countries={countries}
+        domains={domains}
         fieldErrors={fieldErrors}
         self
       />

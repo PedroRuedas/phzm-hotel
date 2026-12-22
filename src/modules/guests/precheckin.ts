@@ -29,7 +29,8 @@ import { withTenant } from '@/server/db/tenant';
 import { RateLimitedError, consumeRateLimit } from '@/server/security/rate-limit';
 
 import { GuestAnonymizedError, writeFicha } from './ficha';
-import { completeFichaSchema, type FichaInput } from './ficha-rules';
+import { completeFichaSchemaFor } from './ficha-rules';
+import { loadFnrhDomains, type FnrhDomains } from './fnrh-domains';
 
 /** Versão do texto de consentimento mostrado na página pública (muda quando o texto muda). */
 export const PRECHECKIN_CONSENT_VERSION = '2026-12-16';
@@ -190,6 +191,8 @@ export interface PrecheckinView {
   submitted: boolean;
   /** Primeiro nome do hóspede, para a saudação (o resto ele mesmo digita). */
   firstName: string;
+  /** As opções oficiais da FNRH para os selects do formulário. */
+  domains: FnrhDomains;
 }
 
 /** Link válido → a reserva; desconhecido, vencido ou de hóspede anonimizado → `null`. */
@@ -229,6 +232,7 @@ export async function findPrecheckin(
       checkOut: checkOuts.at(-1)!,
       submitted: found.submitted_at !== null,
       firstName: r.guest.name.trim().split(/\s+/)[0] ?? '',
+      domains: await loadFnrhDomains(tx),
     };
   });
 }
@@ -248,7 +252,7 @@ export const CONSENT_REQUIRED =
  */
 export async function submitPrecheckin(
   token: string,
-  data: FichaInput,
+  data: Record<string, unknown>,
   consent: boolean,
   ip: string,
   now: Date = new Date(),
@@ -286,7 +290,7 @@ export async function submitPrecheckin(
       tx,
       tenantId,
       reservationId,
-      (checkIn) => completeFichaSchema(checkIn).parse(data),
+      (checkIn, domains) => completeFichaSchemaFor(domains, checkIn).parse(data),
       // O formulário público começa vazio: contato em branco não apaga o da reserva.
       { keepBlank: ['phone', 'email'] },
     );
