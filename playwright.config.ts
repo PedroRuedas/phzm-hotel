@@ -53,6 +53,10 @@ export default defineConfig({
       PAYMENTS_ENCRYPTION_KEY: E2E_PAYMENTS_KEY,
       // O ical.spec serve o .ics de um servidor http local (vale porque o APP_URL é local).
       ICAL_ALLOW_INSECURE: '1',
+      // E-mails no console do `next start` (vale porque o APP_URL é local). O Resend tem
+      // precedência: uma chave no `.env` mandaria e-mail de verdade no E2E.
+      EMAIL_CONSOLE: '1',
+      RESEND_API_KEY: '',
     },
   },
 });

@@ -1,5 +1,6 @@
 import type { Role } from '@/server/auth/permissions';
 import type { EmailMessage } from '@/server/email/email';
+import { escapeHtml } from '@/server/email/escape';
 
 /** Rótulos dos papéis em pt-BR (e-mail de convite e telas de equipe). */
 export const ROLE_LABELS_PT: Record<Role, string> = {
@@ -9,20 +10,13 @@ export const ROLE_LABELS_PT: Record<Role, string> = {
   housekeeping: 'Limpeza',
 };
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
-
 export function buildInvitationEmail(params: {
   to: string;
   hotelName: string;
   role: Role;
   invitationId: string;
   appUrl: string;
+  replyTo?: string;
 }): EmailMessage {
   const roleLabel = ROLE_LABELS_PT[params.role];
   const link = `${params.appUrl}/convite/${params.invitationId}`;
@@ -38,5 +32,11 @@ export function buildInvitationEmail(params: {
 <p><a href="${link}">Aceitar convite</a></p>
 <p>Ou copie este endereço: ${link}</p>
 <p>O convite vale por 7 dias.</p>`;
-  return { to: params.to, subject, html, text };
+  return {
+    to: params.to,
+    subject,
+    html,
+    text,
+    ...(params.replyTo ? { replyTo: params.replyTo } : {}),
+  };
 }

@@ -64,6 +64,7 @@ function createAuth() {
               role: data.role as Role, // inviteMember já validou o papel com Zod
               invitationId: data.id,
               appUrl: env.APP_URL,
+              replyTo: env.EMAIL_REPLY_TO,
             }),
           );
         },

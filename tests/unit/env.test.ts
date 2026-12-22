@@ -128,3 +128,24 @@ describe('icalInsecureAllowed (ICAL_ALLOW_INSECURE)', () => {
     ).toBe(true);
   });
 });
+
+describe('EMAIL_REPLY_TO e EMAIL_CONSOLE', () => {
+  it('EMAIL_REPLY_TO aceita um e-mail', () => {
+    expect(parseEnv({ ...BASE, EMAIL_REPLY_TO: 'suporte@phzm.com.br' }).EMAIL_REPLY_TO).toBe(
+      'suporte@phzm.com.br',
+    );
+  });
+
+  it('EMAIL_REPLY_TO que não é e-mail é recusado', () => {
+    expect(() => parseEnv({ ...BASE, EMAIL_REPLY_TO: 'nao-email' })).toThrow(ZodError);
+  });
+
+  it('EMAIL_REPLY_TO em branco conta como ausente', () => {
+    expect(parseEnv({ ...BASE, EMAIL_REPLY_TO: '' }).EMAIL_REPLY_TO).toBeUndefined();
+  });
+
+  it('EMAIL_CONSOLE só aceita 1', () => {
+    expect(parseEnv({ ...BASE, EMAIL_CONSOLE: '1' }).EMAIL_CONSOLE).toBe('1');
+    expect(() => parseEnv({ ...BASE, EMAIL_CONSOLE: 'sim' })).toThrow(ZodError);
+  });
+});

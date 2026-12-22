@@ -1,4 +1,5 @@
 import { getEnv } from '@/env';
+import { appUrlIsLocal } from '@/server/http/local-app-url';
 
 import type { MpClient } from './client';
 import { FakeMp } from './fake-client';
@@ -7,19 +8,6 @@ import { HttpMpClient } from './http-client';
 let override: MpClient | null = null;
 let fake: FakeMp | null = null;
 let http: HttpMpClient | null = null;
-
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-/** `APP_URL` aponta para esta máquina (o `next start` do E2E roda com NODE_ENV=production). */
-function appUrlIsLocal(): boolean {
-  const raw = process.env.APP_URL?.trim();
-  if (!raw) return false;
-  try {
-    return LOCAL_HOSTS.has(new URL(raw).hostname);
-  } catch {
-    return false;
-  }
-}
 
 /**
  * O `FakeMp` do processo quando `MP_FAKE=1` e o app não está no ar de verdade: fora de

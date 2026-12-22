@@ -10,6 +10,10 @@ const envObject = z.object({
   // Sem chave, os e-mails vão para o console (desenvolvimento e testes).
   RESEND_API_KEY: z.string().min(1).optional(),
   EMAIL_FROM: z.string().min(1).default('Phzm Hotel <nao-responda@phzm.com.br>'),
+  // Fase 6B: endereço de suporte no reply-to e no rodapé. Sem ela, o e-mail sai sem reply-to.
+  EMAIL_REPLY_TO: z.email().optional(),
+  // Fase 6B: '1' permite o console com NODE_ENV=production só com APP_URL local (o E2E).
+  EMAIL_CONSOLE: z.enum(['1']).optional(),
   // Cadastros por IP por hora. Só os testes e2e sobem (todos vêm do mesmo IP).
   SIGNUP_LIMIT_PER_HOUR: z.coerce.number().int().positive().default(5),
   // Mercado Pago (Fase 3B). Sem MP_CLIENT_ID o app se comporta como na Fase 3A.
