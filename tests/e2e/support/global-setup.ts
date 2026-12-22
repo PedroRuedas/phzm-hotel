@@ -1,11 +1,12 @@
 import { type ChildProcess, fork, spawnSync } from 'node:child_process';
+import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 import pg from 'pg';
 
 import { ensureAppLogin } from '../../../scripts/db-setup';
 
-import { E2E_APP_PASSWORD, E2E_DB, e2eAdminUrl, e2eOwnerUrl } from './db-urls';
+import { E2E_APP_PASSWORD, E2E_DB, E2E_STORAGE_DIR, e2eAdminUrl, e2eOwnerUrl } from './db-urls';
 
 async function recreateDatabase(adminUrl: string): Promise<void> {
   const client = new pg.Client(adminUrl);
@@ -54,11 +55,15 @@ function stopEmbeddedProcess(child: ChildProcess): Promise<void> {
 }
 
 /**
- * Banco do E2E recriado a cada execução (slugs e e-mails fixos nos testes).
+ * Banco do E2E e diretório de documentos recriados a cada execução (slugs e e-mails fixos
+ * nos testes).
  * TEST_DATABASE_URL (CI) usa o Postgres dado; senão, o embutido na porta 54330.
  * Devolve o teardown, que para o Postgres embutido.
  */
 export default async function globalSetup(): Promise<() => Promise<void>> {
+  // Documentos do E2E começam do zero, como o banco.
+  rmSync(E2E_STORAGE_DIR, { recursive: true, force: true });
+  mkdirSync(E2E_STORAGE_DIR, { recursive: true });
   const child = process.env.TEST_DATABASE_URL ? undefined : await startEmbeddedProcess();
   try {
     await recreateDatabase(e2eAdminUrl());

@@ -3,6 +3,8 @@ import { defineConfig, devices } from '@playwright/test';
 import {
   E2E_APP_PORT,
   E2E_PAYMENTS_KEY,
+  E2E_STORAGE_DIR,
+  E2E_WA_SECRET,
   e2eAppUrl,
   e2eOwnerUrl,
 } from './tests/e2e/support/db-urls';
@@ -53,6 +55,22 @@ export default defineConfig({
       PAYMENTS_ENCRYPTION_KEY: E2E_PAYMENTS_KEY,
       // O ical.spec serve o .ics de um servidor http local (vale porque o APP_URL é local).
       ICAL_ALLOW_INSECURE: '1',
+      // Fase 5B: WhatsApp e FNRH falsos, documentos no disco num diretório temporário (o
+      // disco é visto pelo servidor e pelos specs). As credenciais reais do `.env` ficam de
+      // fora: vazio conta como ausente.
+      WHATSAPP_FAKE: '1',
+      WHATSAPP_APP_SECRET: E2E_WA_SECRET,
+      WHATSAPP_PHONE_NUMBER_ID: '',
+      WHATSAPP_ACCESS_TOKEN: '',
+      WHATSAPP_VERIFY_TOKEN: '',
+      FNRH_FAKE: '1',
+      FNRH_BASE_URL: '',
+      STORAGE_DRIVER: 'disk',
+      STORAGE_DIR: E2E_STORAGE_DIR,
+      S3_ENDPOINT: '',
+      S3_BUCKET: '',
+      S3_ACCESS_KEY_ID: '',
+      S3_SECRET_ACCESS_KEY: '',
     },
   },
 });
