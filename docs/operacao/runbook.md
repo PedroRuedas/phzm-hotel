@@ -21,7 +21,7 @@ compose="docker compose -f /opt/phzm/deploy/oracle/docker-compose.yml"
 | Trocar segredo | `deploy/oracle/set-secret.sh NOME` (grava no `.env` e reinicia web e worker) |
 | Backups locais | `/opt/phzm/backups`: `phzm-*.dump.age` (14 dias), `pre-deploy-phzm-*.dump` (3 dias), `phzm-*.sql.gz` antigos |
 | Backups remotos | R2, bucket `phzm-backups`: `daily/` (30 dias) e `monthly/` (12 meses) |
-| Credencial do R2 | `/opt/phzm/rclone.conf` (fora do git, só escrita no bucket de backup) |
+| Credencial do R2 | `/opt/phzm/rclone.conf` (fora do git). Token R2 com **Object Read & Write restrito ao bucket `phzm-backups`**: a retenção usa `rclone delete` (lista e apaga) e a restauração do R2 (§10) lê com ele. O R2 não tem token só de escrita |
 | Cron | `deploy/oracle/crontab` (backup 03:30 e deploy a cada 5 min) |
 | Logs | `/opt/phzm/deploy.log`, `/opt/phzm/backup.log`, `$compose logs <serviço>` |
 | Deploy travado | `/opt/phzm/deploy-failed` (commit que falhou e não é tentado de novo) |
@@ -125,9 +125,15 @@ Na ordem:
 - O rollback automático volta **o código**, não o schema. Migração aplicada fica aplicada.
 - Por isso toda migração é **expand/contract**: só acrescenta (tabela, coluna anulável, índice).
   Apagar ou renomear coluna só num deploy posterior, quando nenhum código em produção a usa.
-- Rollback manual para um commit: `cd /opt/phzm && git reset --hard <commit>` e
-  `GIT_SHA="$(git rev-parse HEAD)" $compose up -d --build`. O cron volta a seguir a `main` no
-  próximo commit novo dela; grave o commit ruim em `deploy-failed` se quiser que ele não volte.
+- Rollback manual para um commit, nesta ordem:
+  1. **Obrigatório, antes do reset:** trave o commit atual da `main` (SHA completo, que é o que o
+     `auto-deploy.sh` compara):
+     `git -C /opt/phzm fetch -q origin main && git -C /opt/phzm rev-parse origin/main > /opt/phzm/deploy-failed`
+  2. `cd /opt/phzm && git reset --hard <commit>` e
+     `GIT_SHA="$(git rev-parse HEAD)" $compose up -d --build`.
+
+  Com o passo 1, o cron só volta a implantar quando entrar um commit **novo** na `main`. Sem ele,
+  o HEAD fica diferente de `origin/main` e o `auto-deploy.sh` reimplanta o commit ruim em até 5 min.
 - Se uma migração estragou dados: restaure em `phzm_restore` (§10) e copie o que faltar. Trocar o
   banco inteiro é a última opção (§10, "Trocar o banco de produção").
 
@@ -152,11 +158,20 @@ mostrar o valor. Para testar a **cópia do cofre**, rode com a variável no ambi
 temporário a digitar, para não ficar no histórico do shell). `decifra=falhou` quer dizer chave
 errada: o cofre está desatualizado.
 
-**Trocar o banco de produção** (manual, só em desastre): pare web e worker
-(`$compose stop web worker`), renomeie (`alter database phzm rename to phzm_old;`
-`alter database phzm_restore rename to phzm;` no `psql` do contêiner, conectado ao banco
-`postgres`), suba com `$compose up -d` (o `release` refaz o login `phzm_web`) e confira o
-`/api/health`. Apague o `phzm_old` só depois de uns dias.
+**Trocar o banco de produção** (manual, só em desastre; procedimento ainda não ensaiado):
+
+1. Desligue o cron (`crontab -r`), senão o `auto-deploy.sh` (a cada 5 min) religa web e worker com
+   um commit novo e o `backup.sh` das 03:30 pode abrir conexão no meio da troca.
+2. Pare web e worker (`$compose stop web worker`).
+3. Confira que ninguém está conectado no `phzm`: no `psql` do contêiner, conectado ao banco
+   `postgres`, `select pid, application_name from pg_stat_activity where datname = 'phzm';` deve
+   voltar vazio (uma conexão aberta faz o `rename` falhar).
+4. Renomeie, no mesmo `psql`: `alter database phzm rename to phzm_old;` e
+   `alter database phzm_restore rename to phzm;`.
+5. Suba com `$compose up -d` (o `release` refaz o login `phzm_web`) e confira o `/api/health`.
+6. Reinstale o cron: `crontab /opt/phzm/deploy/oracle/crontab` e confira com `crontab -l`.
+
+Apague o `phzm_old` só depois de uns dias.
 
 **Teste mensal** (à mão): restaure o backup mais recente do R2 com a chave e o `.env` do cofre,
 confira as contagens contra o banco de produção e `decifra=ok`, apague o `phzm_restore`, anote:
@@ -170,8 +185,12 @@ confira as contagens contra o banco de produção e `decifra=ok`, apague o `phzm
 Tempo estimado de recuperação: **____** (anotar depois do primeiro ensaio).
 
 1. Criar a instância (Ampere, Ubuntu 24.04) e liberar 80 e 443 na lista de segurança da VCN.
+   A imagem Ubuntu da Oracle também traz regras de iptables que rejeitam tudo menos a 22; abra
+   80 e 443 na instância, senão o Caddy não tira o certificado:
+   `sudo iptables -I INPUT 6 -p tcp -m multiport --dports 80,443 -j ACCEPT && sudo netfilter-persistent save`.
 2. Instalar Docker (repositório oficial, com o plugin `compose`), `git`, `age` e `rclone`:
-   `sudo apt install age rclone`. Pôr o `ubuntu` no grupo `docker`.
+   `sudo apt install age rclone`. Pôr o `ubuntu` no grupo `docker`
+   (`sudo usermod -aG docker ubuntu`) e **sair e entrar de novo no `ssh`** para o grupo valer.
 3. `sudo mkdir -p /opt/phzm && sudo chown ubuntu: /opt/phzm` e
    `git clone https://github.com/PedroRuedas/phzm-hotel /opt/phzm`.
 4. Restaurar o `.env` do cofre em `/opt/phzm/deploy/oracle/.env` (`chmod 600`).
