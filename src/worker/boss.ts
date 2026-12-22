@@ -7,6 +7,7 @@ import { runIcalSync } from './jobs/ical-sync';
 import { runPaymentsSweep } from './jobs/payments-sweep';
 import { runPurgeRateLimit } from './jobs/purge-rate-limit';
 import { runRefreshMpTokens } from './jobs/refresh-mp-tokens';
+import { reportJobError } from './sentry';
 
 /** Filas do worker. As próximas fases adicionam as suas aqui. */
 export const QUEUES = {
@@ -48,45 +49,41 @@ export async function registerJobs(
     options.pollingIntervalSeconds === undefined
       ? {}
       : { pollingIntervalSeconds: options.pollingIntervalSeconds };
-  await boss.work(QUEUES.heartbeat, workOptions, async () => {
-    await runHeartbeat(deps);
-  });
+  // Cada job que falha vai para o Sentry e continua falhando para o pg-boss (que tenta de novo).
+  const work = (queue: string, run: () => Promise<unknown>) =>
+    boss.work(queue, workOptions, async () => {
+      try {
+        await run();
+      } catch (error) {
+        reportJobError(queue, error);
+        throw error;
+      }
+    });
+  await work(QUEUES.heartbeat, () => runHeartbeat(deps));
   await boss.schedule(QUEUES.heartbeat, '* * * * *');
 
   await boss.createQueue(QUEUES.purgeRateLimit);
-  await boss.work(QUEUES.purgeRateLimit, workOptions, async () => {
-    await runPurgeRateLimit(deps);
-  });
+  await work(QUEUES.purgeRateLimit, () => runPurgeRateLimit(deps));
   await boss.schedule(QUEUES.purgeRateLimit, '0 * * * *');
 
   await boss.createQueue(QUEUES.expireReservations);
-  await boss.work(QUEUES.expireReservations, workOptions, async () => {
-    await runExpireReservations(deps);
-  });
+  await work(QUEUES.expireReservations, () => runExpireReservations(deps));
   await boss.schedule(QUEUES.expireReservations, '* * * * *');
 
   await boss.createQueue(QUEUES.refreshMpTokens);
-  await boss.work(QUEUES.refreshMpTokens, workOptions, async () => {
-    await runRefreshMpTokens(deps);
-  });
+  await work(QUEUES.refreshMpTokens, () => runRefreshMpTokens(deps));
   await boss.schedule(QUEUES.refreshMpTokens, '0 4 * * *');
 
   await boss.createQueue(QUEUES.paymentsSweep);
-  await boss.work(QUEUES.paymentsSweep, workOptions, async () => {
-    await runPaymentsSweep(deps);
-  });
+  await work(QUEUES.paymentsSweep, () => runPaymentsSweep(deps));
   await boss.schedule(QUEUES.paymentsSweep, '* * * * *');
 
   await boss.createQueue(QUEUES.icalSync);
-  await boss.work(QUEUES.icalSync, workOptions, async () => {
-    await runIcalSync(deps);
-  });
+  await work(QUEUES.icalSync, () => runIcalSync(deps));
   await boss.schedule(QUEUES.icalSync, '*/15 * * * *');
 
   // Assinatura: status do dia (no fuso de cada hotel) e cobranças vencidas.
   await boss.createQueue(QUEUES.billingTick);
-  await boss.work(QUEUES.billingTick, workOptions, async () => {
-    await runBillingTick(deps);
-  });
+  await work(QUEUES.billingTick, () => runBillingTick(deps));
   await boss.schedule(QUEUES.billingTick, '15 3 * * *');
 }

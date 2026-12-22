@@ -1,0 +1,98 @@
+# Piloto do Phzm Hotel num servidor próprio (Oracle Cloud Always Free, ARM).
+# Mesmo Dockerfile do Railway: `web` (último estágio) e `worker`.
+#
+#   cd /opt/phzm/deploy/oracle && docker compose up -d --build   (lê o .env desta pasta)
+#
+# Ordem de subida: postgres saudável → release (migrations + login phzm_web) → web e worker.
+# Só o Caddy expõe portas (80 e 443); o banco escuta apenas em 127.0.0.1, para backup e túnel SSH.
+
+name: phzm
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      POSTGRES_DB: phzm
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - '127.0.0.1:5432:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d phzm']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Roda uma vez a cada `up`: migrate deploy e o login phzm_web (scripts/release.mjs).
+  release:
+    build: { context: ../.., target: worker }
+    image: phzm-worker
+    command: ['node', 'scripts/release.mjs']
+    environment:
+      DATABASE_URL_OWNER: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/phzm
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?defina APP_DB_PASSWORD no .env}
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: 'no'
+
+  worker:
+    image: phzm-worker
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://phzm_web:${APP_DB_PASSWORD}@postgres:5432/phzm
+      # Dono do schema: pg-boss. Nunca no web (decisão D9).
+      DATABASE_URL_OWNER: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/phzm
+    depends_on:
+      release: { condition: service_completed_successfully }
+
+  web:
+    build:
+      context: ../..
+      target: web
+      args:
+        NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Phzm Hotel}
+    image: phzm-web
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://phzm_web:${APP_DB_PASSWORD}@postgres:5432/phzm
+      BETTER_AUTH_URL: ${APP_URL}
+    depends_on:
+      release: { condition: service_completed_successfully }
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?defina SITE_DOMAIN no .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

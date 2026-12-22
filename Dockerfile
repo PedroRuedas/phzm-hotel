@@ -46,10 +46,12 @@ ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/package.json ./package.json
 COPY --from=build --chown=node:node /app/dist ./dist
-# Migrations: `node scripts/release.mjs` roda no pre-deploy do worker (railway.worker.json).
+# Migrations: `node scripts/release.mjs` roda no pre-deploy do worker (.railway/railway.ts).
 COPY --from=build --chown=node:node /app/prisma ./prisma
 COPY --from=build --chown=node:node /app/prisma.config.ts ./prisma.config.ts
 COPY --from=build --chown=node:node /app/scripts/release.mjs ./scripts/release.mjs
+# Login phzm_web, criado pelo release.mjs com o tsx (vem no node_modules inteiro).
+COPY --from=build --chown=node:node /app/scripts/db-setup.ts /app/scripts/db-setup-cli.ts ./scripts/
 USER node
 
 # ───────────── worker: pg-boss, jobs e heartbeat (não escuta porta) ─────────────
