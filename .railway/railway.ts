@@ -42,6 +42,7 @@ export default defineRailway(() => {
     RESEND_API_KEY: '${{web.RESEND_API_KEY}}',
     EMAIL_FROM: 'Phzm Hotel <nao-responda@phzm.com.br>',
     PLATFORM_ADMIN_USER_IDS: '${{web.PLATFORM_ADMIN_USER_IDS}}',
+    SENTRY_DSN: '${{web.SENTRY_DSN}}',
   };
 
   const web = service('web', {
@@ -64,6 +65,7 @@ export default defineRailway(() => {
       BETTER_AUTH_URL: '${{APP_URL}}',
       RESEND_API_KEY: preserve(),
       PLATFORM_ADMIN_USER_IDS: preserve(),
+      SENTRY_DSN: preserve(),
     },
   });
 

@@ -3,8 +3,10 @@ import 'dotenv/config';
 import { closeOwner } from '@/server/db/owner';
 
 import { createBoss, registerJobs } from './boss';
+import { flushWorkerSentry, initWorkerSentry, reportJobError } from './sentry';
 
 async function main(): Promise<void> {
+  initWorkerSentry();
   // O pg-boss cria e migra o schema `pgboss`, então precisa do papel owner.
   const ownerUrl = process.env.DATABASE_URL_OWNER;
   if (!ownerUrl) throw new Error('DATABASE_URL_OWNER não definida (o worker exige o papel owner).');
@@ -12,7 +14,10 @@ async function main(): Promise<void> {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL não definida.');
 
   const boss = createBoss(ownerUrl);
-  boss.on('error', (error) => console.error(`[worker] erro do pg-boss: ${error.message}`));
+  boss.on('error', (error) => {
+    console.error(`[worker] erro do pg-boss: ${error.message}`);
+    reportJobError('pg-boss', error);
+  });
 
   await boss.start();
   await registerJobs(boss, { now: () => new Date() });
@@ -41,7 +46,9 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
-main().catch((error: unknown) => {
+main().catch(async (error: unknown) => {
   console.error('[worker] falha ao iniciar', error);
+  reportJobError('startup', error);
+  await flushWorkerSentry();
   process.exit(1);
 });
