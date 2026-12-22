@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Deploy automático do piloto (cron a cada 5 minutos). Busca a `main` do GitHub e, se ela mudou
+# e o CI daquele commit passou, faz backup do banco, atualiza o código e reconstrói a stack.
+# Se o site não voltar saudável, volta para o commit anterior. Log: /opt/phzm/deploy.log.
+# Nada de segredo aqui: o repositório é público e o .env (git-ignored) fica intocado.
+set -euo pipefail
+
+app=/opt/phzm
+repo=PedroRuedas/phzm-hotel
+compose="docker compose -f $app/deploy/oracle/docker-compose.yml"
+log() { echo "$(date '+%F %T') $*"; }
+
+exec 9>/tmp/phzm-deploy.lock
+flock -n 9 || exit 0
+cd "$app"
+
+git fetch -q origin main
+current=$(git rev-parse HEAD)
+target=$(git rev-parse origin/main)
+[ "$current" = "$target" ] && exit 0
+# Um commit que já falhou não é tentado de novo: espera o próximo da main.
+[ "$(cat "$app/deploy-failed" 2>/dev/null)" = "$target" ] && exit 0
+
+# Só o CI do push na main vale (o de PR roda sobre outro commit de merge).
+ci=$(curl -fsS "https://api.github.com/repos/$repo/actions/runs?head_sha=$target&event=push&per_page=20" |
+  python3 -c 'import json,sys
+runs=[r for r in json.load(sys.stdin)["workflow_runs"] if r["name"]=="CI"]
+print(runs[0]["status"]+":"+str(runs[0]["conclusion"]) if runs else "none")')
+case "$ci" in
+  completed:success) ;;
+  completed:*) log "pulando ${target:0:7}: CI $ci"; exit 0 ;;
+  *) exit 0 ;; # CI ainda rodando (ou não começou): tenta no próximo ciclo
+esac
+
+log "deploy ${current:0:7} -> ${target:0:7}"
+"$app/deploy/oracle/backup.sh"
+git reset -q --hard "$target"
+
+healthy() {
+  for _ in $(seq 1 30); do
+    curl -fsS https://phzm.com.br/api/health 2>/dev/null | grep -q '"db":"up"' && return 0
+    sleep 10
+  done
+  return 1
+}
+
+if $compose up -d --build --remove-orphans && healthy; then
+  log "ok ${target:0:7}"
+  docker image prune -f >/dev/null
+  docker builder prune -f --filter until=72h >/dev/null
+else
+  log "FALHOU ${target:0:7}; voltando para ${current:0:7}"
+  echo "$target" > "$app/deploy-failed"
+  git reset -q --hard "$current"
+  $compose up -d --build --remove-orphans
+  healthy && log "voltou para ${current:0:7}" || log "ATENÇÃO: site fora do ar após voltar"
+  exit 1
+fi

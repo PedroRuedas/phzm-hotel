@@ -491,9 +491,12 @@ diário às 03:30 em `/opt/phzm/backups`, 14 dias). O DNS fica na Cloudflare em 
 - **Trocar um segredo** sem ele aparecer na tela: copie o valor e rode no PowerShell
   `Get-Clipboard | ssh -i ~/.ssh/phzm_oracle ubuntu@<ip> /opt/phzm/deploy/oracle/set-secret.sh NOME`.
   O script grava no `.env` e reinicia web e worker.
-- **Atualizar o código:** leve o código da `main` para `/opt/phzm` (por exemplo
-  `git archive origin/main | ssh … "tar -x -C /opt/phzm"`) e rode
-  `cd /opt/phzm/deploy/oracle && docker compose up -d --build`. O build roda no servidor.
+- **Atualizar o código é automático:** `/opt/phzm` é um clone da `main` e o cron roda
+  `deploy/oracle/auto-deploy.sh` a cada 5 minutos. Quando a `main` muda e o CI do push passa,
+  ele faz backup do banco, atualiza o código e roda `docker compose up -d --build` (o `release`
+  aplica as migrações). Se o site não voltar saudável, volta para o commit anterior e não tenta
+  aquele commit de novo. Histórico em `/opt/phzm/deploy.log`. Para forçar na hora:
+  `ssh … /opt/phzm/deploy/oracle/auto-deploy.sh`.
 
 ## Fases do roadmap
 
