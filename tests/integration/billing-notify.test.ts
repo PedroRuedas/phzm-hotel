@@ -370,6 +370,38 @@ describe('runBillingNotify', () => {
     expect((await row(notif)).status).toBe('SKIPPED');
   });
 
+  it('TERMS_UPDATED de versão que já não é a próxima nem a vigente: SKIPPED, nenhum e-mail', async () => {
+    const id = await tenant();
+    const dono = await member(id, 'owner');
+    const notif = await notification(id, 'TERMS_UPDATED', {
+      version: '2026-12-18',
+      effectiveAt: '2026-12-18T03:00:00.000Z',
+    });
+
+    // Em 2034 a vigente é a 2026-12-22 e não há próxima.
+    await runBillingNotify({ now: () => at('2034-01-05') }, ownerDb());
+
+    expect(await row(notif)).toMatchObject({ status: 'SKIPPED', last_error: 'STALE' });
+    expect(to(dono)).toHaveLength(0);
+  });
+
+  it('TERMS_UPDATED da versão anunciada: enviada ao Dono', async () => {
+    const id = await tenant();
+    const dono = await member(id, 'owner');
+    const notif = await notification(id, 'TERMS_UPDATED', {
+      version: '2026-12-22',
+      effectiveAt: '2027-01-07T03:00:00.000Z',
+    });
+
+    // Durante o aviso prévio: a 2026-12-22 ainda é a próxima.
+    await runBillingNotify({ now: () => at('2026-12-28') }, ownerDb());
+
+    expect((await row(notif)).status).toBe('SENT');
+    expect(to(dono).map((m) => m.subject)).toEqual([
+      'Os Termos de uso do Phzm Hotel vão mudar em 07/01/2027',
+    ]);
+  });
+
   it('console.info e console.error não recebem nenhum endereço', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});

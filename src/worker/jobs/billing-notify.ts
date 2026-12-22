@@ -11,6 +11,7 @@ import { recordAudit } from '@/modules/audit/audit';
 import { buildBillingEmail } from '@/modules/billing/billing-emails';
 import type { BillingNotificationData } from '@/modules/billing/notifications';
 import { paidUntilFrom, subscriptionState } from '@/modules/billing/state';
+import { currentTermsVersion, upcomingTermsVersion } from '@/modules/billing/terms';
 import { ownerQuery, type OwnerQuery } from '@/server/db/owner';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 import { getEmailSender, type EmailSender } from '@/server/email/email';
@@ -240,7 +241,8 @@ async function loadContext(tx: TenantTx, row: ReservedRow, now: Date): Promise<C
 
 /**
  * Atraso e "vence em breve" só saem se ainda valem: o hotel pode ter pago depois de a linha
- * entrar (o vencimento mudou). Os outros kinds sempre saem.
+ * entrar (o vencimento mudou). O aviso dos termos só sai se a versão ainda é a anunciada ou a
+ * vigente (uma mais nova pode ter entrado depois). Os outros kinds sempre saem.
  */
 function stillValid(
   kind: BillingNotificationKind,
@@ -257,6 +259,13 @@ function stillValid(
   if (kind === 'DUE_SOON') {
     const state = subscriptionState(now, dates, tz);
     return samePaidUntil && (state === 'TRIAL' || state === 'ACTIVE') && card !== 'AUTHORIZED';
+  }
+  if (kind === 'TERMS_UPDATED') {
+    if (!data.version) return false;
+    return (
+      data.version === currentTermsVersion(now).version ||
+      data.version === upcomingTermsVersion(now)?.version
+    );
   }
   return true;
 }

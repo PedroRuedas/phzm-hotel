@@ -8,6 +8,7 @@ import { signOutAction } from '@/app/(auth)/entrar/actions';
 import { BrandMark } from '@/components/brand/brand-mark';
 import { HotelLogo } from '@/components/brand/hotel-logo';
 import { Button } from '@/components/ui/button';
+import { termsStatusFor } from '@/modules/billing/terms-acceptance';
 import { ROLE_LABELS_PT } from '@/modules/invitations/invitation-email';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
@@ -16,6 +17,7 @@ import { BillingBanner } from './_shell/billing-banner';
 import { ContextBar } from './_shell/context-bar';
 import { HotelSwitcher } from './_shell/hotel-switcher';
 import { NavigationProgressProvider } from './_shell/nav-progress';
+import { TermsBanner } from './_shell/terms-banner';
 
 /** Com marca, o favicon da área do hotel é o ícone da marca. */
 export async function generateMetadata({
@@ -40,6 +42,7 @@ export default async function TenantLayout({ children, params }: LayoutProps<'/[
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
   const { brand } = ctx;
+  const termsStatus = await termsStatusFor(ctx.tenantId, ctx.role, new Date());
   const multiHotel = ctx.hotels.length > 1;
   // Com marca, o nome da marca já aparece junto da logo; o do hotel só se for outro.
   const showHotelName = multiHotel || brand?.displayName !== ctx.tenant.name;
@@ -132,6 +135,7 @@ export default async function TenantLayout({ children, params }: LayoutProps<'/[
             currentPeriodEnd={ctx.tenant.currentPeriodEnd}
             timezone={ctx.tenant.timezone}
           />
+          <TermsBanner slug={tenantSlug} status={termsStatus} />
           <ContextBar slug={tenantSlug} role={ctx.role} />
           {/* Cabeçalho (celular) */}
           <header className="sticky top-0 z-20 flex items-center gap-3 border-b-2 border-sidebar-primary bg-sidebar px-4 py-2 text-sidebar-foreground lg:hidden">

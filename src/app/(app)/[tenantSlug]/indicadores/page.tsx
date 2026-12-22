@@ -4,6 +4,7 @@ import { headers } from 'next/headers';
 import Link from 'next/link';
 import { forbidden } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { addDays, type LocalDate, todayIn } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 import { computeKpis, resolvePeriod } from '@/modules/dashboard/kpis';
@@ -40,6 +41,7 @@ export default async function IndicadoresPage({
 }: PageProps<'/[tenantSlug]/indicadores'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'finance.view')) forbidden();
 
   const now = new Date();

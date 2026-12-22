@@ -114,6 +114,7 @@ describe('mudança de status no billing.tick', () => {
       changed: 1,
       expired: 0,
       dueSoon: 0,
+      termsNotices: 0,
     });
     const rows = await notificationsOf(id);
     expect(rows).toHaveLength(1);
@@ -187,6 +188,7 @@ describe('DUE_SOON no billing.tick', () => {
       changed: 0,
       expired: 0,
       dueSoon: 1,
+      termsNotices: 0,
     });
     const rows = await notificationsOf(id);
     expect(rows.map((r) => [r.dedupe_key, r.status, r.kind])).toEqual([
@@ -201,6 +203,7 @@ describe('DUE_SOON no billing.tick', () => {
       changed: 0,
       expired: 0,
       dueSoon: 0,
+      termsNotices: 0,
     });
     // Com a chave 1 já gravada, uma avaliação com 2 dias (limiar 3) não grava nada.
     await runBillingTick({ now: () => at('2034-01-08') }, only(id));

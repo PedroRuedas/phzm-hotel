@@ -4,6 +4,7 @@ import { headers } from 'next/headers';
 import Link from 'next/link';
 import { forbidden } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { Button } from '@/components/ui/button';
 import { getDeskFormOptions } from '@/modules/reservations/desk-form';
 import { can } from '@/server/auth/permissions';
@@ -26,6 +27,7 @@ export default async function NewReservationPage({
 }: PageProps<'/[tenantSlug]/reservas/nova'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'reservations.write')) forbidden();
   const options = await getDeskFormOptions(await headers(), tenantSlug);
   const prefill = parseNewReservationQuery(await searchParams, {

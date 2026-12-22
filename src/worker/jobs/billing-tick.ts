@@ -4,15 +4,26 @@ import {
   dueKey,
   dueSoonThreshold,
   enqueueBillingNotification,
+  termsKey,
   type DueSoonDays,
 } from '@/modules/billing/notifications';
 import { paidUntilFrom, subscriptionState } from '@/modules/billing/state';
 import { recordStatusChange } from '@/modules/billing/status-change';
+import {
+  termsVersionIndex,
+  upcomingTermsVersion,
+  type TermsVersion,
+} from '@/modules/billing/terms';
 import { SUBSCRIPTION_SWEEP_WINDOW_MS } from '@/modules/billing/subscription-sync';
 import { ownerQuery, type OwnerQuery } from '@/server/db/owner';
 import { withTenant } from '@/server/db/tenant';
 
-export type BillingTickResult = { changed: number; expired: number; dueSoon: number };
+export type BillingTickResult = {
+  changed: number;
+  expired: number;
+  dueSoon: number;
+  termsNotices: number;
+};
 
 /** Limiares de "vence em breve", do maior para o menor. */
 const DUE_SOON_DAYS: readonly DueSoonDays[] = [7, 3, 1];
@@ -30,7 +41,9 @@ type TenantRow = {
  * das datas (D8), no fuso dele, e grava só quando muda, auditando `subscription.status_changed`
  * com `{ from, to }` (`recordStatusChange`, que grava o e-mail de atraso na outbox). Expira as
  * cobranças `PENDING` vencidas há mais de 24 h (a janela da varredura) e grava o `DUE_SOON` dos
- * hotéis perto do vencimento. Rodar de novo no mesmo dia não muda nada.
+ * hotéis perto do vencimento. Durante o aviso prévio de uma versão nova dos termos, grava o
+ * `TERMS_UPDATED` de cada hotel não suspenso (chave `terms:{versão}`: um e-mail só). Rodar de
+ * novo no mesmo dia não muda nada.
  *
  * A conexão owner só lista hotéis e cobranças; cada escrita roda em `withTenant`, que relê as
  * datas com o hotel travado (um pagamento aprovado no meio do caminho vence). Um hotel com erro
@@ -110,8 +123,26 @@ export async function runBillingTick(
     }
   }
 
+  // Aviso dos termos (spec §5.8): publicar a versão em TERMS_VERSIONS basta. A chave garante um
+  // envio só por hotel e versão; quem se cadastra no aviso já aceitou as duas e não recebe.
+  let termsNotices = 0;
+  const upcoming = upcomingTermsVersion(now);
+  if (upcoming) {
+    const { rows: termsRows } = await ownerDb.query<{ tenant_id: string }>(
+      `select t.id::text as tenant_id from tenant t where t.status <> 'SUSPENDED' order by t.id`,
+    );
+    for (const row of termsRows) {
+      try {
+        if (await enqueueTermsNotice(row.tenant_id, upcoming)) termsNotices += 1;
+      } catch (error) {
+        failed += 1;
+        logFailure('billing.tick_terms_failed', row.tenant_id, error);
+      }
+    }
+  }
+
   if (failed > 0) throw new Error(`billing.tick: ${failed} item(ns) com erro`);
-  return { changed, expired, dueSoon };
+  return { changed, expired, dueSoon, termsNotices };
 }
 
 function dateOrNull(row: TenantRow): Date | null {
@@ -197,6 +228,34 @@ async function enqueueDueSoon(tenantId: string, now: Date): Promise<boolean> {
     return enqueueBillingNotification(tx, tenantId, 'DUE_SOON', dueKey(paidUntil, days), {
       ...data,
       days,
+    });
+  });
+}
+
+/**
+ * Grava o `TERMS_UPDATED` da versão anunciada, relendo o hotel. Suspenso → nada. O hotel que já
+ * aceitou essa versão (cadastro durante o aviso, ou "Aceitar agora") também não recebe: o e-mail
+ * pede um aceite que ele já deu. `true` quando gravou.
+ */
+async function enqueueTermsNotice(tenantId: string, upcoming: TermsVersion): Promise<boolean> {
+  return withTenant(tenantId, async (tx) => {
+    const tenant = await tx.tenant.findUnique({
+      where: { id: tenantId },
+      select: { status: true },
+    });
+    if (!tenant || tenant.status === 'SUSPENDED') return false;
+    const subscription = await tx.subscription.findUnique({
+      where: { tenantId },
+      select: { termsVersion: true },
+    });
+    if (
+      termsVersionIndex(subscription?.termsVersion ?? null) >= termsVersionIndex(upcoming.version)
+    ) {
+      return false;
+    }
+    return enqueueBillingNotification(tx, tenantId, 'TERMS_UPDATED', termsKey(upcoming.version), {
+      version: upcoming.version,
+      effectiveAt: upcoming.effectiveAt.toISOString(),
     });
   });
 }

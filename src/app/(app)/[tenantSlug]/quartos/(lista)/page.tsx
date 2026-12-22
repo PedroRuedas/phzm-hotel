@@ -4,6 +4,7 @@ import { headers } from 'next/headers';
 import Link from 'next/link';
 import { forbidden } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { formatBRL } from '@/lib/money';
 import { listInventory } from '@/modules/inventory/inventory';
 import { can } from '@/server/auth/permissions';
@@ -35,6 +36,7 @@ const summaryClass =
 export default async function RoomsPage({ params }: PageProps<'/[tenantSlug]/quartos'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'settings.manage')) forbidden();
   const types = await listInventory(await headers(), tenantSlug);
   const typeOptions = types.map((t) => ({ value: t.id, label: t.name }));

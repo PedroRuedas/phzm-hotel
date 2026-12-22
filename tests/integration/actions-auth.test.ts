@@ -145,6 +145,14 @@ const MODULES = {
     permission: 'guests.export_delete',
     denied: 'Só o dono ou o gerente podem exportar ou anonimizar dados de hóspedes.',
   },
+  'termos-atualizados': {
+    load: () => import('@/app/(app)/[tenantSlug]/termos-atualizados/actions'),
+    shape: 'result',
+    // O contrato é com o hotel: só o Dono aceita os termos novos (o Gerente também não).
+    role: 'manager',
+    permission: 'terms.accept',
+    denied: 'Só o dono do hotel pode aceitar os termos novos.',
+  },
   governanca: {
     load: () => import('@/app/(app)/[tenantSlug]/governanca/actions'),
     shape: 'result',

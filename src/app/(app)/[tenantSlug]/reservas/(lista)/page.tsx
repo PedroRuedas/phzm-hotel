@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { forbidden } from 'next/navigation';
 import { z } from 'zod';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -61,6 +62,7 @@ export default async function ReservationsPage({
 }: PageProps<'/[tenantSlug]/reservas'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'frontdesk.operate')) forbidden();
   const query = listQuery.parse(await searchParams);
   const q = query.q || undefined;

@@ -4,11 +4,13 @@ import { headers } from 'next/headers';
 import Link from 'next/link';
 import { forbidden, notFound, redirect } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { Button } from '@/components/ui/button';
 import { formatPhone } from '@/lib/phone';
 import { formatBRL } from '@/lib/money';
 import { exportReservationGuests, type GuestExport } from '@/modules/guests/lgpd';
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@/server/auth/errors';
+import { getTenantContext } from '@/server/tenant-context';
 
 import { STATUS, shortDate } from '../../../../mapa/labels';
 import { PAYMENT_KINDS, PAYMENT_METHODS, PAYMENT_STATUS, dateTimeIn } from '../../../_lib/labels';
@@ -61,6 +63,8 @@ export default async function GuestDataPrintPage({
   const { tenantSlug, code } = await params;
   const raw = (await searchParams).guest;
   const extra = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter(Boolean);
+  // Antes do load(), que audita guest.exported: o Dono pendente vai ao reaceite sem gravar nada.
+  await redirectIfTermsPending(await getTenantContext(tenantSlug));
   const result = await load(tenantSlug, code, extra);
   if (!result.ok) {
     const { error } = result;
