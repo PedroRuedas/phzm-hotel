@@ -47,4 +47,38 @@ describe('scrubEvent', () => {
 
     expect(event).toEqual({ tags: { queue: 'billing.tick' } });
   });
+
+  it('mensagem de exceção do Prisma vira [removido] (copia argumentos como telefone)', () => {
+    const event = scrubEvent({
+      exception: {
+        values: [
+          {
+            type: 'PrismaClientValidationError',
+            value: 'Invalid `prisma.guest.create()` invocation: phone: "+5511999990000"',
+          },
+        ],
+      },
+    });
+
+    expect(event.exception?.values?.[0]?.value).toBe('[removido]');
+    expect(event.exception?.values?.[0]?.type).toBe('PrismaClientValidationError');
+  });
+
+  it('mensagem acima de 300 caracteres vira [removido]; curta passa', () => {
+    const event = scrubEvent({
+      exception: {
+        values: [
+          { type: 'Error', value: 'a'.repeat(301) },
+          { type: 'Error', value: 'FNRH_400_cpf' },
+          { type: 'Error', value: 'b'.repeat(300) },
+        ],
+      },
+    });
+
+    expect(event.exception?.values?.map((v) => v.value)).toEqual([
+      '[removido]',
+      'FNRH_400_cpf',
+      'b'.repeat(300),
+    ]);
+  });
 });

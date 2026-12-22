@@ -5,7 +5,13 @@
  * Remove cabeçalhos (cookies de sessão, IP do X-Forwarded-For), corpo, query string, cookies e o
  * usuário, e os breadcrumbs (URLs e logs do console podem levar dados pessoais). Troca o caminho real da requisição pelo padrão da rota: links de pré-check-in e de
  * pagamento levam um token no caminho.
+ *
+ * Mensagens de exceção: as do Prisma (`type` começando com `PrismaClient`) copiam os argumentos da
+ * consulta (nome, telefone, e-mail), e mensagens longas costumam trazer payloads. As duas viram
+ * `[removido]`; o tipo e a pilha ficam.
  */
+
+const MAX_EXCEPTION_VALUE = 300;
 
 interface ScrubbableEvent {
   request?: {
@@ -19,6 +25,7 @@ interface ScrubbableEvent {
   user?: unknown;
   breadcrumbs?: unknown;
   contexts?: Record<string, Record<string, unknown> | undefined>;
+  exception?: { values?: { type?: string; value?: string }[] };
 }
 
 export function scrubEvent<T extends ScrubbableEvent>(event: T): T {
@@ -36,6 +43,15 @@ export function scrubEvent<T extends ScrubbableEvent>(event: T): T {
   delete event.user;
   delete event.breadcrumbs;
   if (nextjs && 'request_path' in nextjs) nextjs.request_path = routePath ?? '[removido]';
+  for (const exception of event.exception?.values ?? []) {
+    if (exception.value === undefined) continue;
+    if (
+      exception.type?.startsWith('PrismaClient') ||
+      exception.value.length > MAX_EXCEPTION_VALUE
+    ) {
+      exception.value = '[removido]';
+    }
+  }
   return event;
 }
 
