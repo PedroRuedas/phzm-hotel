@@ -189,6 +189,8 @@ export interface GuestFichaView {
   /** O que já está gravado de cada documento, mascarado (null: nada gravado). */
   documents: { cpf: string | null; documentNumber: string | null; guardianDocument: string | null };
   status: FichaStatus;
+  /** Raça ou deficiência gravada (os valores só com "Mostrar", `revealSensitive`). */
+  hasSensitive: boolean;
 }
 
 export interface FichaView {
@@ -230,6 +232,20 @@ export async function getFicha(
       select: { guestId: true },
     });
     const sentIds = new Set(sent.map((s) => s.guestId));
+    // Só se há algo informado: nada é decifrado aqui.
+    const sensitive = await tx.guestSensitive.findMany({
+      where: {
+        tenantId,
+        guestId: { in: rows.map((row) => row.guestId) },
+        OR: [
+          { raceEnc: { not: null } },
+          { disabilityEnc: { not: null } },
+          { disabilityTypeEnc: { not: null } },
+        ],
+      },
+      select: { guestId: true },
+    });
+    const sensitiveIds = new Set(sensitive.map((s) => s.guestId));
 
     const views = rows.flatMap((row): GuestFichaView[] => {
       const g = byId.get(row.guestId);
@@ -262,6 +278,7 @@ export async function getFicha(
             guardianDocument: tail(g.guardianDocumentEnc),
           },
           status,
+          hasSensitive: sensitiveIds.has(g.id),
         },
       ];
     });

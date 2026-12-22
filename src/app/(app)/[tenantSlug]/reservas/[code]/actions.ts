@@ -5,6 +5,12 @@ import { formatBRL } from '@/lib/money';
 import { addCompanion, removeCompanion } from '@/modules/guests/companions';
 import { saveFicha } from '@/modules/guests/ficha';
 import { issuePrecheckinLink, type PrecheckinLink } from '@/modules/guests/precheckin';
+import {
+  deleteSensitive,
+  revealSensitive,
+  saveSensitive,
+  type SensitiveView,
+} from '@/modules/guests/sensitive';
 import { createPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
 import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
 import {
@@ -27,6 +33,11 @@ import {
   readRemoveCompanion,
   runFichaAction,
 } from '../_lib/ficha-action';
+import {
+  readSaveSensitive,
+  readSensitiveTarget,
+  runSensitiveAction,
+} from '../_lib/sensitive-action';
 import {
   readApproveRefund,
   readRefundCredit,
@@ -200,6 +211,54 @@ export async function removeCompanionAction(
     removeCompanion(h, tenantSlug, readRemoveCompanion(form)),
   );
   return result.ok ? { ok: true, at: result.at, message: 'Acompanhante removido.' } : result;
+}
+
+/**
+ * Mostra raça e deficiência do hóspede (`guests.view_documents`). Cada vez fica no registro
+ * (`guest.sensitive_viewed`). Só lê: não revalida.
+ */
+export async function revealSensitiveAction(
+  tenantSlug: string,
+  _prev: Guarded<SensitiveView | null> | null,
+  form: FormData,
+): Promise<Guarded<SensitiveView | null>> {
+  return runSensitiveAction(
+    tenantSlug,
+    (h) => revealSensitive(h, tenantSlug, readSensitiveTarget(form)),
+    { revalidate: false },
+  );
+}
+
+/** Grava raça e deficiência a pedido do hóspede (`frontdesk.operate` + `guests.view_documents`). */
+export async function saveSensitiveAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runSensitiveAction(tenantSlug, (h) =>
+    saveSensitive(h, tenantSlug, readSaveSensitive(form)),
+  );
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    at: result.at,
+    message:
+      result.value.fields.length > 0
+        ? 'Dados opcionais salvos.'
+        : 'Nada mudou nos dados opcionais.',
+  };
+}
+
+/** Apaga raça e deficiência do hóspede. */
+export async function deleteSensitiveAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runSensitiveAction(tenantSlug, (h) =>
+    deleteSensitive(h, tenantSlug, readSensitiveTarget(form)),
+  );
+  return result.ok ? { ok: true, at: result.at, message: 'Dados opcionais removidos.' } : result;
 }
 
 /** Link do pré-check-in (`frontdesk.operate`). Gerar de novo troca o link: o anterior para de valer. */

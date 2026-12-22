@@ -363,6 +363,7 @@ export default async function ReservationFolioPage({
               }}
               guests={ficha.guests}
               capacity={ficha.capacity}
+              canViewDocuments={can(ctx.role, 'guests.view_documents')}
             />
             {primaryAnonymized ? null : (
               <PrecheckinCard

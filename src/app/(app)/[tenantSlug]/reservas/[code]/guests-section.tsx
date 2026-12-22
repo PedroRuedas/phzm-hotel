@@ -14,6 +14,7 @@ import type { GuestFichaView } from '@/modules/guests/ficha';
 import { Overlay, type Surface, surfaceForViewport } from '../../mapa/overlay';
 import { addCompanionAction, removeCompanionAction } from './actions';
 import { type FichaContext, GuestFicha } from './guest-ficha-form';
+import { SensitiveSection } from './sensitive-section';
 
 function emptyValues(travelReason: string, transportMode: string): FichaValues {
   return {
@@ -138,10 +139,13 @@ export function GuestsSection({
   context,
   guests,
   capacity,
+  canViewDocuments,
 }: {
   context: FichaContext;
   guests: readonly GuestFichaView[];
   capacity: number;
+  /** `guests.view_documents`: só então aparecem os dados opcionais (raça e deficiência). */
+  canViewDocuments: boolean;
 }) {
   const [open, setOpen] = useState<Open | null>(null);
   const [surface, setSurface] = useState<Surface | null>(null);
@@ -180,6 +184,9 @@ export function GuestsSection({
               </span>
             </div>
             <GuestFicha context={context} guest={guest} />
+            {canViewDocuments && (guest.hasSensitive || !guest.anonymized) ? (
+              <SensitiveSection context={context} guest={guest} />
+            ) : null}
             {!guest.isPrimary && !guest.anonymized && !guest.sentToFnrh ? (
               <Button
                 type="button"

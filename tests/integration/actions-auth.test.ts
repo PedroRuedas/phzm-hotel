@@ -167,6 +167,9 @@ const FRONT_DESK_ALLOWED = new Set([
   'saveFichaAction',
   'addCompanionAction',
   'removeCompanionAction',
+  'revealSensitiveAction',
+  'saveSensitiveAction',
+  'deleteSensitiveAction',
   'issuePrecheckinLinkAction',
 ]);
 

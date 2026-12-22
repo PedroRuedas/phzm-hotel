@@ -56,7 +56,7 @@ export const GOV_DOCUMENT_REQUIRED = 'Para o governo, informe CPF ou passaporte.
  * Código de um domínio oficial: só as opções ativas passam. Código que o governo desativou é
  * recusado com `STALE_OPTION`; código desconhecido, como qualquer valor fora da lista.
  */
-function domainCode(options: readonly DomainOption[]) {
+export function domainCode(options: readonly DomainOption[]) {
   const active = new Set(options.filter((o) => o.active).map((o) => o.code));
   const inactive = new Set(options.filter((o) => !o.active).map((o) => o.code));
   return optional(
