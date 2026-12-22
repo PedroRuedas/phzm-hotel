@@ -84,6 +84,7 @@ describe('runBillingTick', () => {
     await expect(runBillingTick({ now: () => at('2034-01-11') }, scoped)).resolves.toEqual({
       changed: 1,
       expired: 0,
+      dueSoon: 0,
     });
     expect(await statusOf(id)).toBe('PAST_DUE');
 
@@ -91,6 +92,7 @@ describe('runBillingTick', () => {
     await expect(runBillingTick({ now: () => at('2034-01-11') }, scoped)).resolves.toEqual({
       changed: 0,
       expired: 0,
+      dueSoon: 0,
     });
 
     await runBillingTick({ now: () => at('2034-01-16') }, scoped);
@@ -140,6 +142,7 @@ describe('runBillingTick', () => {
     await expect(runBillingTick({ now: () => now }, only(a, b))).resolves.toEqual({
       changed: 0,
       expired: 1,
+      dueSoon: 0,
     });
     const { rows } = await owner.query<{ id: string; status: string }>(
       `select id, status::text from subscription_payment where id = any($1::uuid[])`,
@@ -159,6 +162,7 @@ describe('runBillingTick', () => {
     await expect(runBillingTick({ now: () => now }, only(a, b))).resolves.toEqual({
       changed: 0,
       expired: 0,
+      dueSoon: 0,
     });
   });
 });

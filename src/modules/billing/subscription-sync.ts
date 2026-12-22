@@ -8,14 +8,21 @@
  * - o `external_reference` tem de ser o id da cobrança local e o valor tem de bater; senão nada é
  *   aprovado e fica um audit de alerta (`metadata.alert = true`).
  */
-import type { SubscriptionPaymentStatus } from '@/generated/prisma/enums';
+import type {
+  BillingCycle,
+  PlanKey,
+  SubscriptionPaymentStatus,
+  TenantStatus,
+} from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
 import { MpError, type MpPayment } from '@/modules/payments/mp/client';
 import type { OwnerQuery } from '@/server/db/owner';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
+import { enqueueBillingNotification, paidKey } from './notifications';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
 import { subscriptionState } from './state';
+import { recordStatusChange } from './status-change';
 
 export type SubscriptionSyncDeps = {
   now?: () => Date;
@@ -44,44 +51,40 @@ function later(a: Date, b: Date): Date {
   return a.getTime() >= b.getTime() ? a : b;
 }
 
+export type CreditablePayment = {
+  id: string;
+  plan: PlanKey;
+  billingCycle: BillingCycle;
+  /** Centavos. */
+  amount: number;
+  createdAt: Date;
+};
+
+export type CreditResult = {
+  periodStart: Date;
+  periodEnd: Date;
+  status: TenantStatus;
+  /** `false` quando há cobrança mais nova (`PENDING` ou `APPROVED`): o plano não regride. */
+  planApplied: boolean;
+};
+
 /**
- * Aprova a cobrança na transação do chamador. Idempotente: trava o hotel (como a criação da
- * cobrança, para duas aprovações do mesmo hotel se enfileirarem e cada uma somar o seu período)
- * e depois a linha; já `APPROVED`, devolve `'ALREADY'` sem mexer no período.
- *
- * Uma cobrança encerrada aqui (`EXPIRED`, `CANCELLED`) que o MP diz paga também é aprovada: o
- * dinheiro entrou, então os dias são creditados, com o alerta `subscription.late_payment` para
- * o administrador decidir o estorno. Plano e ciclo só são gravados quando não há cobrança mais
- * nova (`PENDING` ou `APPROVED`): pagar um QR antigo não faz o plano regredir.
+ * Credita o período de uma cobrança paga (spec §5.1), na transação do chamador, que já travou o
+ * hotel. Usado pelo Pix, pela confirmação manual e pelo cartão. Não lê nem muda o `status` da
+ * linha da cobrança: quem chama decide se ela conta (`approveSubscriptionPayment` marca
+ * `APPROVED`; o cartão insere a linha já `APPROVED`).
  *
  * Período: no `TRIAL` começa no maior entre `now` e o fim do teste (D7); nos outros estados, no
- * maior entre `now` e o fim do período pago. Termina 1 mês ou 1 ano depois, no calendário.
+ * maior entre `now` e o fim do período pago. Termina 1 mês ou 1 ano depois, no calendário. Plano
+ * e ciclo só são gravados quando não há cobrança mais nova: pagar um QR antigo não faz o plano
+ * regredir. Grava o `PAYMENT_CONFIRMED` na outbox e, se o status mudou, `recordStatusChange`.
  */
-export async function approveSubscriptionPayment(
+export async function creditSubscriptionPeriod(
   tx: TenantTx,
   tenantId: string,
-  paymentId: string,
+  payment: CreditablePayment,
   now: Date,
-): Promise<'APPROVED' | 'ALREADY'> {
-  await tx.$queryRaw`select id from tenant where id = ${tenantId}::uuid for update`;
-  const rows = await tx.$queryRaw<
-    {
-      status: SubscriptionPaymentStatus;
-      plan: string;
-      billing_cycle: string;
-      amount: number;
-      created_at: Date;
-    }[]
-  >`select status::text as status, plan::text as plan, billing_cycle::text as billing_cycle,
-           amount, created_at
-      from subscription_payment
-     where id = ${paymentId}::uuid and tenant_id = ${tenantId}::uuid
-       for update`;
-  const payment = rows[0];
-  if (!payment) throw new Error('Cobrança da assinatura não encontrada.');
-  if (payment.status === 'APPROVED') return 'ALREADY';
-  const late = payment.status === 'CANCELLED' || payment.status === 'EXPIRED';
-
+): Promise<CreditResult> {
   const tenant = await tx.tenant.findUniqueOrThrow({
     where: { id: tenantId },
     select: { status: true, trialEndsAt: true, timezone: true },
@@ -93,14 +96,13 @@ export async function approveSubscriptionPayment(
   const newer = await tx.subscriptionPayment.findFirst({
     where: {
       tenantId,
-      id: { not: paymentId },
+      id: { not: payment.id },
       status: { in: ['PENDING', 'APPROVED'] },
-      createdAt: { gt: payment.created_at },
+      createdAt: { gt: payment.createdAt },
     },
     select: { id: true },
   });
-  const plan = payment.plan as 'ESSENCIAL' | 'POUSADA' | 'HOTEL';
-  const billingCycle = payment.billing_cycle as 'MONTHLY' | 'YEARLY';
+  const { plan, billingCycle } = payment;
 
   const periodStart =
     tenant.status === 'TRIAL'
@@ -109,8 +111,8 @@ export async function approveSubscriptionPayment(
   const periodEnd = addCalendarMonths(periodStart, billingCycle === 'YEARLY' ? 12 : 1);
 
   await tx.subscriptionPayment.updateMany({
-    where: { id: paymentId, tenantId },
-    data: { status: 'APPROVED', approvedAt: now, periodStart, periodEnd },
+    where: { id: payment.id, tenantId },
+    data: { periodStart, periodEnd },
   });
   await tx.subscription.upsert({
     where: { tenantId },
@@ -129,9 +131,76 @@ export async function approveSubscriptionPayment(
     actorUserId: null,
     action: 'subscription.paid',
     entity: 'subscription_payment',
-    entityId: paymentId,
+    entityId: payment.id,
     metadata: { plan, billingCycle, amount: payment.amount },
   });
+  await enqueueBillingNotification(tx, tenantId, 'PAYMENT_CONFIRMED', paidKey(payment.id), {
+    amount: payment.amount,
+    periodEnd: periodEnd.toISOString(),
+    plan,
+  });
+  if (status !== tenant.status) {
+    await recordStatusChange(tx, tenantId, {
+      from: tenant.status,
+      to: status,
+      paidUntil: periodEnd,
+      actorUserId: null,
+    });
+  }
+  return { periodStart, periodEnd, status, planApplied: !newer };
+}
+
+/**
+ * Aprova a cobrança na transação do chamador. Idempotente: trava o hotel (como a criação da
+ * cobrança, para duas aprovações do mesmo hotel se enfileirarem e cada uma somar o seu período)
+ * e depois a linha; já `APPROVED`, devolve `'ALREADY'` sem mexer no período. Senão marca
+ * `APPROVED` e credita com `creditSubscriptionPeriod`.
+ *
+ * Uma cobrança encerrada aqui (`EXPIRED`, `CANCELLED`) que o MP diz paga também é aprovada: o
+ * dinheiro entrou, então os dias são creditados, com o alerta `subscription.late_payment` para
+ * o administrador decidir o estorno.
+ */
+export async function approveSubscriptionPayment(
+  tx: TenantTx,
+  tenantId: string,
+  paymentId: string,
+  now: Date,
+): Promise<'APPROVED' | 'ALREADY'> {
+  await tx.$queryRaw`select id from tenant where id = ${tenantId}::uuid for update`;
+  const rows = await tx.$queryRaw<
+    {
+      status: SubscriptionPaymentStatus;
+      plan: PlanKey;
+      billing_cycle: BillingCycle;
+      amount: number;
+      created_at: Date;
+    }[]
+  >`select status::text as status, plan::text as plan, billing_cycle::text as billing_cycle,
+           amount, created_at
+      from subscription_payment
+     where id = ${paymentId}::uuid and tenant_id = ${tenantId}::uuid
+       for update`;
+  const payment = rows[0];
+  if (!payment) throw new Error('Cobrança da assinatura não encontrada.');
+  if (payment.status === 'APPROVED') return 'ALREADY';
+  const late = payment.status === 'CANCELLED' || payment.status === 'EXPIRED';
+
+  await tx.subscriptionPayment.updateMany({
+    where: { id: paymentId, tenantId },
+    data: { status: 'APPROVED', approvedAt: now },
+  });
+  const { planApplied } = await creditSubscriptionPeriod(
+    tx,
+    tenantId,
+    {
+      id: paymentId,
+      plan: payment.plan,
+      billingCycle: payment.billing_cycle,
+      amount: payment.amount,
+      createdAt: payment.created_at,
+    },
+    now,
+  );
   if (late) {
     // Pix já encerrado aqui e pago assim mesmo: os dias valem, o administrador decide o estorno.
     console.error(
@@ -149,20 +218,11 @@ export async function approveSubscriptionPayment(
       metadata: {
         alert: true,
         previousStatus: payment.status,
-        plan,
-        billingCycle,
+        plan: payment.plan,
+        billingCycle: payment.billing_cycle,
         amount: payment.amount,
-        planApplied: !newer,
+        planApplied,
       },
-    });
-  }
-  if (status !== tenant.status) {
-    await recordAudit(tx, {
-      actorUserId: null,
-      action: 'subscription.status_changed',
-      entity: 'tenant',
-      entityId: tenantId,
-      metadata: { from: tenant.status, to: status },
     });
   }
   return 'APPROVED';

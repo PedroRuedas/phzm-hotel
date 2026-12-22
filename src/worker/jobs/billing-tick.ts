@@ -1,11 +1,21 @@
 import type { TenantStatus } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
-import { subscriptionState } from '@/modules/billing/state';
+import {
+  dueKey,
+  dueSoonThreshold,
+  enqueueBillingNotification,
+  type DueSoonDays,
+} from '@/modules/billing/notifications';
+import { paidUntilFrom, subscriptionState } from '@/modules/billing/state';
+import { recordStatusChange } from '@/modules/billing/status-change';
 import { SUBSCRIPTION_SWEEP_WINDOW_MS } from '@/modules/billing/subscription-sync';
 import { ownerQuery, type OwnerQuery } from '@/server/db/owner';
 import { withTenant } from '@/server/db/tenant';
 
-export type BillingTickResult = { changed: number; expired: number };
+export type BillingTickResult = { changed: number; expired: number; dueSoon: number };
+
+/** Limiares de "vence em breve", do maior para o menor. */
+const DUE_SOON_DAYS: readonly DueSoonDays[] = [7, 3, 1];
 
 type TenantRow = {
   tenant_id: string;
@@ -18,8 +28,9 @@ type TenantRow = {
 /**
  * Job diário da assinatura (`billing.tick`, 03:15). Recalcula o status de cada hotel a partir
  * das datas (D8), no fuso dele, e grava só quando muda, auditando `subscription.status_changed`
- * com `{ from, to }`. Expira as cobranças `PENDING` vencidas há mais de 24 h (a janela da varredura). Rodar de novo no mesmo dia não
- * muda nada.
+ * com `{ from, to }` (`recordStatusChange`, que grava o e-mail de atraso na outbox). Expira as
+ * cobranças `PENDING` vencidas há mais de 24 h (a janela da varredura) e grava o `DUE_SOON` dos
+ * hotéis perto do vencimento. Rodar de novo no mesmo dia não muda nada.
  *
  * A conexão owner só lista hotéis e cobranças; cada escrita roda em `withTenant`, que relê as
  * datas com o hotel travado (um pagamento aprovado no meio do caminho vence). Um hotel com erro
@@ -73,8 +84,34 @@ export async function runBillingTick(
     }
   }
 
+  // "Vence em breve" (spec §5.5): todos os hotéis não suspensos com vencimento, não só os que
+  // mudaram de status. Hotel com cartão AUTHORIZED não recebe (o cartão cobra sozinho).
+  const { rows: dueRows } = await ownerDb.query<TenantRow>(
+    `select t.id::text as tenant_id, t.status::text as status, t.timezone, t.trial_ends_at,
+            s.current_period_end
+       from tenant t
+       left join subscription s on s.tenant_id = t.id
+       left join card_preapproval cp on cp.id = s.card_preapproval_id
+      where t.status <> 'SUSPENDED' and cp.status is distinct from 'AUTHORIZED'
+      order by t.id`,
+  );
+  let dueSoon = 0;
+  for (const row of dueRows) {
+    const paidUntil = paidUntilFrom({
+      trialEndsAt: new Date(row.trial_ends_at),
+      currentPeriodEnd: dateOrNull(row),
+    });
+    if (dueSoonThreshold(paidUntil, now, row.timezone) === null) continue;
+    try {
+      if (await enqueueDueSoon(row.tenant_id, now)) dueSoon += 1;
+    } catch (error) {
+      failed += 1;
+      logFailure('billing.tick_due_soon_failed', row.tenant_id, error);
+    }
+  }
+
   if (failed > 0) throw new Error(`billing.tick: ${failed} item(ns) com erro`);
-  return { changed, expired };
+  return { changed, expired, dueSoon };
 }
 
 function dateOrNull(row: TenantRow): Date | null {
@@ -101,14 +138,66 @@ async function applyStatus(tenantId: string, now: Date): Promise<boolean> {
     );
     if (to === tenant.status) return false;
     await tx.tenant.update({ where: { id: tenantId }, data: { status: to } });
-    await recordAudit(tx, {
+    await recordStatusChange(tx, tenantId, {
+      from: tenant.status,
+      to,
+      paidUntil: paidUntilFrom({
+        trialEndsAt: tenant.trialEndsAt,
+        currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
+      }),
       actorUserId: null,
-      action: 'subscription.status_changed',
-      entity: 'tenant',
-      entityId: tenantId,
-      metadata: { from: tenant.status, to },
     });
     return true;
+  });
+}
+
+/**
+ * Grava o `DUE_SOON` do menor limiar que vale hoje, com as datas relidas no hotel. Já existe a
+ * chave de um limiar menor ou igual para o mesmo vencimento → nada. Senão os limiares maiores
+ * entram `SKIPPED` (um e-mail só, mesmo na primeira avaliação com 1 dia) e o atual `PENDING`.
+ * `true` quando gravou o `PENDING`.
+ */
+async function enqueueDueSoon(tenantId: string, now: Date): Promise<boolean> {
+  return withTenant(tenantId, async (tx) => {
+    const tenant = await tx.tenant.findUnique({
+      where: { id: tenantId },
+      select: { status: true, timezone: true, trialEndsAt: true },
+    });
+    if (!tenant || tenant.status === 'SUSPENDED') return false;
+    const subscription = await tx.subscription.findUnique({
+      where: { tenantId },
+      select: { currentPeriodEnd: true, cardPreapproval: { select: { status: true } } },
+    });
+    if (subscription?.cardPreapproval?.status === 'AUTHORIZED') return false;
+    const paidUntil = paidUntilFrom({
+      trialEndsAt: tenant.trialEndsAt,
+      currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
+    });
+    const days = dueSoonThreshold(paidUntil, now, tenant.timezone);
+    if (days === null) return false;
+
+    const covered = DUE_SOON_DAYS.filter((d) => d <= days).map((d) => dueKey(paidUntil, d));
+    const existing = await tx.billingNotification.findFirst({
+      where: { tenantId, dedupeKey: { in: covered } },
+      select: { id: true },
+    });
+    if (existing) return false;
+
+    const data = { paidUntil: paidUntil.toISOString() };
+    for (const larger of DUE_SOON_DAYS.filter((d) => d > days)) {
+      await enqueueBillingNotification(
+        tx,
+        tenantId,
+        'DUE_SOON',
+        dueKey(paidUntil, larger),
+        { ...data, days: larger },
+        { status: 'SKIPPED' },
+      );
+    }
+    return enqueueBillingNotification(tx, tenantId, 'DUE_SOON', dueKey(paidUntil, days), {
+      ...data,
+      days,
+    });
   });
 }
 

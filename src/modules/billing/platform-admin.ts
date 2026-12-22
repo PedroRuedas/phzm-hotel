@@ -22,7 +22,8 @@ import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
 import { getPlatformMp, type PlatformMp } from './platform-mp';
-import { subscriptionState } from './state';
+import { paidUntilFrom, subscriptionState } from './state';
+import { recordStatusChange } from './status-change';
 import { approveSubscriptionPayment } from './subscription-sync';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -289,12 +290,14 @@ export async function extendTrial(
       metadata: { days: input.days, from: tenant.status, to: status },
     });
     if (status !== tenant.status) {
-      await recordAudit(tx, {
+      await recordStatusChange(tx, input.tenantId, {
+        from: tenant.status,
+        to: status,
+        paidUntil: paidUntilFrom({
+          trialEndsAt,
+          currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
+        }),
         actorUserId: userId,
-        action: 'subscription.status_changed',
-        entity: 'tenant',
-        entityId: input.tenantId,
-        metadata: { from: tenant.status, to: status },
       });
     }
     return { trialEndsAt, status };
