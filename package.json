@@ -24,6 +24,7 @@
     "db:setup": "tsx scripts/db-setup-cli.ts",
     "db:seed": "tsx scripts/seed-demo.ts",
     "db:seed:pilot": "tsx scripts/seed-pilot.ts",
+    "lider:setup": "tsx scripts/setup-lider.ts",
     "brand:set": "tsx scripts/brand-set.ts",
     "admin:id": "tsx scripts/platform-admin-id.ts",
     "mp:smoke": "tsx scripts/mp-smoke.ts"

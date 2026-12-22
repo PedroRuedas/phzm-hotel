@@ -5,7 +5,7 @@ import { markRoomsDirty } from '@/modules/housekeeping/status';
 import { createDefaultRatePlan, DEFAULT_RATE_PLAN_NAME } from '@/modules/rates/policy';
 import { writeMaintenanceBlock } from '@/modules/reservations/blocks';
 import { bookDeskReservation } from '@/modules/reservations/desk';
-import { withTenant } from '@/server/db/tenant';
+import { type TenantTx, withTenant } from '@/server/db/tenant';
 
 import { isLocalDatabaseUrl } from './pilot-password';
 
@@ -123,6 +123,70 @@ export async function pruneLegacyLiderInventory(
   });
 }
 
+/**
+ * Categorias, tarifa padrão e os 48 apartamentos da planta do Hotel Líder, sem nenhum dado de
+ * exemplo. Idempotente: categoria já existente fica como está e apartamento repetido é pulado.
+ * Devolve os apartamentos criados nesta chamada (nome → quarto e tarifa).
+ */
+export async function createLiderRooms(tx: TenantTx, tenantId: string, userId: string) {
+  const types = new Map<string, { roomTypeId: string; ratePlanId: string }>();
+  for (const category of hotelLiderFloorPlan.categories) {
+    const type = await tx.roomType.upsert({
+      where: { tenantId_name: { tenantId, name: category.name } },
+      update: {},
+      create: {
+        tenantId,
+        name: category.name,
+        description: category.description,
+        photos: [],
+        baseOccupancy: 1,
+        maxOccupancy: 3,
+        basePrice: category.prices[0],
+        extraAdultPrice: category.prices[1] - category.prices[0],
+        // A unidade escolhida na planta 3D é a unidade reservada.
+        guestPicksUnit: true,
+      },
+      select: { id: true },
+    });
+    const plan = await tx.ratePlan.findUnique({
+      where: {
+        tenantId_roomTypeId_name: { tenantId, roomTypeId: type.id, name: DEFAULT_RATE_PLAN_NAME },
+      },
+      select: { id: true, active: true },
+    });
+    const ratePlan =
+      plan ??
+      (await createDefaultRatePlan(tx, { tenantId, roomTypeId: type.id, actorUserId: userId }));
+    if (plan && !plan.active) {
+      await tx.ratePlan.update({ where: { id: plan.id, tenantId }, data: { active: true } });
+    }
+    types.set(category.name, { roomTypeId: type.id, ratePlanId: ratePlan.id });
+  }
+
+  const rooms = new Map<string, { roomId: string; ratePlanId: string }>();
+  let sortOrder = 0;
+  for (const floor of hotelLiderFloorPlan.floors) {
+    for (const wing of floor.wings) {
+      const type = types.get(wing.category)!;
+      const created = await tx.room.createManyAndReturn({
+        data: wing.rooms.map(({ number }) => ({
+          tenantId,
+          roomTypeId: type.roomTypeId,
+          name: number,
+          floor: floor.id,
+          sortOrder: sortOrder++,
+        })),
+        skipDuplicates: true,
+        select: { id: true, name: true },
+      });
+      for (const room of created) {
+        rooms.set(room.name, { roomId: room.id, ratePlanId: type.ratePlanId });
+      }
+    }
+  }
+  return rooms;
+}
+
 export async function seedLiderInventory(tenantId: string, userId: string, now: Date) {
   return withTenant(tenantId, async (tx) => {
     // Serializa execuções do seed. O marcador e todas as alterações são atômicos.
@@ -137,64 +201,9 @@ export async function seedLiderInventory(tenantId: string, userId: string, now: 
       where: { id: tenantId },
       select: { timezone: true },
     });
-    const types = new Map<string, { roomTypeId: string; ratePlanId: string }>();
-    for (const category of hotelLiderFloorPlan.categories) {
-      const type = await tx.roomType.upsert({
-        where: { tenantId_name: { tenantId, name: category.name } },
-        update: {},
-        create: {
-          tenantId,
-          name: category.name,
-          description: category.description,
-          photos: [],
-          baseOccupancy: 1,
-          maxOccupancy: 3,
-          basePrice: category.prices[0],
-          extraAdultPrice: category.prices[1] - category.prices[0],
-          // A unidade escolhida na planta 3D é a unidade reservada.
-          guestPicksUnit: true,
-        },
-        select: { id: true },
-      });
-      const plan = await tx.ratePlan.findUnique({
-        where: {
-          tenantId_roomTypeId_name: { tenantId, roomTypeId: type.id, name: DEFAULT_RATE_PLAN_NAME },
-        },
-        select: { id: true, active: true },
-      });
-      const ratePlan =
-        plan ??
-        (await createDefaultRatePlan(tx, { tenantId, roomTypeId: type.id, actorUserId: userId }));
-      if (plan && !plan.active) {
-        await tx.ratePlan.update({ where: { id: plan.id, tenantId }, data: { active: true } });
-      }
-      types.set(category.name, { roomTypeId: type.id, ratePlanId: ratePlan.id });
-    }
-
+    const all = await createLiderRooms(tx, tenantId, userId);
     const fixtures = new Set(['02', '08', '16', '33', '48', '76', '82']);
-    const rooms = new Map<string, { roomId: string; ratePlanId: string }>();
-    let sortOrder = 0;
-    for (const floor of hotelLiderFloorPlan.floors) {
-      for (const wing of floor.wings) {
-        const type = types.get(wing.category)!;
-        const created = await tx.room.createManyAndReturn({
-          data: wing.rooms.map(({ number }) => ({
-            tenantId,
-            roomTypeId: type.roomTypeId,
-            name: number,
-            floor: floor.id,
-            sortOrder: sortOrder++,
-          })),
-          skipDuplicates: true,
-          select: { id: true, name: true },
-        });
-        for (const room of created) {
-          if (fixtures.has(room.name)) {
-            rooms.set(room.name, { roomId: room.id, ratePlanId: type.ratePlanId });
-          }
-        }
-      }
-    }
+    const rooms = new Map([...all].filter(([name]) => fixtures.has(name)));
 
     const today = todayIn(timezone, now);
     const checkOut = addDays(today, 2);
