@@ -12,7 +12,7 @@ import {
   type DomainOption,
   type FnrhDomains,
 } from '@/modules/guests/fnrh-domains';
-import type { FichaView } from '@/modules/guests/ficha';
+import type { GuestFichaView } from '@/modules/guests/ficha';
 import { isMinorOn, STALE_OPTION } from '@/modules/guests/ficha-rules';
 
 /*
@@ -45,8 +45,8 @@ export const FICHA_FORM_FIELDS = [
   'transportMode',
 ] as const;
 
-export type FichaValues = FichaView['values'];
-export type FichaDocuments = FichaView['documents'];
+export type FichaValues = GuestFichaView['values'];
+export type FichaDocuments = GuestFichaView['documents'];
 
 export const EMPTY_FICHA_DOCUMENTS: FichaDocuments = {
   cpf: null,

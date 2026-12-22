@@ -150,6 +150,7 @@ async function fullReservation(h: Hotel, status = 'CHECKED_OUT'): Promise<Made> 
   });
   await saveFicha(h.desk, h.slug, {
     reservationId: r.reservationId,
+    guestId: r.guestId,
     data: {
       name: 'Ana Lima',
       phone: PHONE,

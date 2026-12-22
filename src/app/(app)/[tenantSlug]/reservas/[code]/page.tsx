@@ -28,7 +28,7 @@ import { describePolicy } from '../_lib/policy-text';
 import { ChargesSection } from './charges-section';
 import { FolioActions } from './folio-actions';
 import { GuestDataMenu } from './guest-data-menu';
-import { GuestFicha } from './guest-ficha-form';
+import { GuestsSection } from './guests-section';
 import { PaymentLinkCard } from './payment-link-card';
 import { PrecheckinCard } from './precheckin-card';
 import { creditRefundCeiling, pendingRefundsOf } from '@/modules/reservations/refunds';
@@ -69,7 +69,10 @@ export default async function ReservationFolioPage({
   if (!can(ctx.role, 'frontdesk.operate')) forbidden();
   const folio = await loadFolio(tenantSlug, code);
   const ficha = await getFicha(await headers(), tenantSlug, code);
-  const fichaMissing = ficha.status.missing.length;
+  // O principal decide o aviso do check-in e o que a LGPD mostra (os acompanhantes, na lista).
+  const primary = ficha.guests.find((g) => g.isPrimary);
+  const fichaMissing = primary?.status.missing.length ?? 0;
+  const primaryAnonymized = primary?.anonymized ?? false;
   const canWrite = can(ctx.role, 'reservations.write');
   const canApprove = can(ctx.role, 'refunds.approve');
   // LGPD (Dono e Gerente): outras reservas possivelmente da mesma pessoa.
@@ -350,8 +353,18 @@ export default async function ReservationFolioPage({
                 <li className="text-sm text-muted-foreground">Sem WhatsApp nem e-mail.</li>
               ) : null}
             </ul>
-            <GuestFicha tenantSlug={tenantSlug} view={ficha} countries={countryOptions()} />
-            {ficha.anonymized ? null : (
+            <GuestsSection
+              context={{
+                tenantSlug,
+                reservationId: ficha.reservationId,
+                checkIn: ficha.checkIn,
+                domains: ficha.domains,
+                countries: countryOptions(),
+              }}
+              guests={ficha.guests}
+              capacity={ficha.capacity}
+            />
+            {primaryAnonymized ? null : (
               <PrecheckinCard
                 tenantSlug={tenantSlug}
                 reservationId={ficha.reservationId}
@@ -383,7 +396,7 @@ export default async function ReservationFolioPage({
                 reservationId={folio.id}
                 guestName={folio.guest.name}
                 status={folio.status}
-                anonymized={ficha.anonymized}
+                anonymized={primaryAnonymized}
                 related={related}
               />
             ) : null}

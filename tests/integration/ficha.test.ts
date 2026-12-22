@@ -90,7 +90,7 @@ async function hotel(tag: string): Promise<Hotel> {
 
 async function reservation(h: Hotel) {
   const roomId = (await createRoomAsOwner(owner, h.tenantId, h.roomTypeId)).id;
-  return createDeskReservation(h.headers, h.slug, {
+  const created = await createDeskReservation(h.headers, h.slug, {
     guest: { name: 'Carlos Pereira' },
     stays: [
       {
@@ -102,6 +102,18 @@ async function reservation(h: Hotel) {
       },
     ],
   });
+  const { rows } = await owner.query<{ guest_id: string }>(
+    'select guest_id from reservation where id = $1',
+    [created.reservationId],
+  );
+  return { ...created, guestId: rows[0]!.guest_id };
+}
+
+/** A ficha do principal (único hóspede destas reservas). */
+async function primaryFicha(h: Hotel, code: string) {
+  const view = await getFicha(h.desk, h.slug, code);
+  expect(view.guests).toHaveLength(1);
+  return { ...view, ...view.guests[0]! };
 }
 
 const CPF = '529.982.247-25';
@@ -148,12 +160,12 @@ afterAll(async () => {
 describe('ficha do hóspede', () => {
   it('a recepção grava: documentos selados, audit só com nomes de campos', async () => {
     const h = await hotel('save');
-    const { reservationId, code } = await reservation(h);
+    const { reservationId, guestId, code } = await reservation(h);
 
-    const before = await getFicha(h.desk, h.slug, code);
+    const before = await primaryFicha(h, code);
     expect(before.status.complete).toBe(false);
 
-    const result = await saveFicha(h.desk, h.slug, { reservationId, data: full });
+    const result = await saveFicha(h.desk, h.slug, { reservationId, guestId, data: full });
     expect(result.fields).toEqual(
       expect.arrayContaining(['name', 'cpf', 'documentNumber', 'guardianDocument', 'travelReason']),
     );
@@ -208,7 +220,7 @@ describe('ficha do hóspede', () => {
     // Nem os códigos aparecem como valores: só nomes de campos.
     for (const field of metadata.fields as string[]) expect(field).toMatch(/^[a-z][A-Za-z]+$/);
 
-    const after = await getFicha(h.desk, h.slug, code);
+    const after = await primaryFicha(h, code);
     expect(after.status).toEqual({ complete: true, missing: [], stale: [] });
     // A tela nunca recebe o documento inteiro.
     expect(JSON.stringify(after)).not.toContain(PASSPORT);
@@ -217,10 +229,10 @@ describe('ficha do hóspede', () => {
 
   it('documento em branco mantém o já gravado; sem mudança não audita', async () => {
     const h = await hotel('keep');
-    const { reservationId } = await reservation(h);
-    await saveFicha(h.desk, h.slug, { reservationId, data: full });
+    const { reservationId, guestId } = await reservation(h);
+    await saveFicha(h.desk, h.slug, { reservationId, guestId, data: full });
     const rest = { ...full, cpf: undefined, documentNumber: undefined, guardianDocument: '' };
-    const again = await saveFicha(h.desk, h.slug, { reservationId, data: rest });
+    const again = await saveFicha(h.desk, h.slug, { reservationId, guestId, data: rest });
     expect(again.fields).toEqual([]);
     const { rows } = await owner.query<{ n: number; doc: string | null }>(
       `select (select count(*)::int from audit_log where tenant_id = $1
@@ -235,10 +247,10 @@ describe('ficha do hóspede', () => {
 
   it('trocar o tipo do documento sem o número novo é recusado e nada muda', async () => {
     const h = await hotel('doctype');
-    const { reservationId } = await reservation(h);
-    await saveFicha(h.desk, h.slug, { reservationId, data: full });
+    const { reservationId, guestId } = await reservation(h);
+    await saveFicha(h.desk, h.slug, { reservationId, guestId, data: full });
     const swap = { ...full, cpf: undefined, documentType: 'DNI', documentNumber: undefined };
-    const error = await saveFicha(h.desk, h.slug, { reservationId, data: swap }).catch(
+    const error = await saveFicha(h.desk, h.slug, { reservationId, guestId, data: swap }).catch(
       (e: unknown) => e,
     );
     expect(error).toBeInstanceOf(ZodError);
@@ -258,18 +270,14 @@ describe('ficha do hóspede', () => {
     // Com o número novo, a troca passa.
     await saveFicha(h.desk, h.slug, {
       reservationId,
+      guestId,
       data: { ...swap, documentNumber: 'X998877' },
     });
   });
 
   it('anonimização que chega no meio da gravação vence: o hóspede não é regravado', async () => {
     const h = await hotel('race');
-    const { reservationId } = await reservation(h);
-    const { rows } = await owner.query<{ id: string }>(
-      'select guest_id as id from reservation where id = $1',
-      [reservationId],
-    );
-    const guestId = rows[0]!.id;
+    const { reservationId, guestId } = await reservation(h);
     // A ficha já foi lida (sem anonimização); a LGPD anonimiza antes da escrita do hóspede.
     const anonymizeFirst = (tx: TenantTx): TenantTx =>
       new Proxy(tx, {
@@ -298,7 +306,7 @@ describe('ficha do hóspede', () => {
       });
     await expect(
       withTenant(h.tenantId, (tx) =>
-        writeFicha(anonymizeFirst(tx), h.tenantId, reservationId, (_checkIn, domains) =>
+        writeFicha(anonymizeFirst(tx), h.tenantId, reservationId, guestId, (_checkIn, domains) =>
           fichaSchemaFor(domains).parse(full),
         ),
       ),
@@ -313,15 +321,15 @@ describe('ficha do hóspede', () => {
 
   it('a recepção não grava a ficha de hóspede anonimizado', async () => {
     const h = await hotel('anon');
-    const { reservationId } = await reservation(h);
+    const { reservationId, guestId } = await reservation(h);
     await owner.query(
       `update guest set anonymized_at = now(), name = 'Anonimizado'
         where id = (select guest_id from reservation where id = $1)`,
       [reservationId],
     );
-    await expect(saveFicha(h.desk, h.slug, { reservationId, data: full })).rejects.toBeInstanceOf(
-      GuestAnonymizedError,
-    );
+    await expect(
+      saveFicha(h.desk, h.slug, { reservationId, guestId, data: full }),
+    ).rejects.toBeInstanceOf(GuestAnonymizedError);
     const { rows } = await owner.query<{ name: string; n: number }>(
       `select g.name, (select count(*)::int from audit_log where tenant_id = $2
                          and action = 'guest.ficha_updated') as n
@@ -333,9 +341,10 @@ describe('ficha do hóspede', () => {
 
   it('estrangeiro sem CPF fica com a ficha completa', async () => {
     const h = await hotel('foreign');
-    const { reservationId, code } = await reservation(h);
+    const { reservationId, guestId, code } = await reservation(h);
     await saveFicha(h.desk, h.slug, {
       reservationId,
+      guestId,
       data: {
         name: 'John Smith',
         email: 'john@example.com',
@@ -349,7 +358,7 @@ describe('ficha do hóspede', () => {
         transportMode: 'AVIAO',
       },
     });
-    expect((await getFicha(h.desk, h.slug, code)).status).toEqual({
+    expect((await primaryFicha(h, code)).status).toEqual({
       complete: true,
       missing: [],
       stale: [],
@@ -383,20 +392,21 @@ describe('ficha do hóspede', () => {
 
   it('código antigo (NAO_BINARIO) é recusado; gravado antes, aparece vazio para escolher de novo', async () => {
     const h = await hotel('stale');
-    const { reservationId, code } = await reservation(h);
+    const { reservationId, guestId, code } = await reservation(h);
     const error = await saveFicha(h.desk, h.slug, {
       reservationId,
+      guestId,
       data: { ...full, gender: 'NAO_BINARIO' },
     }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ZodError);
     expect((error as ZodError).issues.map((i) => i.path)).toEqual([['data', 'gender']]);
 
-    await saveFicha(h.desk, h.slug, { reservationId, data: full });
+    await saveFicha(h.desk, h.slug, { reservationId, guestId, data: full });
     // Uma ficha com código que não existe mais (o motivo `OUTRO` da 5A não tem equivalente).
     await owner.query(`update reservation set travel_reason = 'OUTRO' where id = $1`, [
       reservationId,
     ]);
-    const view = await getFicha(h.desk, h.slug, code);
+    const view = await primaryFicha(h, code);
     expect(view.status).toEqual({
       complete: false,
       missing: ['Motivo da viagem'],
@@ -408,16 +418,20 @@ describe('ficha do hóspede', () => {
   it('a Limpeza não lê nem grava a ficha; dado inválido é recusado; outro hotel: 404', async () => {
     const h = await hotel('deny');
     const other = await hotel('other');
-    const { reservationId, code } = await reservation(h);
+    const { reservationId, guestId, code } = await reservation(h);
     await expect(getFicha(h.cleaning, h.slug, code)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(
-      saveFicha(h.cleaning, h.slug, { reservationId, data: full }),
+      saveFicha(h.cleaning, h.slug, { reservationId, guestId, data: full }),
     ).rejects.toBeInstanceOf(ForbiddenError);
     await expect(
-      saveFicha(h.desk, h.slug, { reservationId, data: { ...full, cpf: '111.111.111-11' } }),
+      saveFicha(h.desk, h.slug, {
+        reservationId,
+        guestId,
+        data: { ...full, cpf: '111.111.111-11' },
+      }),
     ).rejects.toBeInstanceOf(ZodError);
     await expect(
-      saveFicha(other.headers, other.slug, { reservationId, data: full }),
+      saveFicha(other.headers, other.slug, { reservationId, guestId, data: full }),
     ).rejects.toBeInstanceOf(NotFoundError);
     const { rows } = await owner.query<{ n: number }>(
       `select count(*)::int as n from audit_log

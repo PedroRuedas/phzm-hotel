@@ -470,6 +470,34 @@ const CLEARED_GUEST_FIELDS = {
 } as const;
 
 /**
+ * Limpa os dados pessoais de um hóspede: os campos de `CLEARED_GUEST_FIELDS`, os hashes de busca
+ * e a autorização do WhatsApp; troca o nome por "Hóspede anonimizado" e grava `anonymizedAt`.
+ * Hóspede já anonimizado fica como está. Usado pela anonimização (LGPD) e ao remover um
+ * acompanhante da reserva. Não audita: quem chama audita.
+ */
+export async function clearGuestPersonalData(
+  tx: TenantTx,
+  tenantId: string,
+  guestId: string,
+  now: Date,
+): Promise<void> {
+  await tx.guest.updateMany({
+    where: { tenantId, id: guestId, anonymizedAt: null },
+    data: {
+      ...CLEARED_GUEST_FIELDS,
+      cpfLookup: null,
+      passportLookup: null,
+      phoneLookup: null,
+      whatsappOptInAt: null,
+      whatsappOptInVersion: null,
+      whatsappOptInSource: null,
+      name: ANONYMIZED_NAME,
+      anonymizedAt: now,
+    },
+  });
+}
+
+/**
  * Anonimiza o hóspede da reserva e os marcados (`guestIds`). `confirmName` precisa ser o nome
  * do hóspede da reserva (sem caixa, espaços nas pontas não contam). Tudo ou nada.
  */
@@ -515,10 +543,13 @@ export async function anonymizeGuests(
       }
 
       const reservationIds = reservations.map((row) => row.id);
-      const updated = await tx.guest.updateMany({
+      const pending = await tx.guest.findMany({
         where: { tenantId, id: { in: ids }, anonymizedAt: null },
-        data: { ...CLEARED_GUEST_FIELDS, name: ANONYMIZED_NAME, anonymizedAt: now },
+        select: { id: true },
+        orderBy: { id: 'asc' },
       });
+      for (const { id } of pending) await clearGuestPersonalData(tx, tenantId, id, now);
+      const updated = { count: pending.length };
       await tx.reservation.updateMany({
         where: { tenantId, id: { in: reservationIds } },
         // Observações da reserva podem ter dado pessoal; o link público da reserva deixa de valer.

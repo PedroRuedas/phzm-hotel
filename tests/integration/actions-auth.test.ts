@@ -165,6 +165,8 @@ const FRONT_DESK_ALLOWED = new Set([
   'addFolioItemAction',
   'voidFolioItemAction',
   'saveFichaAction',
+  'addCompanionAction',
+  'removeCompanionAction',
   'issuePrecheckinLinkAction',
 ]);
 

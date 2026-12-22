@@ -7,6 +7,11 @@ import { revalidatePath } from 'next/cache';
 import { ZodError } from 'zod';
 
 import { normalizeBrPhone } from '@/lib/phone';
+import {
+  CompanionLimitError,
+  type AddCompanionInput,
+  type RemoveCompanionInput,
+} from '@/modules/guests/companions';
 import { GuestAnonymizedError, type SaveFichaInput } from '@/modules/guests/ficha';
 import {
   BIRTH_AFTER_CHECK_IN,
@@ -71,7 +76,11 @@ function translateFichaError(error: unknown, at: number): ActionFailure {
       return { ok: false, at, error: CHECK_FIELDS, fieldErrors };
     }
   }
-  if (error instanceof GuestAnonymizedError || error instanceof PrecheckinClosedError) {
+  if (
+    error instanceof GuestAnonymizedError ||
+    error instanceof PrecheckinClosedError ||
+    error instanceof CompanionLimitError
+  ) {
     return { ok: false, at, error: error.message };
   }
   return translateDeskError(error, at);
@@ -91,9 +100,8 @@ export async function runFichaAction<T>(
   return result;
 }
 
-/** Lê o formulário da ficha. Telefone digitado no jeito brasileiro vira E.164. */
-export function readFicha(form: FormData): SaveFichaInput {
-  const f = new FormReader(form);
+/** Lê os campos da ficha. Telefone digitado no jeito brasileiro vira E.164. */
+function readFichaData(f: FormReader): Record<string, string | null> {
   const data: Record<string, string | null> = {};
   for (const field of FICHA_FIELDS) data[field] = f.optionalText(field);
   const phone = data.phone;
@@ -107,9 +115,30 @@ export function readFicha(form: FormData): SaveFichaInput {
   for (const secret of ['cpf', 'documentNumber', 'guardianDocument']) {
     if (!data[secret]) delete data[secret];
   }
+  return { ...data, name: data.name ?? '' };
+}
+
+/** Lê o formulário da ficha de um hóspede da reserva. */
+export function readFicha(form: FormData): SaveFichaInput {
+  const f = new FormReader(form);
+  const data = readFichaData(f);
+  f.done();
+  return { reservationId: f.text('reservationId'), guestId: f.text('guestId'), data };
+}
+
+/** Lê o formulário "Adicionar acompanhante": a ficha e o responsável (opcional). */
+export function readAddCompanion(form: FormData): AddCompanionInput {
+  const f = new FormReader(form);
+  const data = readFichaData(f);
   f.done();
   return {
     reservationId: f.text('reservationId'),
-    data: { ...data, name: data.name ?? '' },
+    guardianGuestId: f.optionalText('guardianGuestId'),
+    data,
   };
+}
+
+export function readRemoveCompanion(form: FormData): RemoveCompanionInput {
+  const f = new FormReader(form);
+  return { reservationId: f.text('reservationId'), guestId: f.text('guestId') };
 }

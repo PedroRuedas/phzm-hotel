@@ -2,6 +2,7 @@
 
 import type { ActionResult, ActionState } from '@/lib/action-result';
 import { formatBRL } from '@/lib/money';
+import { addCompanion, removeCompanion } from '@/modules/guests/companions';
 import { saveFicha } from '@/modules/guests/ficha';
 import { issuePrecheckinLink, type PrecheckinLink } from '@/modules/guests/precheckin';
 import { createPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
@@ -20,7 +21,12 @@ import type { Guarded } from '../../_lib/member-action';
 import { FormReader } from '../../_lib/settings-action';
 import { readFolioItem, readVoidFolioItem, runChargeAction } from '../_lib/charge-action';
 import { readReservationId, runDeskAction } from '../_lib/desk-action';
-import { readFicha, runFichaAction } from '../_lib/ficha-action';
+import {
+  readAddCompanion,
+  readFicha,
+  readRemoveCompanion,
+  runFichaAction,
+} from '../_lib/ficha-action';
 import {
   readApproveRefund,
   readRefundCredit,
@@ -170,6 +176,30 @@ export async function saveFichaAction(
     at: result.at,
     message: result.value.fields.length > 0 ? 'Ficha do hóspede salva.' : 'Nada mudou na ficha.',
   };
+}
+
+/** Acompanhante novo com a ficha (`frontdesk.operate`), até o limite de hóspedes da reserva. */
+export async function addCompanionAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runFichaAction(tenantSlug, (h) =>
+    addCompanion(h, tenantSlug, readAddCompanion(form)),
+  );
+  return result.ok ? { ok: true, at: result.at, message: 'Acompanhante adicionado.' } : result;
+}
+
+/** Tira o acompanhante da reserva (só antes de ir ao governo) e limpa os dados dele. */
+export async function removeCompanionAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runFichaAction(tenantSlug, (h) =>
+    removeCompanion(h, tenantSlug, readRemoveCompanion(form)),
+  );
+  return result.ok ? { ok: true, at: result.at, message: 'Acompanhante removido.' } : result;
 }
 
 /** Link do pré-check-in (`frontdesk.operate`). Gerar de novo troca o link: o anterior para de valer. */

@@ -282,14 +282,16 @@ export async function submitPrecheckin(
     if (row.submitted_at) throw new PrecheckinClosedError();
     const reservation = await tx.reservation.findFirst({
       where: { tenantId, id: reservationId },
-      select: { status: true },
+      select: { status: true, guestId: true },
     });
     if (!reservation || CLOSED_STATUSES.has(reservation.status)) throw new NotFoundError();
 
+    // O formulário de hoje é a ficha do principal (os acompanhantes chegam na Tarefa 9b).
     const { guestId, fields } = await writeFicha(
       tx,
       tenantId,
       reservationId,
+      reservation.guestId,
       (checkIn, domains) => completeFichaSchemaFor(domains, checkIn).parse(data),
       // O formulário público começa vazio: contato em branco não apaga o da reserva.
       { keepBlank: ['phone', 'email'] },

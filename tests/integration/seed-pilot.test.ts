@@ -415,6 +415,7 @@ describe('seedPilot no slug canônico com o inventário antigo da demo', () => {
     for (const sql of [
       'delete from room_occupancy where tenant_id = $1 and stay_id in (select id from stay where tenant_id = $1 and reservation_id = $2)',
       'delete from stay where tenant_id = $1 and reservation_id = $2',
+      'delete from reservation_guest where tenant_id = $1 and reservation_id = $2',
       'delete from reservation where tenant_id = $1 and id = $2',
     ]) {
       await owner.query(sql, [tenant.id, mixed.reservationId]);

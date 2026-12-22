@@ -246,6 +246,16 @@ export async function createReservationCore(
     },
     select: { id: true },
   });
+  // O principal também é hóspede da reserva (`reservationGuests`, Fase 5B §5.2.1).
+  await tx.reservationGuest.create({
+    data: {
+      tenantId,
+      reservationId: reservation.id,
+      guestId: guest.id,
+      isPrimary: true,
+      position: 0,
+    },
+  });
 
   // Contrato de `occupy`: a estadia existe antes, com quarto e datas idênticos.
   for (const { stay, quote } of priced) {

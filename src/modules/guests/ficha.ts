@@ -1,11 +1,14 @@
 /**
- * Ficha do hóspede no formato da FNRH, pela recepção (`frontdesk.operate`). As regras puras
- * (formato e completude) ficam em `ficha-rules.ts` e são reexportadas aqui; este arquivo é do
- * servidor: lê e grava no banco e cifra documentos.
+ * Ficha de cada hóspede da reserva no formato da FNRH, pela recepção (`frontdesk.operate`). As
+ * regras puras (formato e completude) ficam em `ficha-rules.ts` e são reexportadas aqui; este
+ * arquivo é do servidor: lê e grava no banco e cifra documentos.
  *
+ * - Hóspedes da reserva só por `reservationGuests` (o principal e os acompanhantes, Fase 5B
+ *   §5.2.1). Motivo da viagem e meio de transporte são da reserva: valem para todos.
  * - CPF, número do documento e documento do responsável são cifrados com `sealSecret` (como o
  *   `cpfEnc` da reserva direta) e nunca voltam inteiros para a tela: o formulário mostra só o
- *   final. Campo de documento em branco mantém o que já está gravado.
+ *   final. Campo de documento em branco mantém o que já está gravado. CPF e passaporte também
+ *   gravam o hash de busca (`cpfLookup`, `passportLookup`), sem o valor em claro.
  * - O audit `guest.ficha_updated` leva só os nomes dos campos que mudaram, nunca valores.
  * - Ficha incompleta não bloqueia nada: `fichaStatus` só avisa.
  */
@@ -18,7 +21,7 @@ import { lockReservation } from '@/modules/reservations/shared';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
-import { openSecret, sealSecret } from '@/server/security/secrets';
+import { lookupHash, openSecret, sealSecret } from '@/server/security/secrets';
 
 import {
   BIRTH_AFTER_CHECK_IN,
@@ -30,6 +33,7 @@ import {
   type FichaStatus,
 } from './ficha-rules';
 import { loadFnrhDomains, type FnrhDomains } from './fnrh-domains';
+import { guestCapacity, reservationGuests, type ReservationGuestRow } from './reservation-guests';
 
 export {
   completeFichaSchemaFor,
@@ -81,10 +85,10 @@ const GUEST_SELECT = {
 
 const RESERVATION_SELECT = {
   id: true,
+  guestId: true,
   createdAt: true,
   travelReason: true,
   transportMode: true,
-  guest: { select: GUEST_SELECT },
   stays: { orderBy: { checkIn: 'asc' }, take: 1, select: { checkIn: true } },
   preCheckins: { take: 1, select: { expiresAt: true, submittedAt: true } },
 } as const;
@@ -121,6 +125,11 @@ const PLAIN_GUEST_FIELDS = [
   'state',
 ] as const;
 
+/** Campos da reserva na ficha (valem para todos os hóspedes dela). */
+const RESERVATION_FIELDS = ['travelReason', 'transportMode'] as const;
+
+type KeepBlankField = (typeof PLAIN_GUEST_FIELDS)[number] | (typeof RESERVATION_FIELDS)[number];
+
 /** Documento cifrado: campo do formulário → coluna. */
 const SEALED_FIELDS = [
   ['cpf', 'cpfEnc'],
@@ -149,11 +158,29 @@ function maskedCpf(sealed: string | null): string | null {
   }
 }
 
-/** Valores para o formulário: texto em claro, documentos só com o final. */
-export interface FichaView {
-  reservationId: string;
-  checkIn: LocalDate;
+function openOrNull(sealed: string | null): string | null {
+  if (!sealed) return null;
+  try {
+    return openSecret(sealed);
+  } catch {
+    return null;
+  }
+}
+
+/** Passaporte para o hash de busca: maiúsculas, sem espaços. */
+export function passportLookupValue(number: string): string {
+  return number.toUpperCase().replace(/\s+/g, '');
+}
+
+/** A ficha de um hóspede: texto em claro, documentos só com o final. */
+export interface GuestFichaView {
+  guestId: string;
+  isPrimary: boolean;
+  /** Responsável que também é hóspede da reserva (menor de idade). */
+  guardianGuestId: string | null;
   anonymized: boolean;
+  /** Já foi ao governo (FNRH): não dá mais para remover da reserva. */
+  sentToFnrh: boolean;
   values: Record<(typeof PLAIN_GUEST_FIELDS)[number], string> & {
     birthDate: string;
     travelReason: string;
@@ -162,13 +189,22 @@ export interface FichaView {
   /** O que já está gravado de cada documento, mascarado (null: nada gravado). */
   documents: { cpf: string | null; documentNumber: string | null; guardianDocument: string | null };
   status: FichaStatus;
+}
+
+export interface FichaView {
+  reservationId: string;
+  checkIn: LocalDate;
+  /** Quantas pessoas a reserva comporta (contando o principal). */
+  capacity: number;
+  /** O principal primeiro, depois os acompanhantes na ordem em que entraram. */
+  guests: GuestFichaView[];
   /** O último link de pré-check-in emitido (o token não volta: só existe no link enviado). */
   precheckin: { expiresAt: Date; submittedAt: Date | null } | null;
   /** As opções oficiais da FNRH para os selects do formulário. */
   domains: FnrhDomains;
 }
 
-/** A ficha do hóspede da reserva `code`, para a tela da recepção. */
+/** As fichas dos hóspedes da reserva `code`, para a tela da recepção. */
 export async function getFicha(
   headers: Headers,
   tenantSlug: string,
@@ -183,37 +219,72 @@ export async function getFicha(
   return withTenant(tenantId, async (tx) => {
     const r = await loadReservation(tx, { tenantId, code });
     const domains = await loadFnrhDomains(tx);
-    const g = r.guest;
-    const status = fichaStatus(g, r, r.checkIn, domains);
-    const values = Object.fromEntries(
-      PLAIN_GUEST_FIELDS.map((field) => [field, g[field] ?? '']),
-    ) as FichaView['values'];
-    values.birthDate = g.birthDate ? fromDbDate(g.birthDate) : '';
-    values.travelReason = r.travelReason ?? '';
-    values.transportMode = r.transportMode ?? '';
-    // Código que o governo não aceita mais: o select aparece vazio, com a dica (§5.4.3).
-    for (const field of status.stale) values[field] = '';
+    const rows = await reservationGuests(tx, tenantId, r.id);
+    const guests = await tx.guest.findMany({
+      where: { tenantId, id: { in: rows.map((row) => row.guestId) } },
+      select: GUEST_SELECT,
+    });
+    const byId = new Map(guests.map((g) => [g.id, g]));
+    const sent = await tx.fnrhSubmission.findMany({
+      where: { tenantId, reservationId: r.id, status: 'SENT', guestId: { not: null } },
+      select: { guestId: true },
+    });
+    const sentIds = new Set(sent.map((s) => s.guestId));
+
+    const views = rows.flatMap((row): GuestFichaView[] => {
+      const g = byId.get(row.guestId);
+      if (!g) return [];
+      const status = fichaStatus(
+        { ...g, guardianGuestId: row.guardianGuestId },
+        r,
+        r.checkIn,
+        domains,
+      );
+      const values = Object.fromEntries(
+        PLAIN_GUEST_FIELDS.map((field) => [field, g[field] ?? '']),
+      ) as GuestFichaView['values'];
+      values.birthDate = g.birthDate ? fromDbDate(g.birthDate) : '';
+      values.travelReason = r.travelReason ?? '';
+      values.transportMode = r.transportMode ?? '';
+      // Código que o governo não aceita mais: o select aparece vazio, com a dica (§5.4.3).
+      for (const field of status.stale) values[field] = '';
+      return [
+        {
+          guestId: g.id,
+          isPrimary: row.isPrimary,
+          guardianGuestId: row.guardianGuestId,
+          anonymized: g.anonymizedAt !== null,
+          sentToFnrh: row.fnrhHospedeId !== null || sentIds.has(g.id),
+          values,
+          documents: {
+            cpf: maskedCpf(g.cpfEnc),
+            documentNumber: tail(g.documentNumberEnc),
+            guardianDocument: tail(g.guardianDocumentEnc),
+          },
+          status,
+        },
+      ];
+    });
     return {
       reservationId: r.id,
       checkIn: r.checkIn,
-      anonymized: g.anonymizedAt !== null,
-      values,
-      documents: {
-        cpf: maskedCpf(g.cpfEnc),
-        documentNumber: tail(g.documentNumberEnc),
-        guardianDocument: tail(g.guardianDocumentEnc),
-      },
-      status,
+      capacity: await guestCapacity(tx, tenantId, r.id),
+      guests: views,
       precheckin: r.preCheckins[0] ?? null,
       domains,
     };
   });
 }
 
-const saveInput = z.object({ reservationId: z.uuid(), data: z.record(z.string(), z.unknown()) });
+const saveInput = z.object({
+  reservationId: z.uuid(),
+  guestId: z.uuid(),
+  data: z.record(z.string(), z.unknown()),
+});
 
 export interface SaveFichaInput {
   reservationId: string;
+  guestId: string;
   /** Validado no serviço com as opções oficiais em vigor (`fichaSchemaFor`). */
   data: Record<string, unknown>;
 }
@@ -227,23 +298,36 @@ function sameSecret(sealed: string | null, plain: string): boolean {
   }
 }
 
+export interface WriteFichaOptions {
+  /** Campos que, em branco, mantêm o gravado (documentos já fazem isso sempre). */
+  keepBlank?: readonly KeepBlankField[];
+  /** Só preenche o que hoje está vazio (pré-check-in que casou com um hóspede, gov.br). */
+  onlyEmpty?: boolean;
+}
+
 /**
- * Grava a ficha do hóspede principal da reserva, dentro da transação de quem chama (a recepção
- * em `saveFicha` e o hóspede em `submitPrecheckin`). `parse` recebe a chegada e os domínios
- * oficiais e devolve os dados validados (cada chamador tem a sua regra: formato só, ou ficha completa). Campos em
- * branco ficam vazios, menos os documentos: em branco mantém o já gravado. `keepBlank` estende
- * isso a outros campos (o pré-check-in mantém o telefone e o e-mail da reserva). Não audita:
- * devolve o hóspede e os campos que mudaram (vazio: nada gravado) para o chamador auditar.
+ * Grava a ficha do hóspede `guestId` da reserva, dentro da transação de quem chama (a recepção
+ * em `saveFicha`, os acompanhantes e o hóspede em `submitPrecheckin`). O hóspede precisa ser da
+ * reserva (`reservationGuests`), senão 404. `parse` recebe a chegada e os domínios oficiais e
+ * devolve os dados validados (cada chamador tem a sua regra: formato só, ou ficha completa).
+ * Campos em branco ficam vazios, menos os documentos: em branco mantém o já gravado.
+ * `keepBlank` estende isso a outros campos (o pré-check-in mantém o telefone e o e-mail da
+ * reserva). Não audita: devolve o hóspede e os campos que mudaram (vazio: nada gravado) para o
+ * chamador auditar.
  */
 export async function writeFicha(
   tx: TenantTx,
   tenantId: string,
   reservationId: string,
+  guestId: string,
   parse: (checkIn: LocalDate, domains: FnrhDomains) => FichaData,
-  { keepBlank = [] }: { keepBlank?: readonly (typeof PLAIN_GUEST_FIELDS)[number][] } = {},
+  { keepBlank = [], onlyEmpty = false }: WriteFichaOptions = {},
 ): Promise<{ guestId: string; fields: string[] }> {
   const r = await loadReservation(tx, { tenantId, id: reservationId });
-  const g = r.guest;
+  const rows = await reservationGuests(tx, tenantId, reservationId);
+  if (!rows.some((row) => row.guestId === guestId)) throw new NotFoundError();
+  const g = await tx.guest.findFirst({ where: { tenantId, id: guestId }, select: GUEST_SELECT });
+  if (!g) throw new NotFoundError();
   if (g.anonymizedAt) throw new GuestAnonymizedError();
   const data = parse(r.checkIn, await loadFnrhDomains(tx));
   if (birthAfterCheckIn(data.birthDate, r.checkIn)) {
@@ -252,7 +336,11 @@ export async function writeFicha(
     ]);
   }
   // Trocar o tipo e manter o número antigo deixaria um documento que não existe.
-  if (data.documentType && data.documentType !== g.documentType && !data.documentNumber) {
+  const typeChanges =
+    Boolean(data.documentType) &&
+    data.documentType !== g.documentType &&
+    !(onlyEmpty && g.documentType);
+  if (typeChanges && !data.documentNumber) {
     throw new ZodError([
       { code: 'custom', path: ['data', 'documentNumber'], message: NEW_DOCUMENT_NUMBER, input: '' },
     ]);
@@ -261,9 +349,11 @@ export async function writeFicha(
   const fields: string[] = [];
   const guestData: Record<string, string | Date | null> = {};
   for (const field of PLAIN_GUEST_FIELDS) {
+    const current = g[field] ?? null;
+    if (onlyEmpty && current !== null) continue;
     const next = (data[field] ?? null) as string | null;
     if (next === null && keepBlank.includes(field)) continue;
-    if (next !== (g[field] ?? null)) {
+    if (next !== current) {
       guestData[field] = next;
       fields.push(field);
     }
@@ -274,21 +364,39 @@ export async function writeFicha(
     guestData.nationalityType = country ? (country === 'BR' ? 'BRASILEIRO' : 'ESTRANGEIRO') : null;
   }
   const birth = data.birthDate ?? null;
-  if (birth !== (g.birthDate ? fromDbDate(g.birthDate) : null)) {
+  const currentBirth = g.birthDate ? fromDbDate(g.birthDate) : null;
+  if (!(onlyEmpty && currentBirth !== null) && birth !== currentBirth) {
     guestData.birthDate = birth ? toDbDate(parseLocalDate(birth)) : null;
     fields.push('birthDate');
   }
+  const written: Partial<Record<(typeof SEALED_FIELDS)[number][0], string>> = {};
   for (const [field, column] of SEALED_FIELDS) {
     const plain = data[field];
     if (!plain || sameSecret(g[column], plain)) continue;
+    if (onlyEmpty && g[column]) continue;
     guestData[column] = sealSecret(plain);
+    written[field] = plain;
     fields.push(field);
+  }
+  // Hashes de busca: CPF (só dígitos depois do parse) e passaporte (maiúsculas, sem espaços).
+  if (written.cpf) guestData.cpfLookup = lookupHash(written.cpf);
+  if (written.documentNumber !== undefined || guestData.documentType !== undefined) {
+    const type =
+      guestData.documentType !== undefined
+        ? (guestData.documentType as string | null)
+        : g.documentType;
+    const number = written.documentNumber ?? openOrNull(g.documentNumberEnc);
+    guestData.passportLookup =
+      type === 'PASSAPORTE' && number ? lookupHash(passportLookupValue(number)) : null;
   }
 
   const reservationData: Record<string, string | null> = {};
-  for (const field of ['travelReason', 'transportMode'] as const) {
+  for (const field of RESERVATION_FIELDS) {
+    const current = r[field];
+    if (onlyEmpty && current !== null) continue;
     const next = data[field] ?? null;
-    if (next !== r[field]) {
+    if (next === null && keepBlank.includes(field)) continue;
+    if (next !== current) {
       reservationData[field] = next;
       fields.push(field);
     }
@@ -311,26 +419,45 @@ export async function writeFicha(
   return { guestId: g.id, fields };
 }
 
+/** O id do hóspede principal entre os hóspedes da reserva. */
+export function primaryOf(rows: readonly ReservationGuestRow[]): string | null {
+  return rows.find((row) => row.isPrimary)?.guestId ?? null;
+}
+
 /**
- * A recepção grava a ficha (`frontdesk.operate`). Devolve os campos que mudaram (vazio: nada
- * gravado, nada auditado).
+ * A recepção grava a ficha de um hóspede da reserva (`frontdesk.operate`; passa com o hotel
+ * suspenso, como os documentos e a FNRH). Devolve os campos que mudaram (vazio: nada gravado,
+ * nada auditado).
  */
 export async function saveFicha(
   headers: Headers,
   tenantSlug: string,
   rawInput: SaveFichaInput,
 ): Promise<{ fields: string[] }> {
-  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate');
-  const { reservationId, data } = saveInput.parse(rawInput);
+  const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate', {
+    allowWhenSuspended: true,
+  });
+  const parsed = saveInput.safeParse(rawInput);
+  // Ids malformados: 404, como hóspede de outra reserva. Dados inválidos: erro por campo.
+  if (!parsed.success) {
+    if (parsed.error.issues.some((i) => i.path[0] !== 'data')) throw new NotFoundError();
+    throw parsed.error;
+  }
+  const { reservationId, guestId, data } = parsed.data;
   return withTenant(tenantId, async (tx) => {
     // A mesma trava da anonimização (LGPD): as duas se enfileiram, nunca se cruzam.
     await lockReservation(tx, tenantId, reservationId);
-    const { guestId, fields } = await writeFicha(
+    const rows = await reservationGuests(tx, tenantId, reservationId);
+    const isPrimary = primaryOf(rows) === guestId;
+    const { fields } = await writeFicha(
       tx,
       tenantId,
       reservationId,
+      guestId,
       // Erros no caminho ['data', campo], como a action espera.
       (_checkIn, domains) => z.object({ data: fichaSchemaFor(domains) }).parse({ data }).data,
+      // Acompanhante com motivo ou transporte em branco não apaga os da reserva.
+      { keepBlank: isPrimary ? [] : RESERVATION_FIELDS },
     );
     if (fields.length === 0) return { fields };
     await recordAudit(tx, {
