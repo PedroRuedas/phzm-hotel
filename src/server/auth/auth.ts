@@ -11,7 +11,9 @@ import { db } from '@/server/db/client';
 import { getEmailSender } from '@/server/email/email';
 
 import { ac, organizationRoles } from './access-control';
+import { auditPasswordReset } from './password-reset-audit';
 import type { Role } from './permissions';
+import { buildResetPasswordEmail } from './reset-password-email';
 
 export const MIN_PASSWORD_LENGTH = 10;
 
@@ -27,6 +29,24 @@ function createAuth() {
       enabled: true,
       minPasswordLength: MIN_PASSWORD_LENGTH,
       autoSignIn: false,
+      // Redefinição só pelas Server Actions de /esqueci-senha e /redefinir-senha: o HTTP do
+      // Better Auth para isso segue 404 (allowlist). O link sai do token, não da `url` dele.
+      resetPasswordTokenExpiresIn: 60 * 60,
+      revokeSessionsOnPasswordReset: true,
+      async sendResetPassword({ user, token }) {
+        await auditPasswordReset(user.id, 'auth.password_reset_requested');
+        await getEmailSender().send(
+          buildResetPasswordEmail({
+            to: user.email,
+            appUrl: env.APP_URL,
+            token,
+            replyTo: env.EMAIL_REPLY_TO,
+          }),
+        );
+      },
+      async onPasswordReset({ user }) {
+        await auditPasswordReset(user.id, 'auth.password_reset_completed');
+      },
     },
     // Organizations só nascem em registerHotel (com Tenant), nunca pela HTTP.
     // Convites e mudanças de membro só passam por wrappers auditados no servidor
