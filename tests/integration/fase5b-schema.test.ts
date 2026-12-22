@@ -568,7 +568,10 @@ describe('Fase 5B: migração aplicada por um dono sem superuser', () => {
     await admin.end();
   });
 
-  it('cria o principal, troca os códigos e preenche país e issued_at', async () => {
+  it('cria o principal, troca os códigos, preenche país e issued_at e as funções veem as mensagens', async () => {
+    const wamid = `wamid.${randomUUID()}`;
+    const toLookup = `hash-${randomUUID()}`;
+    let inbound: { tenant_id: string; guest_id: string } | undefined;
     const folders = readdirSync(MIGRATIONS_DIR)
       .filter((d) => /^\d+_/.test(d))
       .sort();
@@ -619,8 +622,68 @@ describe('Fase 5B: migração aplicada por um dono sem superuser', () => {
       await mig.query('commit');
 
       await mig.query(fase5bSql());
+
+      // Mensagens de WhatsApp ao mesmo número em dois hotéis, gravadas como o dono no contexto de
+      // cada hotel. As funções SECURITY DEFINER depois rodam como esse dono, sem contexto: só as
+      // policies owner_message_* deixam elas verem e cancelarem essas linhas.
+      const otherTenantId = randomUUID();
+      const otherGuestId = randomUUID();
+      await mig.query('begin');
+      await mig.query(`select set_config('app.tenant_id', $1, true)`, [otherTenantId]);
+      await mig.query(
+        `insert into organization (id, name, slug, created_at) values ($1, 'Outro', $2, now())`,
+        [otherTenantId, `mig2-${suffix}`],
+      );
+      await mig.query(
+        `insert into tenant (id, slug, name, trial_ends_at) values ($1, $2, 'Outro', now() + interval '30 days')`,
+        [otherTenantId, `mig2-${suffix}`],
+      );
+      await mig.query(`insert into guest (id, tenant_id, name) values ($1, $2, 'Bia')`, [
+        otherGuestId,
+        otherTenantId,
+      ]);
+      await mig.query('commit');
+
+      const insertMessage = async (
+        tid: string,
+        gid: string,
+        providerId: string | null,
+        createdAt: string,
+      ) => {
+        await mig.query('begin');
+        await mig.query(`select set_config('app.tenant_id', $1, true)`, [tid]);
+        await mig.query(
+          `insert into message_log (id, tenant_id, guest_id, channel, template, status, idempotency_key,
+                                    to_lookup, provider_message_id, created_at)
+           values (gen_random_uuid(), $1, $2, 'WHATSAPP', 't', 'QUEUED', $3, $4, $5, $6)`,
+          [tid, gid, `k-${randomUUID()}`, toLookup, providerId, createdAt],
+        );
+        await mig.query('commit');
+      };
+      await insertMessage(tenantId, guestId, wamid, '2026-12-01T12:00:00Z');
+      await insertMessage(otherTenantId, otherGuestId, null, '2026-12-02T12:00:00Z');
+      inbound = { tenant_id: otherTenantId, guest_id: otherGuestId };
     } finally {
       await mig.end();
+    }
+
+    // O papel da aplicação, no banco descartável e sem contexto de hotel, só pelas funções.
+    const appUrlForDb = new URL(appUrl());
+    appUrlForDb.pathname = `/${database}`;
+    const web = new pg.Client({ connectionString: appUrlForDb.toString() });
+    await web.connect();
+    try {
+      const direct = await web.query('select 1 from message_log');
+      expect(direct.rowCount).toBe(0);
+      const lookup = await web.query('select * from public.message_log_lookup($1)', [wamid]);
+      expect(lookup.rows).toHaveLength(1);
+      const inb = await web.query('select * from public.whatsapp_inbound_lookup($1)', [toLookup]);
+      expect(inb.rows).toEqual([inbound]);
+      await web.query('select public.whatsapp_suppress($1)', [toLookup]);
+      const sup = await web.query('select public.whatsapp_is_suppressed($1) as s', [toLookup]);
+      expect(sup.rows[0].s).toBe(true);
+    } finally {
+      await web.end();
     }
 
     const check = new pg.Client({ connectionString: urlFor(null) });
@@ -640,6 +703,11 @@ describe('Fase 5B: migração aplicada por um dono sem superuser', () => {
           where relname in ('guest','reservation','pre_checkin') order by relname`,
       );
       expect(force.rows.every((x) => x.relforcerowsecurity)).toBe(true);
+      const statuses = await check.query<{ status: string }>(
+        'select status from message_log where to_lookup = $1',
+        [toLookup],
+      );
+      expect(statuses.rows.map((x) => x.status)).toEqual(['CANCELLED', 'CANCELLED']);
     } finally {
       await check.end();
     }
