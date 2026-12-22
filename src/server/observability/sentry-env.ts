@@ -10,7 +10,8 @@ function value(raw: string | undefined): string | undefined {
  *
  * - `environment`: `APP_ENV` (VM Oracle) → `RAILWAY_ENVIRONMENT_NAME` → `NODE_ENV`;
  * - `release`: `SENTRY_RELEASE` (gravado na imagem pelo `ARG GIT_SHA`) → `RAILWAY_GIT_COMMIT_SHA`.
- *   `'unknown'` é o padrão do build sem `GIT_SHA` e vira `undefined`.
+ *   `'unknown'` é o padrão do build sem `GIT_SHA` (o Railway monta pelo mesmo Dockerfile sem
+ *   passá-lo) e conta como ausente, então a volta para `RAILWAY_GIT_COMMIT_SHA` acontece.
  */
 export function sentryRuntimeOptions(env: NodeJS.ProcessEnv): {
   environment: string | undefined;
@@ -18,6 +19,8 @@ export function sentryRuntimeOptions(env: NodeJS.ProcessEnv): {
 } {
   const environment =
     value(env.APP_ENV) ?? value(env.RAILWAY_ENVIRONMENT_NAME) ?? value(env.NODE_ENV);
-  const release = value(env.SENTRY_RELEASE) ?? value(env.RAILWAY_GIT_COMMIT_SHA);
-  return { environment, release: release === 'unknown' ? undefined : release };
+  const sentryRelease = value(env.SENTRY_RELEASE);
+  const release =
+    (sentryRelease === 'unknown' ? undefined : sentryRelease) ?? value(env.RAILWAY_GIT_COMMIT_SHA);
+  return { environment, release };
 }

@@ -35,6 +35,13 @@ describe('sentryRuntimeOptions', () => {
     expect(sentryRuntimeOptions(env({ SENTRY_RELEASE: 'unknown' })).release).toBeUndefined();
   });
 
+  it("SENTRY_RELEASE 'unknown' volta para RAILWAY_GIT_COMMIT_SHA (imagem montada no Railway)", () => {
+    expect(
+      sentryRuntimeOptions(env({ SENTRY_RELEASE: 'unknown', RAILWAY_GIT_COMMIT_SHA: 'zzz' }))
+        .release,
+    ).toBe('zzz');
+  });
+
   it('valores em branco contam como ausentes', () => {
     const options = sentryRuntimeOptions(
       env({ APP_ENV: ' ', SENTRY_RELEASE: '', NODE_ENV: 'production' }),
