@@ -2,6 +2,7 @@
 # Deploy automático do piloto (cron a cada 5 minutos). Busca a `main` do GitHub e, se ela mudou
 # e o CI daquele commit passou, faz backup do banco, atualiza o código e reconstrói a stack.
 # Se o site não voltar saudável, volta para o commit anterior. Log: /opt/phzm/deploy.log.
+# O commit vai para a imagem (GIT_SHA → `release` do Sentry) só no `up --build`.
 # Nada de segredo aqui: o repositório é público e o .env (git-ignored) fica intocado.
 set -euo pipefail
 
@@ -44,7 +45,7 @@ healthy() {
   return 1
 }
 
-if $compose up -d --build --remove-orphans && healthy; then
+if GIT_SHA="$(git rev-parse HEAD)" $compose up -d --build --remove-orphans && healthy; then
   log "ok ${target:0:7}"
   docker image prune -f >/dev/null
   docker builder prune -f --filter until=72h >/dev/null
@@ -52,7 +53,7 @@ else
   log "FALHOU ${target:0:7}; voltando para ${current:0:7}"
   echo "$target" > "$app/deploy-failed"
   git reset -q --hard "$current"
-  $compose up -d --build --remove-orphans
+  GIT_SHA="$(git rev-parse HEAD)" $compose up -d --build --remove-orphans
   healthy && log "voltou para ${current:0:7}" || log "ATENÇÃO: site fora do ar após voltar"
   exit 1
 fi

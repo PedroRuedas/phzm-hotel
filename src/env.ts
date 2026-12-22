@@ -22,6 +22,10 @@ const envObject = z.object({
   PAYMENTS_ENCRYPTION_KEY: z.string().min(1).optional(),
   // Fase 4 (iCal): '1' libera http e loopback no download de calendários. Só E2E e dev.
   ICAL_ALLOW_INSECURE: z.string().min(1).optional(),
+  // Fase 6B (Sentry): ambiente (`production` na VM) e commit da imagem. O Sentry lê direto do
+  // ambiente (sentry-env.ts); aqui só documenta e valida o formato.
+  APP_ENV: z.string().min(1).optional(),
+  SENTRY_RELEASE: z.string().min(1).optional(),
 });
 
 const envSchema = envObject.superRefine((env, ctx) => {

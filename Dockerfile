@@ -56,6 +56,10 @@ USER node
 
 # ───────────── worker: pg-boss, jobs e heartbeat (não escuta porta) ─────────────
 FROM runtime AS worker
+# Commit da imagem para o `release` do Sentry. No fim do estágio: no `runtime`, o ARG mudaria a
+# cada commit e refaria a cópia do node_modules em todo deploy.
+ARG GIT_SHA=unknown
+ENV SENTRY_RELEASE=$GIT_SHA
 CMD ["node", "dist/worker.js"]
 
 # ───────────── web: Next.js. É o último estágio, então é o alvo padrão ─────────────
@@ -66,6 +70,10 @@ COPY --from=build --chown=node:node /app/next.config.ts ./next.config.ts
 COPY --from=build --chown=node:node /app/tsconfig.json ./tsconfig.json
 ENV PORT=3000
 EXPOSE 3000
+# Commit da imagem para o `release` do Sentry. No fim do estágio: no `runtime`, o ARG mudaria a
+# cada commit e refaria a cópia do node_modules em todo deploy.
+ARG GIT_SHA=unknown
+ENV SENTRY_RELEASE=$GIT_SHA
 # Equivale a `pnpm start` (next start), sem depender do corepack em tempo de execução.
 # O Next lê a PORT e escuta em 0.0.0.0.
 CMD ["node_modules/.bin/next", "start"]
