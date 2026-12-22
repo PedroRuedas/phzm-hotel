@@ -57,6 +57,9 @@ export default defineConfig({
       // precedência: uma chave no `.env` mandaria e-mail de verdade no E2E.
       EMAIL_CONSOLE: '1',
       RESEND_API_KEY: '',
+      // Versão `e2e` dos termos, vigente desde ontem (vale porque o APP_URL é local): o reaceite
+      // é testado sem depender da data real.
+      TERMS_E2E_VERSION: '1',
     },
   },
 });

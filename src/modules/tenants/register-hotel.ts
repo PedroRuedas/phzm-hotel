@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { recordAudit } from '@/modules/audit/audit';
 import { TRIAL_DAYS } from '@/modules/billing/plans';
-import { TERMS_VERSION } from '@/modules/billing/terms';
+import { currentTermsVersion, upcomingTermsVersion } from '@/modules/billing/terms';
 import { getAuth } from '@/server/auth/auth';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
@@ -88,6 +88,12 @@ export async function registerHotel(
     orgId = org.id;
 
     const trialEndsAt = new Date(now.getTime() + TRIAL_DAYS * DAY_MS);
+    // Durante um aviso prévio (há versão próxima), o cadastro aceita as duas: quem se cadastra no
+    // meio do aviso não é levado ao reaceite logo depois (spec §5.8).
+    const current = currentTermsVersion(now);
+    const upcoming = upcomingTermsVersion(now);
+    const accepted = upcoming ? [current, upcoming] : [current];
+    const termsVersion = (upcoming ?? current).version;
     // A auditoria entra na mesma transação do tenant: ou grava os dois, ou nenhum.
     await withTenant(org.id, async (tx) => {
       await tx.tenant.create({
@@ -107,9 +113,18 @@ export async function registerHotel(
           tenantId: org.id,
           plan: 'POUSADA',
           billingCycle: 'MONTHLY',
-          termsVersion: TERMS_VERSION,
+          termsVersion,
           termsAcceptedAt: now,
         },
+      });
+      await tx.termsAcceptance.createMany({
+        data: accepted.map((entry) => ({
+          tenantId: org.id,
+          userId: signUp.user.id,
+          version: entry.version,
+          source: 'SIGNUP' as const,
+          acceptedAt: now,
+        })),
       });
       await recordAudit(tx, {
         actorUserId: signUp.user.id,
@@ -123,7 +138,7 @@ export async function registerHotel(
         action: 'tenant.terms_accepted',
         entity: 'tenant',
         entityId: org.id,
-        metadata: { termsVersion: TERMS_VERSION },
+        metadata: { termsVersion, source: 'SIGNUP' },
       });
     });
     return { userId, tenantId: org.id, slug };

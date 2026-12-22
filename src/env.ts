@@ -14,6 +14,8 @@ const envObject = z.object({
   EMAIL_REPLY_TO: z.email().optional(),
   // Fase 6B: '1' permite o console com NODE_ENV=production só com APP_URL local (o E2E).
   EMAIL_CONSOLE: z.enum(['1']).optional(),
+  // Fase 6B: '1' acrescenta a versão `e2e` dos termos, vigente desde ontem. Só com APP_URL local.
+  TERMS_E2E_VERSION: z.enum(['1']).optional(),
   // Cadastros por IP por hora. Só os testes e2e sobem (todos vêm do mesmo IP).
   SIGNUP_LIMIT_PER_HOUR: z.coerce.number().int().positive().default(5),
   // Mercado Pago (Fase 3B). Sem MP_CLIENT_ID o app se comporta como na Fase 3A.
