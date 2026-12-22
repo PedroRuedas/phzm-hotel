@@ -479,6 +479,22 @@ estiver aprovado, confirme o pagamento manual em `/admin/assinaturas`.
 Depois do primeiro deploy, confirme `https://<seu-domínio>/api/health`: responde 200 com o banco no
 ar (mesmo com o worker `stale`, para o deploy não oscilar) e 503 com o banco fora.
 
+## Piloto no servidor próprio (Oracle Cloud)
+
+O piloto roda em https://phzm.com.br numa VM Always Free da Oracle (Ampere, Ubuntu 24.04), com os
+arquivos de `deploy/oracle/`: `docker-compose.yml` (Postgres 17, `release` com as migrações e o
+login `phzm_web`, worker, web e Caddy com HTTPS automático), `Caddyfile` e `backup.sh` (pg_dump
+diário às 03:30 em `/opt/phzm/backups`, 14 dias). O DNS fica na Cloudflare em "DNS only".
+
+- **Segredos:** `/opt/phzm/deploy/oracle/.env` (modo 600), gerado no próprio servidor e nunca no
+  git. Guarde uma cópia num gerenciador de senhas: ele tem a `PAYMENTS_ENCRYPTION_KEY`.
+- **Trocar um segredo** sem ele aparecer na tela: copie o valor e rode no PowerShell
+  `Get-Clipboard | ssh -i ~/.ssh/phzm_oracle ubuntu@<ip> /opt/phzm/deploy/oracle/set-secret.sh NOME`.
+  O script grava no `.env` e reinicia web e worker.
+- **Atualizar o código:** leve o código da `main` para `/opt/phzm` (por exemplo
+  `git archive origin/main | ssh … "tar -x -C /opt/phzm"`) e rode
+  `cd /opt/phzm/deploy/oracle && docker compose up -d --build`. O build roda no servidor.
+
 ## Fases do roadmap
 
 A `main` é a versão oficial: todo trabalho parte dela e volta para ela. O fluxo está em `AGENTS.md`.
