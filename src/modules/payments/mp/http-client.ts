@@ -143,7 +143,15 @@ const authorizedPaymentSchema = z
     debitDate: raw.debit_date,
   }));
 
-const authorizedPaymentSearchSchema = z.object({ results: z.array(authorizedPaymentSchema) });
+const authorizedPaymentSearchSchema = z.object({
+  paging: z.object({ total: z.number().int().nonnegative() }).nullish(),
+  results: z.array(authorizedPaymentSchema),
+});
+
+/** Cobranças pedidas por página na busca do preapproval (o MP pode devolver menos). */
+const SEARCH_PAGE_LIMIT = 50;
+/** Teto de páginas da busca: um `paging.total` errado do MP não prende a varredura. */
+const SEARCH_MAX_PAGES = 20;
 
 /**
  * Cliente `fetch` fino do Mercado Pago. Nunca registra token nem corpo de resposta: a mensagem
@@ -332,10 +340,22 @@ export class HttpMpClient implements MpClient {
     accessToken: string,
     preapprovalId: string,
   ): Promise<AuthorizedPayment[]> {
-    const query = new URLSearchParams({ preapproval_id: preapprovalId });
-    const raw = await this.call('GET', `/authorized_payments/search?${query.toString()}`, {
-      token: accessToken,
-    });
-    return authorizedPaymentSearchSchema.parse(raw).results;
+    // Paginada: a primeira página sozinha deixa de fora as cobranças mais novas de um
+    // preapproval com anos de uso. O offset avança pelo que veio (o MP pode limitar a página).
+    const all: AuthorizedPayment[] = [];
+    for (let page = 0; page < SEARCH_MAX_PAGES; page += 1) {
+      const query = new URLSearchParams({
+        preapproval_id: preapprovalId,
+        offset: String(all.length),
+        limit: String(SEARCH_PAGE_LIMIT),
+      });
+      const raw = await this.call('GET', `/authorized_payments/search?${query.toString()}`, {
+        token: accessToken,
+      });
+      const { paging, results } = authorizedPaymentSearchSchema.parse(raw);
+      all.push(...results);
+      if (results.length === 0 || !paging || all.length >= paging.total) break;
+    }
+    return all;
   }
 }

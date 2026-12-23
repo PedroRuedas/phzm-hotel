@@ -6,6 +6,8 @@ import { HttpMpClient } from '@/modules/payments/mp/http-client';
 
 import authorizedPaymentRaw from './fixtures/mp-preapproval-authorized-payment.json';
 import authorizedPaymentsSearch from './fixtures/mp-preapproval-authorized-payments-search.json';
+import searchPage1 from './fixtures/mp-preapproval-authorized-payments-search-page1.json';
+import searchPage2 from './fixtures/mp-preapproval-authorized-payments-search-page2.json';
 import preapprovalCreated from './fixtures/mp-preapproval-created.json';
 
 type Call = { url: string; init: RequestInit & { headers: Record<string, string> } };
@@ -400,11 +402,43 @@ describe('HttpMpClient: preapproval (assinatura no cartão)', () => {
     responder = () => json(authorizedPaymentsSearch);
     const list = await client.searchAuthorizedPayments(TOKEN, 'pa 1');
     expect(calls[0]!.url).toBe(
-      'https://api.mercadopago.com/authorized_payments/search?preapproval_id=pa+1',
+      'https://api.mercadopago.com/authorized_payments/search?preapproval_id=pa+1&offset=0&limit=50',
     );
+    expect(calls).toHaveLength(1);
     expect(list.map((a) => [a.id, a.status, a.paymentId])).toEqual([
       ['6114264375', 'processed', '1311234567'],
       ['6114264399', 'scheduled', null],
     ]);
+  });
+
+  it('searchAuthorizedPayments pagina até paging.total, avançando pelo que veio', async () => {
+    // O MP pode devolver menos que o `limit` pedido: o offset avança pelo tamanho da página.
+    responder = ({ url }) => json(url.includes('offset=0') ? searchPage1 : searchPage2);
+    const list = await client.searchAuthorizedPayments(TOKEN, 'pa1');
+    expect(calls.map((c) => c.url)).toEqual([
+      'https://api.mercadopago.com/authorized_payments/search?preapproval_id=pa1&offset=0&limit=50',
+      'https://api.mercadopago.com/authorized_payments/search?preapproval_id=pa1&offset=2&limit=50',
+    ]);
+    expect(list.map((a) => a.id)).toEqual(['7114264301', '7114264302', '7114264303']);
+    expectNoCardKeys(list);
+  });
+
+  it('searchAuthorizedPayments para numa página vazia e no teto de páginas', async () => {
+    responder = () => json({ paging: { offset: 0, limit: 50, total: 10 }, results: [] });
+    await expect(client.searchAuthorizedPayments(TOKEN, 'pa1')).resolves.toEqual([]);
+    expect(calls).toHaveLength(1);
+
+    // `total` absurdo: o teto de segurança corta o laço.
+    calls = [];
+    responder = ({ url }) => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      return json({
+        paging: { offset, limit: 1, total: 1_000_000 },
+        results: [{ ...searchPage2.results[0], id: 8_000_000_000 + offset }],
+      });
+    };
+    const list = await client.searchAuthorizedPayments(TOKEN, 'pa1');
+    expect(calls).toHaveLength(20);
+    expect(list).toHaveLength(20);
   });
 });

@@ -36,6 +36,8 @@ export class FakeMp implements MpClient {
   sellerUserId = '900100';
   sellerNickname: string | null = 'HOTEL_TESTE';
   liveMode = false;
+  /** Cobranças por página na busca do preapproval (o MP devolve 20 por padrão). */
+  searchPageSize = 20;
 
   /**
    * `idBase`: primeiro id menos um. Os ids do pagamento da assinatura são únicos no banco
@@ -290,8 +292,19 @@ export class FakeMp implements MpClient {
     accessToken: string,
     preapprovalId: string,
   ): Promise<AuthorizedPayment[]> {
-    this.record('searchAuthorizedPayments', accessToken, preapprovalId);
-    return [...this.authorizedPayments.values()].filter((a) => a.preapprovalId === preapprovalId);
+    // Como o cliente HTTP: página a página até o total, uma chamada registrada por página.
+    const matching = [...this.authorizedPayments.values()].filter(
+      (a) => a.preapprovalId === preapprovalId,
+    );
+    const all: AuthorizedPayment[] = [];
+    do {
+      this.record('searchAuthorizedPayments', accessToken, preapprovalId, {
+        offset: all.length,
+        limit: this.searchPageSize,
+      });
+      all.push(...matching.slice(all.length, all.length + this.searchPageSize));
+    } while (all.length < matching.length);
+    return all;
   }
 
   /** Só teste: o Dono concluiu o checkout do cartão. */

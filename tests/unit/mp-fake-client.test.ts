@@ -190,6 +190,22 @@ describe('FakeMp: preapproval e cobranças autorizadas', () => {
     expect(list.map((a) => a.id)).toEqual([rejected.id, recycling.id]);
   });
 
+  it('search pagina como o MP: todas as cobranças, uma chamada por página', async () => {
+    const mp = new FakeMp();
+    const p = await mp.createPreapproval('PLAT', preInput);
+    const ids = Array.from(
+      { length: 45 },
+      () => mp.fakeChargePreapproval(p.id, { outcome: 'approved' }).id,
+    );
+    const list = await mp.searchAuthorizedPayments('PLAT', p.id);
+    expect(list.map((a) => a.id)).toEqual(ids);
+    expect(mp.callsTo('searchAuthorizedPayments').map((c) => c.args[1])).toEqual([
+      { offset: 0, limit: 20 },
+      { offset: 20, limit: 20 },
+      { offset: 40, limit: 20 },
+    ]);
+  });
+
   it('fakeRefundCardPayment muda o status do payment do cartão', async () => {
     const mp = new FakeMp();
     const p = await mp.createPreapproval('PLAT', preInput);

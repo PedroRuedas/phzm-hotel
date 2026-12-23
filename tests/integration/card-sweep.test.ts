@@ -225,6 +225,25 @@ describe('runCardSweep (billing.card-sweep)', () => {
     expect(await periodEnd(h.tenantId)).toEqual(addCalendarMonths(TRIAL_END, 1));
   });
 
+  it('cobrança nova depois da primeira página da busca do MP → creditada', async () => {
+    const h = await hotel('pages');
+    const row = await activate(h);
+    // Anos de cobranças antigas (fora da janela) enchem a primeira página; a nova vem depois.
+    for (let i = 0; i < mp.searchPageSize + 3; i += 1) {
+      charge(row.preapproval_id, 'approved', new Date(NOW.getTime() - (400 - i) * DAY));
+    }
+    const ap = charge(row.preapproval_id, 'approved');
+
+    const result = await sweep();
+    expect(result.credited).toBe(1);
+    expect((await cardPayments(h.tenantId)).map((p) => p.provider_authorized_payment_id)).toEqual([
+      ap.id,
+    ]);
+    expect(
+      mp.callsTo('searchAuthorizedPayments').filter((c) => c.args[0] === row.preapproval_id),
+    ).toHaveLength(2);
+  });
+
   it('varredura e webhook da mesma cobrança ao mesmo tempo → uma linha, período uma vez', async () => {
     const h = await hotel('race');
     const row = await activate(h);
