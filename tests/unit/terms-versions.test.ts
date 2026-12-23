@@ -1,3 +1,5 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { legalComponent } from '@/content/legal/registry';
@@ -85,6 +87,17 @@ describe('versões dos termos', () => {
     }
     expect(legalComponent('termos', 'nao-existe')).toBeNull();
     expect(legalComponent('termos', 'toString')).toBeNull();
+  });
+
+  it('a privacidade 2026-12-18 é o texto publicado em produção (com o Resend do PR #11), e a 2026-12-22 continua citando o Resend', () => {
+    const text = (version: string) =>
+      renderToStaticMarkup(createElement(legalComponent('privacidade', version)!));
+    expect(text('2026-12-18')).toContain(
+      '<li>Resend: envia os e-mails transacionais do sistema, como convites de equipe e ' +
+        'comunicações operacionais, e recebe apenas os dados necessários para o envio ' +
+        '(endereço de e-mail e conteúdo da mensagem).</li>',
+    );
+    expect(text('2026-12-22')).toContain('Resend: envio dos e-mails transacionais do sistema');
   });
 });
 
