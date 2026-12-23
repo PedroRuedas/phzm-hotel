@@ -13,9 +13,13 @@ por Pix. Cada hotel paga uma assinatura mensal ou anual à Phzm.
 | Dados | Controlador | Operador |
 | --- | --- | --- |
 | Hóspedes do hotel (reserva, ficha FNRH, documentos, consumo, pagamentos) | o hotel | Phzm Hotel |
-| Equipe do hotel (nome, e-mail, papel, ações registradas) | o hotel | Phzm Hotel |
+| Equipe do hotel (nome, e-mail, papel, ações registradas) | em aberto (pergunta 1) | em aberto (pergunta 1) |
 | Conta do hotel na plataforma (Dono, dados de cobrança da assinatura, aceites dos termos) | Phzm Hotel | — |
 
+- **Equipe do hotel: duas leituras.** A spec da Fase 6B trata a Phzm como controladora dos dados
+  dos hotéis e da equipe. A privacidade `2026-12-22` (seção 1) trata o hotel como controlador dos
+  dados da equipe e a Phzm como operadora. O texto publicado não foi alterado; a pergunta 1 pede
+  a decisão, e a versão que sair da revisão corrige o texto.
 - O contrato (Termos de uso) é entre a Phzm e o hotel. Quem cadastra o hotel vira o **Dono** e
   declara ter poder para contratar em nome dele.
 - Os hóspedes não aceitam os Termos de uso. Eles dão dois consentimentos próprios, ao hotel (anexo
@@ -34,8 +38,8 @@ Os textos estão no ar e cada versão fica publicada para sempre:
 
 - Termos e privacidade têm **uma versão só**: um aceite cobre os dois.
 - A versão `2026-12-22` corrige a privacidade (operadores reais, transferência internacional,
-  contato do encarregado) e mantém os termos iguais. Ela foi publicada em 23/12/2026 e passa a
-  valer em 07/01/2027 (as datas exatas ficam em `src/modules/billing/terms.ts`).
+  contato do encarregado) e mantém os termos iguais. As datas de publicação e de vigência ficam
+  em `src/modules/billing/terms.ts` (vigência 15 dias depois da publicação).
 - No código, os textos ficam em `src/content/legal/termos/{versao}.tsx` e
   `src/content/legal/privacidade/{versao}.tsx`.
 - Os textos dos consentimentos de hóspede estão no **anexo B**, copiados do código sem mudança.
@@ -70,8 +74,11 @@ A Fase 6A (dezembro de 2026) colocou no ar a assinatura por Pix e os primeiros t
 ## 4. Perguntas
 
 1. **LGPD, controlador e operador (DPA).** O hotel é controlador e a Phzm é operadora dos dados de
-   hóspede e da equipe. Precisamos de um acordo de tratamento de dados (DPA) separado, assinado
-   pelo hotel, ou basta um anexo aos Termos de uso aceito no cadastro?
+   hóspede. Para os dados da equipe do hotel há duas leituras (item 1): a spec da Fase 6B trata a
+   Phzm como controladora dos dados dos hotéis e da equipe; a privacidade `2026-12-22` trata o
+   hotel como controlador e a Phzm como operadora. Qual das duas vale? E precisamos de um acordo
+   de tratamento de dados (DPA) separado, assinado pelo hotel, ou basta um anexo aos Termos de uso
+   aceito no cadastro?
 2. **FNRH.** Numa fase seguinte, o sistema vai enviar a ficha do hóspede à API da FNRH (gov.br) em
    nome do hotel, com o Cadastur dele. Os termos precisam de uma cláusula de mandato ou de
    autorização para esse envio?
