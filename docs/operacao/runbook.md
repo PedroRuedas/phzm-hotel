@@ -196,11 +196,28 @@ Tempo estimado de recuperação: **____** (anotar depois do primeiro ensaio).
 4. Restaurar o `.env` do cofre em `/opt/phzm/deploy/oracle/.env` (`chmod 600`).
 5. Criar `/opt/phzm/rclone.conf` com a credencial do R2 (`rclone config --config
    /opt/phzm/rclone.conf`, remoto `r2`, tipo S3 Cloudflare).
-6. Subir a stack: `cd /opt/phzm/deploy/oracle && GIT_SHA="$(git rev-parse HEAD)" docker compose up -d --build`.
-7. Restaurar o último backup (§10) e trocar o banco (§10, "Trocar o banco de produção").
-8. `crontab /opt/phzm/deploy/oracle/crontab` e conferir com `crontab -l`.
-9. Apontar o DNS na Cloudflare para o novo IP ("DNS only") e esperar o Caddy tirar o certificado.
-10. Conferir `/api/health`, o UptimeRobot, o primeiro ping do Healthchecks e um evento no Sentry.
+6. Subir a stack **sem o Caddy**:
+   `cd /opt/phzm/deploy/oracle && GIT_SHA="$(git rev-parse HEAD)" docker compose up -d --build postgres release worker web`.
+   O Caddy fica parado até o DNS apontar para esta VM. Se subir antes, ele tenta tirar o
+   certificado com o DNS ainda no IP antigo, falha e espera cada vez mais entre as tentativas
+   (minutos, depois horas). O site fica sem HTTPS muito além do necessário.
+7. Restaurar o último backup (§10) e trocar o banco (§10, "Trocar o banco de produção"). Aqui o
+   cron ainda não existe: pule os passos de desligar e reinstalar o cron. No passo de subir de novo,
+   use `$compose up -d postgres release worker web` em vez de `$compose up -d`, para o Caddy
+   continuar parado. Sem o Caddy, confira a saúde pelo contêiner: `$compose ps web` deve mostrar
+   `healthy` (o healthcheck dele chama o `/api/health`).
+8. Apontar o DNS na Cloudflare para o novo IP ("DNS only") e conferir que já mudou:
+   `dig +short phzm.com.br` deve devolver o IP novo (`curl -s ifconfig.me` na VM mostra qual é).
+   Se o `dig` não existir, `sudo apt install bind9-dnsutils`. Enquanto devolver o IP antigo, espere
+   e repita. Não suba o Caddy antes disso.
+9. Só então subir o Caddy: `$compose up -d caddy`. Acompanhe com `$compose logs -f caddy` até
+   aparecer o certificado de `phzm.com.br`. Se ele chegou a subir antes do DNS e está esperando
+   para tentar de novo, `$compose restart caddy` força a tentativa na hora.
+10. `crontab /opt/phzm/deploy/oracle/crontab` e conferir com `crontab -l`. O cron entra por último
+    porque o `auto-deploy.sh` roda `up -d` em todos os serviços e confere a saúde em
+    `https://phzm.com.br`. Antes do DNS e do certificado, ele subiria o Caddy e marcaria o deploy
+    como falho.
+11. Conferir `/api/health`, o UptimeRobot, o primeiro ping do Healthchecks e um evento no Sentry.
 
 ## 12. Risco da Always Free ociosa
 
