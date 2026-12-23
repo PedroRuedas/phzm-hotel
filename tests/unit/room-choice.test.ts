@@ -100,7 +100,7 @@ describe('apartamento escolhido na planta → item do carrinho', () => {
       const outcome = chooseRoomFromSearch({ ...base, stay: other, room: luxo('r48') });
       expect(outcome).toMatchObject({ ok: false, reason: 'other-search' });
     }
-    // O mapa mostra de 1 a 3 pessoas (4 ou mais aparecem como 1, como na vitrine).
+    // Grupos maiores também precisam corresponder à ocupação exibida.
     const four = { ...result, adults: 4 };
     expect(
       chooseRoomFromSearch({
@@ -109,7 +109,7 @@ describe('apartamento escolhido na planta → item do carrinho', () => {
         stay: { ...stay, guests: 1 },
         room: luxo('r48'),
       }),
-    ).toMatchObject({ ok: true });
+    ).toMatchObject({ ok: false, reason: 'other-search' });
   });
 
   it('apartamento que não está livre na busca (ocupado nesse meio-tempo): avisa', () => {

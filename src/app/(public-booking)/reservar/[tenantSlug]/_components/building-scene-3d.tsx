@@ -555,7 +555,7 @@ export function BuildingScene3D({
           <p className="mt-0.5 font-medium">
             {tooltip.entry.room.perNight === null
               ? 'Sem tarifa para esta ocupação'
-              : `${formatBRL(tooltip.entry.room.perNight)} por diária`}
+              : `${formatBRL(tooltip.entry.room.perNight)} na primeira diária`}
           </p>
         </div>
       )}

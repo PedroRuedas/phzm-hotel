@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { forbidden, notFound } from 'next/navigation';
 
 import { todayIn } from '@/lib/dates';
+import { isPanelLocked } from '@/modules/billing/gates';
 import { getRoomCalendars, type RoomCalendarFeed } from '@/modules/ical/feeds';
 import { CHANNEL_NAME, EXPORT_TARGET, icalErrorMessage } from '@/modules/ical/messages';
 import { NotFoundError } from '@/server/auth/errors';
@@ -199,9 +200,11 @@ export default async function RoomCalendarsPage({
         </div>
         {exports.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            {canManage
-              ? 'Os links aparecem depois que a chave de cifra for configurada.'
-              : 'O dono ou o gerente ainda não abriram esta tela; os links aparecem depois disso.'}
+            {isPanelLocked(ctx.tenant.status)
+              ? 'A assinatura está suspensa. Novos links de exportação só podem ser gerados após regularizar a assinatura.'
+              : canManage
+                ? 'Os links aparecem depois que a chave de cifra for configurada.'
+                : 'O dono ou o gerente ainda não abriram esta tela; os links aparecem depois disso.'}
           </p>
         ) : (
           <div className="grid gap-3 lg:grid-cols-3">

@@ -10,23 +10,25 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { formatBRL } from '@/lib/money';
 import { searchReservations } from '@/modules/reservations/folio';
-import { countRefundableOrphans, listPendingRefunds } from '@/modules/reservations/refunds';
+import { listRefundableOrphans, listPendingRefunds } from '@/modules/reservations/refunds';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
 import { StatusBadge } from '../../mapa/bar-details';
 import { balanceLabel, nothingOwed, shortDate } from '../../mapa/labels';
-import { refundBasisLabel } from '../_lib/labels';
+import { dateTimeIn, refundBasisLabel } from '../_lib/labels';
 
-/** `?q=&pagina=&sinal=1&pendencia=1`: valor inválido cai no padrão, nunca lança. */
+/** `?q=&pagina=&sinal=1&pendencia=1&movimento=chegando`: valor inválido cai no padrão, nunca lança. */
 const listQuery = z.object({
   q: z.string().trim().max(120).optional().catch(undefined),
   pagina: z.coerce.number().int().min(1).max(10_000).optional().catch(undefined),
   sinal: z.literal('1').optional().catch(undefined),
   pendencia: z.literal('1').optional().catch(undefined),
+  movimento: z.enum(['chegando', 'hospedadas', 'saindo']).optional().catch(undefined),
 });
 
-/** Filtro da lista: um por vez. */
+/** Filtros operacionais e financeiros combináveis. */
+type MovementFilter = z.infer<typeof listQuery>['movimento'];
 type ListFilter = 'sinal' | 'pendencia' | null;
 
 function listHref(
@@ -34,10 +36,12 @@ function listHref(
   q: string | undefined,
   page: number,
   filter: ListFilter = null,
+  movement?: MovementFilter,
 ): string {
   const qs = new URLSearchParams();
   if (q) qs.set('q', q);
   if (filter) qs.set(filter, '1');
+  if (movement) qs.set('movimento', movement);
   if (page > 1) qs.set('pagina', String(page));
   const s = qs.toString();
   return `/${slug}/reservas${s ? `?${s}` : ''}`;
@@ -66,6 +70,7 @@ export default async function ReservationsPage({
   const q = query.q || undefined;
   const filter: ListFilter =
     query.sinal === '1' ? 'sinal' : query.pendencia === '1' ? 'pendencia' : null;
+  const movement = query.movimento;
   const sinal = filter === 'sinal';
   const pendencia = filter === 'pendencia';
   const requestHeaders = await headers();
@@ -73,19 +78,32 @@ export default async function ReservationsPage({
     q,
     awaitingDeposit: sinal,
     pending: pendencia,
+    movement,
     page: query.pagina ?? 1,
   });
   // Só quem aprova vê a fila de reembolsos pedidos pela Recepção.
-  const [refunds, orphanCount] = can(ctx.role, 'refunds.approve')
+  const [refunds, orphans] = can(ctx.role, 'refunds.approve')
     ? await Promise.all([
         listPendingRefunds(requestHeaders, tenantSlug),
-        countRefundableOrphans(requestHeaders, tenantSlug),
+        listRefundableOrphans(requestHeaders, tenantSlug),
       ])
-    : [{ items: [], total: 0 }, 0];
+    : [
+        { items: [], total: 0 },
+        { items: [], timezone: ctx.tenant.timezone },
+      ];
+  const orphanCount = orphans.items.length;
   const filters = [
-    { label: 'Todas', href: listHref(tenantSlug, q, 1), active: filter === null },
-    { label: 'Aguardando sinal', href: listHref(tenantSlug, q, 1, 'sinal'), active: sinal },
-    { label: 'Com pendência', href: listHref(tenantSlug, q, 1, 'pendencia'), active: pendencia },
+    { label: 'Todas', href: listHref(tenantSlug, q, 1, null, movement), active: filter === null },
+    {
+      label: 'Aguardando sinal',
+      href: listHref(tenantSlug, q, 1, 'sinal', movement),
+      active: sinal,
+    },
+    {
+      label: 'Com pendência',
+      href: listHref(tenantSlug, q, 1, 'pendencia', movement),
+      active: pendencia,
+    },
   ];
 
   return (
@@ -108,9 +126,39 @@ export default async function ReservationsPage({
       </header>
 
       {orphanCount > 0 ? (
-        <p className="w-fit rounded-lg border border-warning bg-warning-soft px-3 py-2 text-sm font-medium">
-          Pix sem quarto ({orphanCount})
-        </p>
+        <section
+          aria-labelledby="pix-orfaos"
+          className="flex flex-col gap-3 rounded-2xl border border-warning bg-warning-soft px-4 py-4 sm:px-5"
+        >
+          <h2 id="pix-orfaos" className="flex items-center gap-2 text-lg font-semibold">
+            <HandCoins aria-hidden="true" className="size-5" /> Pix sem quarto ({orphanCount})
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            Abra a ficha para conferir o pagamento e decidir sobre o estorno.
+          </p>
+          <ul className="divide-y divide-warning/40">
+            {orphans.items.map((p) => (
+              <li key={p.paymentId}>
+                <Link
+                  href={`/${tenantSlug}/reservas/${p.code}#pagamentos`}
+                  className="flex min-h-11 flex-wrap items-center justify-between gap-3 rounded-lg px-1 py-2.5 hover:bg-background/60"
+                >
+                  <span className="flex flex-col">
+                    <span className="font-medium">
+                      Reserva {p.code} · Pix …{p.paymentId.slice(-8)}
+                    </span>
+                    <span className="text-sm text-muted-foreground">
+                      {dateTimeIn(p.date, orphans.timezone)}
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-2 font-semibold tabular-nums">
+                    {formatBRL(p.amount)} <ChevronRight aria-hidden="true" className="size-4" />
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       {refunds.total > 0 ? (
@@ -159,8 +207,14 @@ export default async function ReservationsPage({
         </section>
       ) : null}
 
-      <form role="search" action={`/${tenantSlug}/reservas`} className="flex flex-col gap-2">
+      <form
+        key={q ?? ''}
+        role="search"
+        action={`/${tenantSlug}/reservas`}
+        className="flex flex-col gap-2"
+      >
         {filter ? <input type="hidden" name={filter} value="1" /> : null}
+        {movement ? <input type="hidden" name="movimento" value={movement} /> : null}
         <Label htmlFor="busca" className="text-foreground">
           Buscar reserva
         </Label>
@@ -180,6 +234,14 @@ export default async function ReservationsPage({
             <span className="sr-only sm:not-sr-only">Buscar</span>
           </Button>
         </div>
+        {q ? (
+          <Link
+            className="inline-flex min-h-11 w-fit items-center text-sm text-primary underline underline-offset-4"
+            href={listHref(tenantSlug, undefined, 1, filter, movement)}
+          >
+            Limpar busca
+          </Link>
+        ) : null}
       </form>
 
       <nav aria-label="Filtrar reservas" className="flex flex-wrap gap-2">
@@ -198,10 +260,35 @@ export default async function ReservationsPage({
         ))}
       </nav>
 
+      <nav aria-label="Filtros operacionais" className="flex flex-wrap gap-2">
+        {(
+          [
+            ['chegando', 'Chegando hoje'],
+            ['hospedadas', 'Hospedadas'],
+            ['saindo', 'Saindo hoje'],
+          ] as const
+        ).map(([value, label]) => (
+          <Button
+            key={value}
+            asChild
+            variant={movement === value ? 'secondary' : 'outline'}
+            className="min-h-11"
+          >
+            <Link
+              href={listHref(tenantSlug, q, 1, filter, movement === value ? undefined : value)}
+              aria-current={movement === value ? 'page' : undefined}
+            >
+              {movement === value ? <Check aria-hidden="true" /> : null}
+              {label}
+            </Link>
+          </Button>
+        ))}
+      </nav>
+
       {list.items.length === 0 ? (
         <section className="flex flex-col gap-2 rounded-2xl border border-dashed border-input/60 px-5 py-8 sm:px-8">
           <h2 className="text-2xl font-semibold tracking-tight">
-            {q
+            {q || movement
               ? 'Nenhuma reserva encontrada'
               : sinal
                 ? 'Nenhuma reserva aguardando sinal'
@@ -210,13 +297,15 @@ export default async function ReservationsPage({
                   : 'Nenhuma reserva ainda'}
           </h2>
           <p className="max-w-xl text-base leading-relaxed text-muted-foreground">
-            {q
-              ? 'Confira o código (6 letras e números) ou tente parte do nome do hóspede.'
-              : sinal
-                ? 'Todas as reservas com sinal pendente já foram confirmadas ou expiraram.'
-                : pendencia
-                  ? 'Toda saída liberada com saldo a receber já foi paga.'
-                  : 'As reservas do balcão aparecem aqui assim que forem criadas, com o saldo de cada uma.'}
+            {movement
+              ? 'Nenhuma reserva corresponde aos filtros selecionados.'
+              : q
+                ? 'Confira o código (6 letras e números) ou tente parte do nome do hóspede.'
+                : sinal
+                  ? 'Todas as reservas com sinal pendente já foram confirmadas ou expiraram.'
+                  : pendencia
+                    ? 'Toda saída liberada com saldo a receber já foi paga.'
+                    : 'As reservas do balcão aparecem aqui assim que forem criadas, com o saldo de cada uma.'}
           </p>
         </section>
       ) : (
@@ -254,7 +343,7 @@ export default async function ReservationsPage({
         <nav aria-label="Páginas" className="flex items-center justify-between gap-3">
           {list.page > 1 ? (
             <Button asChild variant="outline">
-              <Link href={listHref(tenantSlug, q, list.page - 1, filter)}>
+              <Link href={listHref(tenantSlug, q, list.page - 1, filter, movement)}>
                 <ChevronLeft aria-hidden="true" />
                 Anteriores
               </Link>
@@ -265,7 +354,7 @@ export default async function ReservationsPage({
           <span className="text-sm text-muted-foreground tabular-nums">Página {list.page}</span>
           {list.hasNext ? (
             <Button asChild variant="outline">
-              <Link href={listHref(tenantSlug, q, list.page + 1, filter)}>
+              <Link href={listHref(tenantSlug, q, list.page + 1, filter, movement)}>
                 Próximas
                 <ChevronRight aria-hidden="true" />
               </Link>

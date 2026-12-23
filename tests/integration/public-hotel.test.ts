@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
@@ -146,6 +148,54 @@ it('projeta somente inventário público via phzm_web e respeita a janela e o is
   );
   const released = await getPublicHotelView(PILOT.slug, search);
   expect(released?.rooms.find(({ number }) => number === '82')?.available).toBe(true);
+  // Tarifas e capacidade editadas no painel prevalecem sobre a configuração da marca.
+  const standard = view.categories[0]!;
+  await owner.query(
+    `update room_type set base_price = 24000, extra_adult_price = 7000,
+       extra_child_price = 3000, max_occupancy = 5 where id = $1`,
+    [standard.roomTypeId],
+  );
+  const changed = (await getPublicHotelView(PILOT.slug, search))!;
+  expect(changed.categories[0]?.prices).toEqual([24000, 31000, 38000, 45000, 52000]);
+  await owner.query(
+    `update rate_plan set discount_pct = 10 where room_type_id = $1 and active and public_visible`,
+    [standard.roomTypeId],
+  );
+  await owner.query(
+    `insert into price_rule (id, tenant_id, room_type_id, kind, name, start_date, end_date, amount)
+     select $1, tenant_id, id, 'DATE_OVERRIDE', 'Diária especial', $2, $2, 30000
+     from room_type where id = $3`,
+    [randomUUID(), today, standard.roomTypeId],
+  );
+  const repriced = (await getPublicHotelView(PILOT.slug, search))!;
+  expect(repriced.categories[0]?.prices).toEqual([27000, 33300, 39600, 45900, 52200]);
+  for (const adults of [1, 2, 3, 4, 5]) {
+    const result = await searchAvailability(
+      PILOT.slug,
+      { checkIn: today, checkOut: tomorrow, adults },
+      'test:public-hotel',
+      { now: () => options.now },
+    );
+    const plan = result.roomTypes.find((type) => type.roomTypeId === standard.roomTypeId)?.plans[0];
+    expect(plan?.total).toBe(repriced.categories[0]?.prices[adults - 1]);
+  }
+  const family = (await getPublicHotelView(PILOT.slug, {
+    ...search,
+    checkOut: '2026-12-10',
+    guests: 3,
+    children: 1,
+  }))!;
+  const familySearch = await searchAvailability(
+    PILOT.slug,
+    { checkIn: today, checkOut: '2026-12-10', adults: 2, children: 1 },
+    'test:public-hotel',
+    { now: () => options.now },
+  );
+  const familyPlan = familySearch.roomTypes.find((type) => type.roomTypeId === standard.roomTypeId)
+    ?.plans[0];
+  expect(family.categories[0]?.total).toBe(familyPlan?.total);
+  expect(family.categories[0]?.total).toBe(66600);
+  expect(family.rooms.find((room) => room.number === '02')?.total).toBe(familyPlan?.total);
   expect(await getPublicHotelView('Não é slug', search)).toBeNull();
   expect(await getPublicHotelView('hotel-inexistente', search)).toBeNull();
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { addDays, type LocalDate } from '@/lib/dates';
+import { csvCell, indicatorsCsv } from '@/modules/dashboard/csv';
 import { computeKpis, type KpiDataset, resolvePeriod } from '@/modules/dashboard/kpis';
 
 const FROM = '2034-03-01' as LocalDate;
@@ -36,9 +37,9 @@ function fixed(): KpiDataset {
       { date: addDays(FROM, 3), amount: 2000 },
     ],
     cash: [
-      { amount: 30000, isRefund: false },
-      { amount: 20000, isRefund: false },
-      { amount: 5000, isRefund: true },
+      { amount: 30000, isRefund: false, method: 'PIX_MP', date: FROM, code: 'ABC123' },
+      { amount: 20000, isRefund: false, method: 'CASH', date: FROM, code: 'ABC123' },
+      { amount: 5000, isRefund: true, method: 'PIX_MP', date: FROM, code: 'ABC123' },
     ],
   };
 }
@@ -55,6 +56,28 @@ describe('computeKpis', () => {
     expect(k.revpar).toBe(10000);
     expect(k.extrasRevenue).toBe(3000);
     expect(k.cashIn).toBe(45000);
+  });
+
+  it('agrupa caixa líquido e contagem de recebimentos por todos os meios', () => {
+    const k = computeKpis(fixed());
+    expect(k.cashByMethod).toEqual([
+      { method: 'PIX_MANUAL', total: 0, count: 0 },
+      { method: 'PIX_MP', total: 25000, count: 1 },
+      { method: 'CASH', total: 20000, count: 1 },
+      { method: 'CARD_DESK', total: 0, count: 0 },
+      { method: 'TRANSFER', total: 0, count: 0 },
+    ]);
+    expect(k.cashByMethod.reduce((sum, row) => sum + row.total, 0)).toBe(k.cashIn);
+  });
+
+  it('agrupa estornos sem recebimentos no período', () => {
+    const dataset = fixed();
+    dataset.cash = [dataset.cash[2]!];
+    expect(computeKpis(dataset).cashByMethod).toContainEqual({
+      method: 'PIX_MP',
+      total: -5000,
+      count: 0,
+    });
   });
 
   it('agrupa reservas e receita por canal', () => {
@@ -198,5 +221,25 @@ describe('resolvePeriod', () => {
     }
     // Exatamente 366 dias ainda vale.
     expect(resolvePeriod({ de: '2033-01-01', ate: '2034-01-01' }, today).error).toBeNull();
+  });
+});
+
+describe('indicatorsCsv', () => {
+  it('protege fórmulas e escapa caracteres de CSV', () => {
+    for (const value of ['=1+1', '+1', '-1', '@SUM(A1)', '  =1', '\ttexto', '\rtexto']) {
+      expect(csvCell(value)).toBe(`"'${value}"`);
+    }
+    expect(csvCell('A;"B"')).toBe('"A;""B"""');
+    expect(csvCell(-5000)).toBe('-5000');
+  });
+
+  it('inclui BOM, resumo, pagamentos, estornos e código protegido', () => {
+    const data = fixed();
+    data.cash[0]!.code = '=1+1';
+    const csv = indicatorsCsv(data);
+    expect(csv.charCodeAt(0)).toBe(0xfeff);
+    expect(csv).toContain('"Resumo";"Caixa líquido";"2034-03-01";"2034-03-30";"";2;45000');
+    expect(csv).toContain(`"Recebimento";"PIX_MP";"2034-03-01";"2034-03-01";"'=1+1";1;30000`);
+    expect(csv).toContain('"Estorno";"PIX_MP";"2034-03-01";"2034-03-01";"ABC123";1;-5000');
   });
 });

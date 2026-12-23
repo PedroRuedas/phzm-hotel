@@ -1,4 +1,4 @@
-import { DoorOpen, LogIn } from 'lucide-react';
+import { DoorOpen, Download, LogIn } from 'lucide-react';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import Link from 'next/link';
@@ -10,8 +10,11 @@ import { computeKpis, resolvePeriod } from '@/modules/dashboard/kpis';
 import { loadKpiDataset, loadTodayMovements, type TodayMovement } from '@/modules/dashboard/load';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
+import { Button } from '@/components/ui/button';
 
 import { CHANNEL, dayLabel, shortDate } from '../mapa/labels';
+
+import { PAYMENT_METHODS } from '../reservas/_lib/labels';
 
 import { PeriodPicker } from './period-picker';
 
@@ -96,7 +99,14 @@ export default async function IndicadoresPage({
         </p>
       </header>
 
-      <PeriodPicker basePath={basePath} period={period} />
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <PeriodPicker basePath={basePath} period={period} />
+        <Button asChild variant="outline">
+          <a href={`${basePath}/exportar?de=${period.from}&ate=${last}`}>
+            <Download aria-hidden="true" /> Exportar CSV
+          </a>
+        </Button>
+      </div>
 
       <section aria-label="Números do período" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {cards.map((card) => (
@@ -109,6 +119,52 @@ export default async function IndicadoresPage({
             <p className="text-sm text-muted-foreground">{card.hint}</p>
           </article>
         ))}
+      </section>
+
+      <section aria-labelledby="caixa-meios" className="flex flex-col gap-4">
+        <h2 id="caixa-meios" className="text-2xl font-semibold tracking-tight">
+          Caixa por meio de pagamento
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Valores líquidos de estornos aprovados no período.
+        </p>
+        <table className="w-full text-left text-sm">
+          <thead className="text-muted-foreground">
+            <tr className="border-b border-border">
+              <th scope="col" className="py-2 pr-3 font-medium">
+                Meio
+              </th>
+              <th scope="col" className="py-2 pr-3 text-right font-medium">
+                Recebimentos
+              </th>
+              <th scope="col" className="py-2 text-right font-medium">
+                Total líquido
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {k.cashByMethod.map((row) => (
+              <tr key={row.method} className="border-b border-border/60">
+                <th scope="row" className="py-3 pr-3 font-medium">
+                  {PAYMENT_METHODS[row.method]}
+                </th>
+                <td className="py-3 pr-3 text-right tabular-nums">{row.count}</td>
+                <td className="py-3 text-right tabular-nums">{formatBRL(row.total)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="font-semibold">
+              <th scope="row" className="py-3">
+                Total
+              </th>
+              <td className="text-right pr-3">
+                {k.cashByMethod.reduce((sum, row) => sum + row.count, 0)}
+              </td>
+              <td className="text-right">{formatBRL(k.cashIn)}</td>
+            </tr>
+          </tfoot>
+        </table>
       </section>
 
       <section aria-labelledby="noites-titulo" className="flex flex-col gap-4">

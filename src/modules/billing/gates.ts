@@ -74,15 +74,16 @@ export async function assertCanCreateReservations(tx: TenantTx, tenantId: string
   if (!canCreateReservations(tenant.status)) throw new SubscriptionRestrictedError();
 }
 
-/** A exceção de escrita no suspenso vale só para o hóspede já hospedado (D4).
+/** A exceção de escrita no suspenso vale para o hóspede hospedado e os acertos financeiros após a saída.
  * Chamar após travar a reserva, antes de qualquer escrita.
  */
 export async function assertCanSettleReservation(
   tx: TenantTx,
   tenantId: string,
   status: ReservationStatus,
+  { allowCheckedOut = false }: { allowCheckedOut?: boolean } = {},
 ): Promise<void> {
-  if (status === 'CHECKED_IN') return;
+  if (status === 'CHECKED_IN' || (status === 'CHECKED_OUT' && allowCheckedOut)) return;
   const tenant = await tx.tenant.findUniqueOrThrow({
     where: { id: tenantId },
     select: { status: true },
