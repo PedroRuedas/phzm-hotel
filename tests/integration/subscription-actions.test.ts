@@ -513,6 +513,56 @@ describe('cartão na página Assinatura', () => {
     expect(view.card?.nextChargeAt).not.toBe(new Date(periodEnd.getTime() - 3 * DAY).toISOString());
   });
 
+  /** Uma cobrança do cartão aprovada em `approvedAt`, mais nova que a linha do cartão. */
+  async function insertCardCharge(tenantId: string, approvedAt: Date, cycle = 'MONTHLY') {
+    await owner.query(
+      `insert into subscription_payment
+         (id, tenant_id, plan, billing_cycle, amount, method, status, provider_payment_id,
+          provider_authorized_payment_id, period_start, period_end, approved_at, created_at)
+       values (gen_random_uuid(), $1, 'POUSADA', $4::billing_cycle, 19900, 'CARD_MP', 'APPROVED',
+               $2, $3, now(), now() + interval '5 days', $5, now() + interval '1 second')`,
+      [tenantId, `pay-${randomUUID()}`, `ap-${randomUUID()}`, cycle, approvedAt],
+    );
+  }
+
+  it.each([
+    ['mensal', 'MONTHLY', 40],
+    ['anual', 'YEARLY', 400],
+  ] as const)(
+    'cobrança %s recusada (a recorrência passou sem aprovação) → "em nova tentativa", sem data',
+    async (_label, cycle, daysAgo) => {
+      const h = await hotel(`card-retry-${cycle.toLowerCase()}`);
+      const start = new Date(Date.now() - daysAgo * DAY);
+      const card = await insertCard(h.tenantId, 'AUTHORIZED', start);
+      await owner.query(
+        `update card_preapproval set card_cycle = $2::billing_cycle where id = $1`,
+        [card.id, cycle],
+      );
+      // A primeira cobrança (no start_date) passou; a seguinte (start + 1 ciclo) já passou sem
+      // aprovação. Antes o painel pulava para o ciclo seguinte.
+      await insertCardCharge(h.tenantId, start, cycle);
+      const view = await getSubscriptionView(h.ownerHeaders, h.slug);
+      expect(view.card).toMatchObject({ nextChargeAt: null, nextChargeRetrying: true });
+    },
+  );
+
+  it('next_payment_date do MP de hoje em diante vence a recorrência calculada', async () => {
+    const h = await hotel('card-mpnext');
+    const start = new Date(Date.now() - 40 * DAY);
+    const card = await insertCard(h.tenantId, 'AUTHORIZED', start);
+    await insertCardCharge(h.tenantId, start);
+    const mpNext = new Date(Date.now() + 3 * DAY);
+    await owner.query(`update card_preapproval set next_payment_at = $2 where id = $1`, [
+      card.id,
+      mpNext,
+    ]);
+    const view = await getSubscriptionView(h.ownerHeaders, h.slug);
+    expect(view.card).toMatchObject({
+      nextChargeAt: mpNext.toISOString(),
+      nextChargeRetrying: false,
+    });
+  });
+
   it('Gerente é recusado nas 4 actions do cartão e nada muda', async () => {
     const h = await hotel('card-deny');
     const card = await insertCard(h.tenantId, 'AUTHORIZED');

@@ -35,7 +35,7 @@ import {
   getSubscriptionChargeStatusAction,
   saveBillingDocumentAction,
 } from './actions';
-import { cardDate, CardPanel, CardStatusLine } from './card-panel';
+import { CARD_RETRYING_TEXT, cardDate, CardPanel, CardStatusLine } from './card-panel';
 
 const POLL_MS = 5_000;
 
@@ -376,8 +376,9 @@ export function SubscriptionPanel({
           {view.mode === 'automatic' && view.pixHidden ? (
             <p data-testid="pix-hidden" className="flex items-start gap-2 text-sm font-medium">
               <CreditCard aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-              Cobrança automática no cartão. Próxima cobrança em{' '}
-              {cardDate(view.card?.nextChargeAt ?? null, view.timezone)}.
+              {view.card?.nextChargeRetrying
+                ? `Cobrança automática no cartão. ${CARD_RETRYING_TEXT}`
+                : `Cobrança automática no cartão. Próxima cobrança em ${cardDate(view.card?.nextChargeAt ?? null, view.timezone)}.`}
             </p>
           ) : null}
 

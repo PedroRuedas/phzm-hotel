@@ -65,11 +65,14 @@ export interface CardView {
   cycle: BillingCycle | null;
   plan: PlanKey | null;
   /**
-   * ISO. O `start_date` antes da 1ª cobrança; depois, a recorrência do MP seguinte à última
-   * cobrança aprovada (`cardNextChargeAt`), nunca uma data passada. Não é o fim do período − 3 d:
-   * com Pix antecipado ou mês curto o vencimento fica além da próxima cobrança.
+   * ISO. O `start_date` antes da 1ª cobrança; depois, o `next_payment_date` do MP de hoje em diante
+   * ou a recorrência seguinte à última cobrança aprovada (`cardNextChargeAt`), nunca uma data
+   * passada. `null` em `retrying`. Não é o fim do período − 3 d: com Pix antecipado ou mês curto o
+   * vencimento fica além da próxima cobrança.
    */
   nextChargeAt: string | null;
+  /** A cobrança esperada passou sem aprovação: o MP está tentando de novo (recusa, `recycling`). */
+  nextChargeRetrying: boolean;
   /** Só o Dono, só em `PENDING`: o checkout do MP para continuar. */
   initPoint: string | null;
   canManage: boolean;
@@ -181,6 +184,7 @@ export async function getSubscriptionView(
               cardCycle: true,
               cardAmount: true,
               startDate: true,
+              nextPaymentAt: true,
               initPoint: true,
               createdAt: true,
             },
@@ -250,15 +254,19 @@ export async function getSubscriptionView(
       : null;
   const cardAuthorized = cardRow?.status === 'AUTHORIZED';
   let nextChargeAt: Date | null = null;
+  let nextChargeRetrying = false;
   if (cardRow?.status === 'PENDING') nextChargeAt = cardRow.startDate;
   if (cardAuthorized) {
-    nextChargeAt = cardNextChargeAt(
-      cardRow.startDate,
-      lastCardCharge?.approvedAt ?? null,
+    const next = cardNextChargeAt({
+      anchor: cardRow.startDate,
+      lastApprovedAt: lastCardCharge?.approvedAt ?? null,
+      mpNextAt: cardRow.nextPaymentAt,
       now,
-      tenant.timezone,
-      cardFrequency(cardRow.cardCycle),
-    );
+      timeZone: tenant.timezone,
+      stepMonths: cardFrequency(cardRow.cardCycle),
+    });
+    nextChargeAt = next.at;
+    nextChargeRetrying = next.retrying;
   }
   // Gerente vê o estado (leitura); Recepção não vê o cartão.
   const seesCard = canManage || role === 'manager';
@@ -270,6 +278,7 @@ export async function getSubscriptionView(
         cycle: cardRow?.cardCycle ?? null,
         plan: cardRow?.cardPlan ?? null,
         nextChargeAt: nextChargeAt?.toISOString() ?? null,
+        nextChargeRetrying,
         initPoint: canManage && cardRow?.status === 'PENDING' ? cardRow.initPoint : null,
         canManage,
       }

@@ -4,6 +4,8 @@ import { todayIn, zoneOffsetMs } from '@/lib/dates';
 import { CARD_LEAD_DAYS } from '@/modules/billing/card-rules';
 import {
   addCalendarMonths,
+  CARD_MP_NEXT_MAX_EXTRA_DAYS,
+  cardMpNextPlausible,
   cardNextChargeAt,
   cardNextRecurrence,
   cardPeriodEnd,
@@ -518,61 +520,297 @@ describe('cardPeriodEnd: propriedades', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Cartão: o `next_payment_date` do MP como âncora (`cardMpNextPlausible`, `mpNext`)
+// ---------------------------------------------------------------------------
+
+/** Presente máximo com o dado do MP: a folga mais os dias além de "aprovação + 1 ciclo". */
+const MAX_GIFT_MP = CARD_LEAD_DAYS + CARD_MP_NEXT_MAX_EXTRA_DAYS;
+
+describe('cardMpNextPlausible', () => {
+  const approved = at(SP, '2035-03-15', 10);
+
+  it('estritamente depois do dia da aprovação e até aprovação + 1 ciclo + 7 dias', () => {
+    expect(MAX_GIFT_MP).toBe(10);
+    const ok = (date: string, hh = 12) => cardMpNextPlausible(at(SP, date, hh), approved, SP, 1);
+    expect(ok('2035-03-15', 23)).toBe(false); // o próprio dia (valor velho)
+    expect(ok('2035-03-14')).toBe(false);
+    expect(ok('2035-03-16', 0)).toBe(true);
+    expect(ok('2035-04-15')).toBe(true);
+    expect(ok('2035-04-22', 23)).toBe(true); // 15/04 + 7
+    expect(ok('2035-04-23', 0)).toBe(false);
+    expect(ok('2035-05-15')).toBe(false); // dois ciclos: absurdo
+  });
+
+  it('conta datas civis no fuso do hotel, não em UTC', () => {
+    const RB = 'America/Rio_Branco';
+    const a = at(RB, '2035-03-15', 21); // 16/03 02:00Z
+    // 16/03 01:00Z ainda é 15/03 em Rio Branco: o mesmo dia da aprovação.
+    expect(cardMpNextPlausible(new Date('2035-03-16T01:00:00.000Z'), a, RB, 1)).toBe(false);
+    expect(cardMpNextPlausible(at(RB, '2035-03-16', 0, 5), a, RB, 1)).toBe(true);
+    // O teto também é civil: 22/04 23:55 local é 23/04 em UTC.
+    expect(cardMpNextPlausible(at(RB, '2035-04-22', 23, 55), a, RB, 1)).toBe(true);
+  });
+
+  it('anual: o ciclo é de 12 meses, com 29/02 limitado a 28/02', () => {
+    const a = at(SP, '2036-02-29', 10);
+    expect(cardMpNextPlausible(at(SP, '2037-03-07', 12), a, SP, 12)).toBe(true); // 28/02 + 7
+    expect(cardMpNextPlausible(at(SP, '2037-03-08', 12), a, SP, 12)).toBe(false);
+    expect(cardMpNextPlausible(at(SP, '2036-03-29', 12), a, SP, 12)).toBe(true);
+  });
+});
+
+describe('cardPeriodEnd com o next_payment_date do MP', () => {
+  it('caso do revisor: PENDING de 10/03 14:10 autorizado em 15/03 e o MP reancorado em 15/04 → fim 18/04', () => {
+    const anchor = at(SP, '2035-03-10', 14, 10);
+    const approvedAt = at(SP, '2035-03-15', 10);
+    const base = approvedAt; // hotel em atraso: conta de agora
+    const opts = { base, approvedAt, anchor, timeZone: SP, cycleMonths: 1 as const };
+    // Sem o dado do MP: R_next = 10/04, natural = 15/04 10:00, e a cobrança real de 15/04 cai no
+    // dia do vencimento.
+    expect(cardPeriodEnd(opts)).toEqual(at(SP, '2035-04-15', 10));
+    // Com ele: 15/04 + 3 = 18/04, na hora do natural.
+    const end = cardPeriodEnd({ ...opts, mpNext: at(SP, '2035-04-15', 10) });
+    expect(end).toEqual(at(SP, '2035-04-18', 10));
+    // A cobrança seguinte (15/05, mpNext atualizado) paga mais um mês com a mesma folga.
+    const next = cardPeriodEnd({
+      ...opts,
+      base: end,
+      approvedAt: at(SP, '2035-04-15', 10, 5),
+      mpNext: at(SP, '2035-05-15', 10),
+    });
+    expect(civil(SP, next)).toBe('2035-05-18');
+  });
+
+  it('um next_payment_date velho (o dia da aprovação), anterior ou absurdo é ignorado', () => {
+    const anchor = at(SP, '2035-03-10', 14, 10);
+    const approvedAt = at(SP, '2035-03-15', 10);
+    const opts = { base: approvedAt, approvedAt, anchor, timeZone: SP, cycleMonths: 1 as const };
+    const plain = cardPeriodEnd(opts);
+    for (const mpNext of [
+      at(SP, '2035-03-15', 22),
+      at(SP, '2035-03-10', 14),
+      at(SP, '2035-04-23', 12),
+      at(SP, '2036-03-15', 12),
+    ]) {
+      expect(cardPeriodEnd({ ...opts, mpNext }), mpNext.toISOString()).toEqual(plain);
+    }
+    // Plausível mas antes de R_next + 3 e do natural: também não muda nada (nunca diminui).
+    expect(cardPeriodEnd({ ...opts, mpNext: at(SP, '2035-03-20', 12) })).toEqual(plain);
+  });
+
+  it(`presente máximo provado: CARD_LEAD_DAYS + ${CARD_MP_NEXT_MAX_EXTRA_DAYS} dias, atingido com o hotel em atraso`, () => {
+    // O limite é exato: atraso (base = aprovação) e o MP em aprovação + 1 ciclo + 7.
+    for (const zone of ZONES) {
+      for (const step of [1, 12] as const) {
+        const approvedAt = at(zone, '2035-01-31', 10);
+        const mpNext = at(zone, civilAddDays(civilAddMonths('2035-01-31', step), 7), 12);
+        const end = cardPeriodEnd({
+          base: approvedAt,
+          approvedAt,
+          anchor: at(zone, '2035-01-20', 9),
+          timeZone: zone,
+          cycleMonths: step,
+          mpNext,
+        });
+        const natural = addCalendarMonths(approvedAt, step, zone);
+        expect(days(civil(zone, natural), civil(zone, end))).toBe(MAX_GIFT_MP);
+      }
+    }
+  });
+
+  it('propriedades: o dado do MP só aumenta o fim, com P1, P3 e presente ≤ 10 dias, em muitos casos gerados', () => {
+    const r = rng(11_2026);
+    let count = 0;
+    let plausible = 0;
+    let raised = 0;
+    let maxGift = 0;
+    for (const zone of ZONES) {
+      for (const step of [1, 12] as const) {
+        for (let anchorDay = 1; anchorDay <= 31; anchorDay += 1) {
+          const year = r.int(2035, 2040);
+          const month = [1, 3, 5, 7, 8, 10, 12][r.int(0, 6)]!;
+          const anchorDate = `${year}-${String(month).padStart(2, '0')}-${String(anchorDay).padStart(2, '0')}`;
+          const anchor = at(zone, anchorDate, r.int(0, 23), r.int(0, 59));
+          for (let i = 0; i < 10; i += 1) {
+            // Aprovação num dia qualquer depois do start_date (inclusive dias depois, como numa
+            // autorização tardia de um PENDING que o MP reancora).
+            const paidDate = civilAddDays(anchorDate, r.int(0, step === 1 ? 450 : 1500));
+            const approvedAt = at(zone, paidDate, r.int(0, 23), r.int(0, 59));
+            const kind = r.int(0, 2);
+            const base =
+              kind === 0
+                ? approvedAt
+                : at(zone, civilAddDays(paidDate, r.int(0, step === 1 ? 40 : 400)), r.int(0, 23));
+            const safeBase = base.getTime() >= approvedAt.getTime() ? base : approvedAt;
+            // O MP: de 10 dias antes da aprovação até 1 ciclo + 20 dias depois, a qualquer hora.
+            const span = days(paidDate, civilAddMonths(paidDate, step)) + 30;
+            const mpDate = civilAddDays(paidDate, r.int(-10, span - 10));
+            const mpNext = at(zone, mpDate, r.int(0, 23), r.int(0, 59));
+            const opts = {
+              base: safeBase,
+              approvedAt,
+              anchor,
+              timeZone: zone,
+              cycleMonths: step,
+            };
+            const label = `${zone} ${step} âncora ${anchor.toISOString()} aprovada ${approvedAt.toISOString()} base ${safeBase.toISOString()} mp ${mpNext.toISOString()}`;
+            const plain = cardPeriodEnd(opts);
+            const end = cardPeriodEnd({ ...opts, mpNext });
+            const natural = addCalendarMonths(safeBase, step, zone);
+            const naturalDate = civil(zone, natural);
+            const endDate = civil(zone, end);
+            // P1 e "só aumenta".
+            expect(end.getTime(), label).toBeGreaterThanOrEqual(natural.getTime());
+            expect(end.getTime(), label).toBeGreaterThanOrEqual(plain.getTime());
+            // Presente: no máximo 10 dias além do natural.
+            const gift = days(naturalDate, endDate);
+            expect(gift, label).toBeLessThanOrEqual(MAX_GIFT_MP);
+            maxGift = Math.max(maxGift, gift);
+            // Hora local do vencimento natural.
+            expect(localTime(zone, end), label).toBe(localTime(zone, natural));
+            const ok = cardMpNextPlausible(mpNext, approvedAt, zone, step);
+            const okOracle =
+              mpDate > paidDate && mpDate <= civilAddDays(civilAddMonths(paidDate, step), 7);
+            expect(ok, label).toBe(okOracle);
+            if (ok) {
+              plausible += 1;
+              // P3 com o MP: a cobrança na data dele cai pelo menos 3 dias antes do fim.
+              expect(days(mpDate, endDate), label).toBeGreaterThanOrEqual(CARD_LEAD_DAYS);
+              if (end.getTime() > plain.getTime()) raised += 1;
+            } else {
+              expect(end, label).toEqual(plain);
+            }
+            count += 1;
+          }
+        }
+      }
+    }
+    expect(count).toBe(3 * 2 * 31 * 10);
+    // Os casos cobrem o dado do MP ignorado, aceito e decisivo, e o limite é alcançado.
+    expect(plausible).toBeGreaterThan(count / 3);
+    expect(raised).toBeGreaterThan(50);
+    expect(maxGift).toBe(MAX_GIFT_MP);
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
 // Cartão: "Próxima cobrança" do painel (`cardNextChargeAt`)
 // ---------------------------------------------------------------------------
 
 describe('cardNextChargeAt', () => {
   const anchor = at(SP, '2035-03-28', 12);
 
+  /** A data civil da próxima cobrança, ou `'retrying'`. */
+  function next(
+    a: Date,
+    lastApprovedAt: Date | null,
+    now: Date,
+    timeZone = SP,
+    stepMonths = 1,
+    mpNextAt: Date | null = null,
+  ): string {
+    const r = cardNextChargeAt({ anchor: a, lastApprovedAt, mpNextAt, now, timeZone, stepMonths });
+    return r.retrying ? 'retrying' : civil(timeZone, r.at);
+  }
+
   it('antes da primeira cobrança: o start_date', () => {
-    expect(cardNextChargeAt(anchor, null, at(SP, '2035-03-20', 9), SP, 1)).toEqual(anchor);
+    const r = cardNextChargeAt({
+      anchor,
+      lastApprovedAt: null,
+      now: at(SP, '2035-03-20', 9),
+      timeZone: SP,
+      stepMonths: 1,
+    });
+    expect(r).toEqual({ at: anchor, retrying: false });
     // No próprio dia, antes de o MP processar: ainda o start_date.
-    expect(cardNextChargeAt(anchor, null, at(SP, '2035-03-28', 18), SP, 1)).toEqual(anchor);
+    expect(next(anchor, null, at(SP, '2035-03-28', 18))).toBe('2035-03-28');
   });
 
   it('depois de uma cobrança: a recorrência seguinte, mesmo com o vencimento bem à frente', () => {
     // (c): Pix pago em 15/04 (vencimento 15/05); a cobrança de 28/04 credita até 15/06. A
     // próxima cobrança é 28/05, não 15/06 − 3.
-    const next = cardNextChargeAt(anchor, at(SP, '2035-04-28', 10), at(SP, '2035-05-02', 9), SP, 1);
-    expect(civil(SP, next)).toBe('2035-05-28');
+    expect(next(anchor, at(SP, '2035-04-28', 10), at(SP, '2035-05-02', 9))).toBe('2035-05-28');
     // (d): vencimento 31/01, cobrança no dia 28 de fevereiro: a seguinte é 28/03 (não 31/03).
     const d = at(SP, '2035-01-28', 12);
-    expect(
-      civil(SP, cardNextChargeAt(d, at(SP, '2035-02-28', 8), at(SP, '2035-03-01', 9), SP, 1)),
-    ).toBe('2035-03-28');
+    expect(next(d, at(SP, '2035-02-28', 8), at(SP, '2035-03-01', 9))).toBe('2035-03-28');
   });
 
   it('no dia da recorrência, antes de o MP processar: hoje; depois de aprovada: a seguinte', () => {
     const last = at(SP, '2035-04-28', 10);
-    expect(civil(SP, cardNextChargeAt(anchor, last, at(SP, '2035-05-28', 7), SP, 1))).toBe(
-      '2035-05-28',
-    );
-    expect(
-      civil(SP, cardNextChargeAt(anchor, at(SP, '2035-05-28', 6), at(SP, '2035-05-28', 7), SP, 1)),
-    ).toBe('2035-06-28');
+    expect(next(anchor, last, at(SP, '2035-05-28', 7))).toBe('2035-05-28');
+    expect(next(anchor, at(SP, '2035-05-28', 6), at(SP, '2035-05-28', 7))).toBe('2035-06-28');
   });
 
   it('aprovada na véspera local (MP já no dia seguinte): conta como a do dia seguinte', () => {
     const RB = 'America/Rio_Branco';
     const a = new Date('2035-03-28T15:00:00.000Z');
     const approved = new Date('2035-05-28T03:30:00.000Z'); // 27/05 22:30 no hotel
-    expect(civil(RB, cardNextChargeAt(a, approved, approved, RB, 1))).toBe('2035-06-28');
+    expect(next(a, approved, approved, RB)).toBe('2035-06-28');
   });
 
-  it('cobrança recusada e o dia passou: a próxima a partir de hoje, nunca uma data passada', () => {
+  it('mensal: a recorrência seguinte passou sem aprovação → em nova tentativa, não o ciclo seguinte', () => {
     const last = at(SP, '2035-03-28', 10);
-    expect(civil(SP, cardNextChargeAt(anchor, last, at(SP, '2035-05-02', 9), SP, 1))).toBe(
+    // 28/04 recusada; em 02/05 o MP ainda tenta: nada de "28/05".
+    expect(next(anchor, last, at(SP, '2035-04-29', 9))).toBe('retrying');
+    expect(next(anchor, last, at(SP, '2035-05-02', 9))).toBe('retrying');
+    expect(next(anchor, last, at(SP, '2035-05-27', 23))).toBe('retrying');
+    // No dia da recorrência do ciclo seguinte, o MP cobra esse ciclo: hoje.
+    expect(next(anchor, last, at(SP, '2035-05-28', 9))).toBe('2035-05-28');
+    // A primeira cobrança (o start_date) recusada também.
+    expect(next(anchor, null, at(SP, '2035-04-02', 9))).toBe('retrying');
+  });
+
+  it('anual: a seguinte e a recusa', () => {
+    const y = at(SP, '2036-02-29', 12);
+    expect(next(y, at(SP, '2036-02-29', 13), at(SP, '2036-03-10', 9), SP, 12)).toBe('2037-02-28');
+    // A de 28/02/2037 recusada: em nova tentativa até a de 29/02/2038 (limitada a 28/02).
+    expect(next(y, at(SP, '2036-02-29', 13), at(SP, '2037-03-01', 9), SP, 12)).toBe('retrying');
+    expect(next(y, at(SP, '2036-02-29', 13), at(SP, '2037-12-20', 9), SP, 12)).toBe('retrying');
+    expect(next(y, at(SP, '2036-02-29', 13), at(SP, '2038-02-28', 9), SP, 12)).toBe('2038-02-28');
+  });
+
+  it('o next_payment_date do MP de hoje em diante vence a regra calculada (reancorado na autorização)', () => {
+    // PENDING com start_date 10/03 autorizado e cobrado em 15/03: o MP diz 15/04, não 10/04.
+    const a = at(SP, '2035-03-10', 14, 10);
+    const last = at(SP, '2035-03-15', 10);
+    expect(next(a, last, at(SP, '2035-03-20', 9))).toBe('2035-04-10');
+    expect(next(a, last, at(SP, '2035-03-20', 9), SP, 1, at(SP, '2035-04-15', 10))).toBe(
+      '2035-04-15',
+    );
+    // Sem a data do MP, em 11/04 a regra calculada acharia uma recusa; com ela, 15/04.
+    expect(next(a, last, at(SP, '2035-04-11', 9))).toBe('retrying');
+    expect(next(a, last, at(SP, '2035-04-11', 9), SP, 1, at(SP, '2035-04-15', 10))).toBe(
+      '2035-04-15',
+    );
+    // Recusa no MP com a data de nova tentativa no futuro: ela.
+    expect(
+      next(
+        anchor,
+        at(SP, '2035-03-28', 10),
+        at(SP, '2035-05-01', 9),
+        SP,
+        1,
+        at(SP, '2035-05-03', 9),
+      ),
+    ).toBe('2035-05-03');
+  });
+
+  it('o next_payment_date do MP passado ou velho (o da cobrança já paga) é ignorado', () => {
+    const last = at(SP, '2035-04-28', 10);
+    // Passado: a regra calculada.
+    expect(next(anchor, last, at(SP, '2035-05-02', 9), SP, 1, at(SP, '2035-04-28', 9))).toBe(
       '2035-05-28',
     );
-    expect(civil(SP, cardNextChargeAt(anchor, null, at(SP, '2035-04-02', 9), SP, 1))).toBe(
-      '2035-04-28',
+    // Ainda o dia da cobrança que acabou de passar (o MP não atualizou): a seguinte, não hoje.
+    expect(next(anchor, last, at(SP, '2035-04-28', 11), SP, 1, at(SP, '2035-04-28', 9))).toBe(
+      '2035-05-28',
     );
-  });
-
-  it('anual', () => {
-    const y = at(SP, '2036-02-29', 12);
-    expect(
-      civil(SP, cardNextChargeAt(y, at(SP, '2036-02-29', 13), at(SP, '2036-03-10', 9), SP, 12)),
-    ).toBe('2037-02-28');
+    // Rio Branco: aprovada na véspera local e o MP ainda no dia da recorrência: a seguinte.
+    const RB = 'America/Rio_Branco';
+    const a = new Date('2035-03-28T15:00:00.000Z');
+    const approved = new Date('2035-05-28T03:30:00.000Z'); // 27/05 22:30 no hotel
+    expect(next(a, approved, approved, RB, 1, new Date('2035-05-28T15:00:00.000Z'))).toBe(
+      '2035-06-28',
+    );
   });
 });

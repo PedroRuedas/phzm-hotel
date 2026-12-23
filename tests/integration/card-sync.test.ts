@@ -18,8 +18,10 @@ import {
 } from '@/modules/billing/card-sync';
 import { FAKE_PLATFORM_TOKEN, type PlatformMp } from '@/modules/billing/platform-mp';
 import { createSubscriptionCharge, saveBillingDocument } from '@/modules/billing/subscription';
+import { subscriptionState } from '@/modules/billing/state';
 import { addCalendarMonths, syncSubscriptionPayment } from '@/modules/billing/subscription-sync';
 import { diffDays, todayIn } from '@/lib/dates';
+import { MpError } from '@/modules/payments/mp/client';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
@@ -1007,6 +1009,155 @@ describe('folga do cartão ao longo do ano (spec §5.1, start_date)', () => {
       expect(Math.max(...aligned) - Math.min(...aligned)).toBeLessThanOrEqual(3);
     },
   );
+});
+
+describe('next_payment_date do MP (spec §5.1)', () => {
+  const TZ = 'America/Sao_Paulo';
+
+  async function nextPaymentAt(cardId: string): Promise<Date | null> {
+    const { rows } = await owner.query<{ next_payment_at: Date | null }>(
+      `select next_payment_at from card_preapproval where id = $1`,
+      [cardId],
+    );
+    return rows[0]!.next_payment_at;
+  }
+
+  it('o sync grava o next_payment_date do MP e acompanha a mudança, sem contar como mudança', async () => {
+    const h = await hotel('npd-sync');
+    const row = await activate(h);
+    const start = mp.preapprovals.get(row.preapproval_id)!.nextPaymentDate!;
+    expect(await nextPaymentAt(row.id)).toEqual(start);
+
+    const later = new Date(start.getTime() + 30 * DAY);
+    mp.preapprovals.set(row.preapproval_id, {
+      ...mp.preapprovals.get(row.preapproval_id)!,
+      nextPaymentDate: later,
+    });
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'UNCHANGED',
+    );
+    expect(await nextPaymentAt(row.id)).toEqual(later);
+  });
+
+  /**
+   * O caso do revisor: hotel em atraso cadastra o cartão em 10/03 às 14:00 (start_date "agora +
+   * 10 min", 14:10) e o Dono só conclui o checkout em 15/03 às 10:00. O MP reancora as recorrências
+   * no dia 15 🟡: cobra em 15/03 e diz `next_payment_date` = 15/04.
+   */
+  async function lateAuthorization(tag: string) {
+    const created = new Date('2035-03-10T17:00:00.000Z'); // 14:00 em São Paulo
+    const authorized = new Date('2035-03-15T13:00:00.000Z'); // 10:00
+    const h = await hotel(tag);
+    await owner.query(`update tenant set trial_ends_at = $2, status = 'PAST_DUE' where id = $1`, [
+      h.tenantId,
+      new Date('2035-03-01T15:00:00.000Z'),
+    ]);
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps(created));
+    const row = (await cardRows(h.tenantId))[0]!;
+    const { rows } = await owner.query<{ start_date: Date }>(
+      `select start_date from card_preapproval where id = $1`,
+      [row.id],
+    );
+    expect(rows[0]!.start_date).toEqual(new Date('2035-03-10T17:10:00.000Z'));
+
+    mp.fakeAuthorizePreapproval(row.preapproval_id, { nextPaymentDate: authorized });
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps(authorized));
+    expect(await nextPaymentAt(row.id)).toEqual(authorized);
+    return { h, row, authorized };
+  }
+
+  it('PENDING de 10/03 autorizado em 15/03 e o MP em 15/04: fim ≥ 18/04 e a cobrança de 15/04 encontra o hotel ACTIVE', async () => {
+    const { h, row } = await lateAuthorization('npd-late');
+    const mpNext = new Date('2035-04-15T13:00:00.000Z');
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, {
+      outcome: 'approved',
+      nextPaymentDate: mpNext,
+    });
+    const creditedAt = new Date('2035-03-15T13:01:00.000Z');
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps(creditedAt))).resolves.toBe(
+      'APPROVED',
+    );
+    // Lido uma vez no crédito e gravado.
+    expect(
+      mp.callsTo('getPreapproval').filter((c) => c.args[0] === row.preapproval_id),
+    ).not.toHaveLength(0);
+    expect(await nextPaymentAt(row.id)).toEqual(mpNext);
+    const sub = await subscriptionOf(h.tenantId);
+    expect(sub.status).toBe('ACTIVE');
+    // Pela regra calculada (R_next = 10/04) o fim seria 15/04 10:01, o dia da cobrança real.
+    expect(sub.current_period_end).toEqual(new Date('2035-04-18T13:01:00.000Z'));
+    expect(todayIn(TZ, sub.current_period_end!) >= '2035-04-18').toBe(true);
+
+    // A cobrança de 15/04 sai às 11:00 (depois da hora da primeira) e encontra o hotel em dia.
+    const secondAt = new Date('2035-04-15T14:00:00.000Z');
+    const { rows } = await owner.query<{ trial_ends_at: Date }>(
+      `select trial_ends_at from tenant where id = $1`,
+      [h.tenantId],
+    );
+    expect(
+      subscriptionState(
+        secondAt,
+        { trialEndsAt: rows[0]!.trial_ends_at, currentPeriodEnd: sub.current_period_end },
+        TZ,
+      ),
+    ).toBe('ACTIVE');
+    const ap2 = mp.fakeChargePreapproval(row.preapproval_id, {
+      outcome: 'approved',
+      nextPaymentDate: new Date('2035-05-15T13:00:00.000Z'),
+    });
+    await expect(syncAuthorizedPayment(h.tenantId, ap2.id, deps(secondAt))).resolves.toBe(
+      'APPROVED',
+    );
+    const after = await subscriptionOf(h.tenantId);
+    expect(after.status).toBe('ACTIVE');
+    // Mais um mês, com a mesma folga de 3 dias até a cobrança de 15/05.
+    expect(todayIn(TZ, after.current_period_end!)).toBe('2035-05-18');
+  });
+
+  it('falha ao ler o preapproval no crédito: credita assim mesmo, com o next_payment_at gravado', async () => {
+    const { h, row } = await lateAuthorization('npd-fail');
+    // O último sync gravou 15/04 (a data vem do webhook do preapproval depois da cobrança).
+    mp.preapprovals.set(row.preapproval_id, {
+      ...mp.preapprovals.get(row.preapproval_id)!,
+      nextPaymentDate: new Date('2035-04-15T13:00:00.000Z'),
+    });
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    const get = mp.getPreapproval.bind(mp);
+    mp.getPreapproval = async () => {
+      throw new MpError('UNAVAILABLE', 503, 'Falha simulada');
+    };
+    try {
+      await expect(
+        syncAuthorizedPayment(h.tenantId, ap.id, deps(new Date('2035-03-15T13:01:00.000Z'))),
+      ).resolves.toBe('APPROVED');
+    } finally {
+      mp.getPreapproval = get;
+    }
+    expect((await subscriptionOf(h.tenantId)).current_period_end).toEqual(
+      new Date('2035-04-18T13:01:00.000Z'),
+    );
+  });
+
+  it('falha ao ler o preapproval e nada gravado de plausível: credita pela regra calculada', async () => {
+    const { h, row } = await lateAuthorization('npd-none');
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    const get = mp.getPreapproval.bind(mp);
+    mp.getPreapproval = async () => {
+      throw new MpError('UNAVAILABLE', 503, 'Falha simulada');
+    };
+    try {
+      await expect(
+        syncAuthorizedPayment(h.tenantId, ap.id, deps(new Date('2035-03-15T13:01:00.000Z'))),
+      ).resolves.toBe('APPROVED');
+    } finally {
+      mp.getPreapproval = get;
+    }
+    // O gravado é o da autorização (15/03, o próprio dia): ignorado. Natural = 15/04 10:01.
+    const sub = await subscriptionOf(h.tenantId);
+    expect(sub.status).toBe('ACTIVE');
+    expect(sub.current_period_end).toEqual(new Date('2035-04-15T13:01:00.000Z'));
+  });
 });
 
 describe('syncCardPaymentReversal', () => {

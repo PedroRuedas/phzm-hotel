@@ -32,6 +32,7 @@ CREATE TABLE "card_preapproval" (
     "card_amount" INTEGER NOT NULL,
     "card_amount_pending" INTEGER,
     "start_date" TIMESTAMPTZ(3) NOT NULL,
+    "next_payment_at" TIMESTAMPTZ(3),
     "init_point" TEXT,
     "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "authorized_at" TIMESTAMPTZ(3),

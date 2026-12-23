@@ -128,6 +128,31 @@ describe('FakeMp: preapproval e cobranças autorizadas', () => {
     expect((await mp!.getPreapproval('PLAT', created.id)).status).toBe('authorized');
   });
 
+  it('next_payment_date: o start_date na criação; reancorado na autorização e atualizado pela cobrança', async () => {
+    const mp = new FakeMp();
+    const p = await mp.createPreapproval('PLAT', preInput);
+    expect(p.nextPaymentDate).toEqual(preInput.startDate);
+    // Sem opção, autorizar e cobrar não mexem na data (o crédito ignora o start_date passado).
+    mp.fakeAuthorizePreapproval(p.id);
+    mp.fakeChargePreapproval(p.id, { outcome: 'approved' });
+    expect((await mp.getPreapproval('PLAT', p.id)).nextPaymentDate).toEqual(preInput.startDate);
+
+    const q = await mp.createPreapproval('PLAT', preInput);
+    const authorizedOn = new Date('2026-12-27T13:00:00Z');
+    expect(
+      mp.fakeAuthorizePreapproval(q.id, { nextPaymentDate: authorizedOn }).nextPaymentDate,
+    ).toEqual(authorizedOn);
+    expect(await mp.getPreapproval('PLAT', q.id)).toMatchObject({
+      status: 'authorized',
+      nextPaymentDate: authorizedOn,
+    });
+    const nextMonth = new Date('2027-01-27T13:00:00Z');
+    mp.fakeChargePreapproval(q.id, { outcome: 'approved', nextPaymentDate: nextMonth });
+    expect((await mp.getPreapproval('PLAT', q.id)).nextPaymentDate).toEqual(nextMonth);
+    mp.fakeChargePreapproval(q.id, { outcome: 'recycling', nextPaymentDate: null });
+    expect((await mp.getPreapproval('PLAT', q.id)).nextPaymentDate).toBeNull();
+  });
+
   it('get de id desconhecido -> NOT_FOUND', async () => {
     const mp = new FakeMp();
     await expect(mp.getPreapproval('PLAT', 'nada')).rejects.toMatchObject({ code: 'NOT_FOUND' });

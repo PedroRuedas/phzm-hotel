@@ -22,6 +22,9 @@ import {
 /** Onde o Dono gerencia as assinaturas na conta dele do Mercado Pago. */
 const MP_SUBSCRIPTIONS_URL = 'https://www.mercadopago.com.br/subscriptions';
 
+/** No lugar da "Próxima cobrança" quando a cobrança esperada não passou (recusa, `recycling`). */
+export const CARD_RETRYING_TEXT = 'O Mercado Pago está tentando cobrar de novo.';
+
 /** Data no fuso do hotel (DD/MM/AAAA). */
 export function cardDate(iso: string | null, timezone: string): string {
   if (!iso) return '—';
@@ -48,7 +51,9 @@ export function CardStatusLine({ card, timezone }: { card: CardView; timezone: s
   if (!card.status || card.status === 'CANCELLED') return null;
   let text: string;
   if (card.status === 'AUTHORIZED') {
-    text = `Cobrança automática no cartão ativa. Próxima cobrança em ${cardDate(card.nextChargeAt, timezone)}: ${formatBRL(card.amount ?? 0)}.`;
+    text = card.nextChargeRetrying
+      ? `Cobrança automática no cartão ativa. ${CARD_RETRYING_TEXT}`
+      : `Cobrança automática no cartão ativa. Próxima cobrança em ${cardDate(card.nextChargeAt, timezone)}: ${formatBRL(card.amount ?? 0)}.`;
   } else if (card.status === 'PAUSED') {
     text = 'A cobrança no cartão está pausada no Mercado Pago.';
   } else {
@@ -384,10 +389,14 @@ export function CardPanel({
     >
       <p className="flex items-start gap-2 font-medium">
         <CreditCard aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
-        <span>
-          Cobrança automática ativa. Próxima cobrança em{' '}
-          {cardDate(card.nextChargeAt, view.timezone)}: {formatBRL(card.amount ?? 0)}.
-        </span>
+        {card.nextChargeRetrying ? (
+          <span>Cobrança automática ativa. {CARD_RETRYING_TEXT}</span>
+        ) : (
+          <span>
+            Cobrança automática ativa. Próxima cobrança em{' '}
+            {cardDate(card.nextChargeAt, view.timezone)}: {formatBRL(card.amount ?? 0)}.
+          </span>
+        )}
       </p>
       {card.plan && card.cycle ? (
         <p className="text-sm text-muted-foreground">

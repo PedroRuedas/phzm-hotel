@@ -307,9 +307,15 @@ export class FakeMp implements MpClient {
     return all;
   }
 
-  /** Só teste: o Dono concluiu o checkout do cartão. */
-  fakeAuthorizePreapproval(id: string): Preapproval {
-    return this.setPreapproval(id, { status: 'authorized' });
+  /**
+   * Só teste: o Dono concluiu o checkout do cartão. `nextPaymentDate`: o MP reancora as
+   * recorrências na autorização (🟡, a confirmar no sandbox); sem ele, fica o `start_date`.
+   */
+  fakeAuthorizePreapproval(id: string, opts: { nextPaymentDate?: Date | null } = {}): Preapproval {
+    return this.setPreapproval(id, {
+      status: 'authorized',
+      ...(opts.nextPaymentDate !== undefined ? { nextPaymentDate: opts.nextPaymentDate } : {}),
+    });
   }
 
   /** Só teste: o MP cancelou o preapproval (ou o Dono cancelou pelo app do MP). */
@@ -320,13 +326,18 @@ export class FakeMp implements MpClient {
   /**
    * Só teste: o MP cobra o cartão. `approved` → `processed` com `payment` `approved` do mesmo
    * valor; `rejected` → `processed` com `payment` `rejected`; `recycling` → em nova tentativa,
-   * sem `payment`.
+   * sem `payment`. `nextPaymentDate`: o `next_payment_date` que o preapproval passa a devolver
+   * depois desta cobrança; sem ele, não muda (o padrão é o `start_date`, já passado, que o crédito
+   * ignora).
    */
   fakeChargePreapproval(
     id: string,
-    opts: { outcome: 'approved' | 'rejected' | 'recycling' },
+    opts: { outcome: 'approved' | 'rejected' | 'recycling'; nextPaymentDate?: Date | null },
   ): AuthorizedPayment {
     const p = this.preapprovalOrThrow(id);
+    if (opts.nextPaymentDate !== undefined) {
+      this.setPreapproval(id, { nextPaymentDate: opts.nextPaymentDate });
+    }
     let paymentId: string | null = null;
     if (opts.outcome !== 'recycling') {
       paymentId = this.nextId();

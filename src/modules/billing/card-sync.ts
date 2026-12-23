@@ -146,7 +146,9 @@ async function lockTenant(tx: TenantTx, tenantId: string): Promise<void> {
  * autorizar ou cancelar apaga o `init_point`. Um cartão AUTHORIZED ou PAUSED cancelado no MP sem
  * ação nossa → `card_cancelled {by: 'provider'}` e `CARD_CANCELLED`. Valor do MP ≠ `card_amount`:
  * o `card_amount_pending` igual confirma plano e valor juntos (`card_amount_changed {by: 'sync'}`);
- * senão alerta `card_amount_drift`. Fora do pendente, nunca troca o plano.
+ * senão alerta `card_amount_drift`. Fora do pendente, nunca troca o plano. Grava o
+ * `next_payment_date` do MP em `next_payment_at` (não conta como mudança): o crédito e o painel
+ * usam (spec §5.1).
  */
 export async function syncCardSubscription(
   tenantId: string,
@@ -217,12 +219,20 @@ export async function syncCardSubscription(
         authorizedAt: true,
         startDate: true,
         createdAt: true,
+        nextPaymentAt: true,
       },
     });
     if (!row) return 'IGNORED';
     if (row.status === 'CANCELLED' && to !== 'CANCELLED') return 'UNCHANGED';
     const now = clock();
     let changed = false;
+
+    if ((row.nextPaymentAt?.getTime() ?? null) !== (remote.nextPaymentDate?.getTime() ?? null)) {
+      await tx.cardPreapproval.update({
+        where: { id: row.id },
+        data: { nextPaymentAt: remote.nextPaymentDate },
+      });
+    }
 
     if (to !== row.status) {
       await tx.cardPreapproval.update({
@@ -466,12 +476,14 @@ export async function syncAuthorizedPayment(
     return existing ? 'ALREADY' : 'NOOP';
   }
 
-  // 3. Aprovada: credita uma vez, com o hotel travado.
+  // 3. Aprovada: credita uma vez, com o hotel travado. Antes, fora da transação, o
+  // `next_payment_date` atual do MP (uma chamada; se falhar, segue com o gravado).
   const approved = payment;
+  const mpNext = await fetchNextPaymentDate(platform, tenantId, ap.preapprovalId);
   const credited = await withTenant(
     tenantId,
     async (tx): Promise<{ outcome: AuthorizedPaymentOutcome; pixToCancel?: string | null }> => {
-      const r = await creditCardPayment(tx, tenantId, card.id, ap, approved, clock());
+      const r = await creditCardPayment(tx, tenantId, card.id, ap, approved, clock(), mpNext);
       if (r !== 'APPROVED') return { outcome: r };
       // O período já está pago: um Pix aberto (gerado no atraso) seria cobrança em dobro. Encerra
       // aqui e cancela no MP depois do commit, como `startCardSubscription`.
@@ -496,6 +508,32 @@ export async function syncAuthorizedPayment(
   return credited.outcome;
 }
 
+/**
+ * O `next_payment_date` do preapproval, lido uma vez no crédito de uma cobrança aprovada.
+ * `undefined` quando a leitura falha (MP fora, `NOT_FOUND`) ou o preapproval não é deste hotel:
+ * o crédito segue com o `next_payment_at` gravado, ou sem ele.
+ */
+async function fetchNextPaymentDate(
+  platform: PlatformMp,
+  tenantId: string,
+  preapprovalId: string,
+): Promise<{ value: Date | null } | undefined> {
+  try {
+    const remote = await platform.client.getPreapproval(platform.accessToken, preapprovalId);
+    if (remote.externalReference !== `sub:${tenantId}`) return undefined;
+    return { value: remote.nextPaymentDate };
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'subscription.card_next_payment_unavailable',
+        tenantId,
+        code: mpCode(error),
+      }),
+    );
+    return undefined;
+  }
+}
+
 /** Passos 3 a 5 do `syncAuthorizedPayment`, na transação do chamador. */
 async function creditCardPayment(
   tx: TenantTx,
@@ -504,6 +542,7 @@ async function creditCardPayment(
   ap: AuthorizedPayment,
   approved: MpPayment,
   now: Date,
+  mpNext: { value: Date | null } | undefined,
 ): Promise<AuthorizedPaymentOutcome> {
   await lockTenant(tx, tenantId);
   const existing = await tx.subscriptionPayment.findFirst({
@@ -521,9 +560,16 @@ async function creditCardPayment(
       cardCycle: true,
       cardAmount: true,
       startDate: true,
+      nextPaymentAt: true,
     },
   });
   if (!row) return 'IGNORED';
+  if (mpNext && (row.nextPaymentAt?.getTime() ?? null) !== (mpNext.value?.getTime() ?? null)) {
+    await tx.cardPreapproval.update({
+      where: { id: row.id },
+      data: { nextPaymentAt: mpNext.value },
+    });
+  }
   const subscription = await tx.subscription.findUnique({
     where: { tenantId },
     select: { cardPreapprovalId: true, founderDiscount: true },
@@ -558,8 +604,9 @@ async function creditCardPayment(
     },
     now,
     // O MP repete o dia do `start_date`: o fim do período fica ao menos 3 dias depois da próxima
-    // cobrança (`cardPeriodEnd`).
-    { cardAnchor: row.startDate },
+    // cobrança (`cardPeriodEnd`), calculada ou, se plausível, a que o MP informa (lida agora ou,
+    // se a leitura falhou, a gravada no último sync).
+    { cardAnchor: row.startDate, cardMpNext: mpNext ? mpNext.value : row.nextPaymentAt },
   );
 
   // 4. O dinheiro entrou: credita mesmo com valor diferente, e avisa.
