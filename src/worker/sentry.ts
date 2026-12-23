@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/node';
 
 import { SENTRY_DATA_COLLECTION, scrubEvent } from '@/server/observability/scrub';
+import { sentryRuntimeOptions } from '@/server/observability/sentry-env';
 
 /** Sentry do worker. Sem `SENTRY_DSN`, não inicia e `reportJobError` não envia nada. */
 export function initWorkerSentry(): void {
@@ -8,8 +9,7 @@ export function initWorkerSentry(): void {
   if (!dsn) return;
   Sentry.init({
     dsn,
-    environment: process.env.RAILWAY_ENVIRONMENT_NAME ?? process.env.NODE_ENV,
-    release: process.env.RAILWAY_GIT_COMMIT_SHA,
+    ...sentryRuntimeOptions(process.env),
     serverName: 'worker',
     dataCollection: SENTRY_DATA_COLLECTION,
     tracesSampleRate: 0,

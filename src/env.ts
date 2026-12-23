@@ -10,6 +10,12 @@ const envObject = z.object({
   // Sem chave, os e-mails vão para o console (desenvolvimento e testes).
   RESEND_API_KEY: z.string().min(1).optional(),
   EMAIL_FROM: z.string().min(1).default('Phzm Hotel <nao-responda@phzm.com.br>'),
+  // Fase 6B: endereço de suporte no reply-to e no rodapé. Sem ela, o e-mail sai sem reply-to.
+  EMAIL_REPLY_TO: z.email().optional(),
+  // Fase 6B: '1' permite o console com NODE_ENV=production só com APP_URL local (o E2E).
+  EMAIL_CONSOLE: z.enum(['1']).optional(),
+  // Fase 6B: '1' acrescenta a versão `e2e` dos termos, vigente desde ontem. Só com APP_URL local.
+  TERMS_E2E_VERSION: z.enum(['1']).optional(),
   // Cadastros por IP por hora. Só os testes e2e sobem (todos vêm do mesmo IP).
   SIGNUP_LIMIT_PER_HOUR: z.coerce.number().int().positive().default(5),
   // Mercado Pago (Fase 3B). Sem MP_CLIENT_ID o app se comporta como na Fase 3A.
@@ -22,8 +28,15 @@ const envObject = z.object({
   MP_TEST_ACCESS_TOKEN: z.string().min(1).optional(),
   // 32 bytes em base64 (AES-256-GCM dos tokens do MP e do CPF). Gere: openssl rand -base64 32
   PAYMENTS_ENCRYPTION_KEY: z.string().min(1).optional(),
+  // Fase 6B: '1' libera a ativação nova do cartão recorrente (preapproval da plataforma). Lida
+  // direto do ambiente em `cardAvailable` (platform-mp.ts); aqui só documenta e valida o formato.
+  MP_PLATFORM_CARD_ENABLED: z.enum(['0', '1']).optional(),
   // Fase 4 (iCal): '1' libera http e loopback no download de calendários. Só E2E e dev.
   ICAL_ALLOW_INSECURE: z.string().min(1).optional(),
+  // Fase 6B (Sentry): ambiente (`production` na VM) e commit da imagem. O Sentry lê direto do
+  // ambiente (sentry-env.ts); aqui só documenta e valida o formato.
+  APP_ENV: z.string().min(1).optional(),
+  SENTRY_RELEASE: z.string().min(1).optional(),
 });
 
 const envSchema = envObject.superRefine((env, ctx) => {

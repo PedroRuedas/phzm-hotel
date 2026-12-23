@@ -13,7 +13,16 @@ import { type SignupState, signupAction } from './actions';
 
 const initialState: SignupState = { fieldErrors: {} };
 
-export function SignupForm() {
+const LINK_CLASS = 'font-medium text-primary underline underline-offset-4';
+
+/** Versão dos termos anunciada (aviso prévio), mostrada junto da vigente para o aceite. */
+export interface UpcomingTerms {
+  version: string;
+  /** `dd/MM/yyyy` em que passa a valer. */
+  effectiveLabel: string;
+}
+
+export function SignupForm({ upcomingTerms = null }: { upcomingTerms?: UpcomingTerms | null }) {
   const [state, formAction, pending] = useActionState(signupAction, initialState);
   // Campos controlados: o reset automático do form (React 19) não apaga o que foi digitado.
   const [accepted, setAccepted] = useState(false);
@@ -110,12 +119,7 @@ export function SignupForm() {
           />
           <span className="text-[0.9375rem] leading-snug">
             Li e aceito os{' '}
-            <Link
-              href="/termos"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-medium text-primary underline underline-offset-4"
-            >
+            <Link href="/termos" target="_blank" rel="noopener noreferrer" className={LINK_CLASS}>
               Termos de uso
             </Link>{' '}
             e a{' '}
@@ -123,12 +127,38 @@ export function SignupForm() {
               href="/privacidade"
               target="_blank"
               rel="noopener noreferrer"
-              className="font-medium text-primary underline underline-offset-4"
+              className={LINK_CLASS}
             >
               Política de privacidade
             </Link>
+            {upcomingTerms ? (
+              <>
+                , e as novas versões dos{' '}
+                <Link
+                  href={`/termos/${upcomingTerms.version}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={LINK_CLASS}
+                >
+                  Termos
+                </Link>{' '}
+                e da{' '}
+                <Link
+                  href={`/privacidade/${upcomingTerms.version}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={LINK_CLASS}
+                >
+                  Política
+                </Link>{' '}
+                que valem a partir de {upcomingTerms.effectiveLabel}
+              </>
+            ) : null}
           </span>
         </label>
+        {upcomingTerms ? (
+          <input type="hidden" name="upcomingTermsVersion" value={upcomingTerms.version} />
+        ) : null}
         {errors.acceptTerms ? (
           <p id="acceptTerms-error" role="alert" className="text-sm text-destructive">
             {errors.acceptTerms}

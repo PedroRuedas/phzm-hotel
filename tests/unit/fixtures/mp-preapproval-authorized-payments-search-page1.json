@@ -1,0 +1,27 @@
+{
+  "paging": { "offset": 0, "limit": 2, "total": 3 },
+  "results": [
+    {
+      "id": 7114264301,
+      "type": "scheduled",
+      "preapproval_id": "2c938084726fca480172750000000000",
+      "currency_id": "BRL",
+      "transaction_amount": 99.5,
+      "debit_date": "2026-10-22T10:10:00.000-04:00",
+      "status": "processed",
+      "card_id": 9876543210,
+      "payment": { "id": 1311234501, "status": "approved", "status_detail": "accredited" }
+    },
+    {
+      "id": 7114264302,
+      "type": "scheduled",
+      "preapproval_id": "2c938084726fca480172750000000000",
+      "currency_id": "BRL",
+      "transaction_amount": 99.5,
+      "debit_date": "2026-11-22T10:10:00.000-04:00",
+      "status": "processed",
+      "card_id": 9876543210,
+      "payment": { "id": 1311234502, "status": "approved", "status_detail": "accredited" }
+    }
+  ]
+}

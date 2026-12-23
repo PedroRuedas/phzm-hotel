@@ -355,7 +355,7 @@ restrito ou suspenso se atrasar. Spec e plano em `docs/superpowers/` (2026-12-18
   de 2 quartos acima do limite e teste de 30 dias.
 - **Estados:** teste, ativa, vencida (1 a 7 dias de atraso, só aviso), restrita (8 a 59 dias: sem
   reserva nova no balcão nem na vitrine, mas check-out, pagamento e consumo seguem) e suspensa
-  (60 dias ou mais: painel só para consulta; o dono ainda paga). O job diário `billing.tick`
+  (60 dias ou mais: painel só para consulta; o dono ainda paga). O job horário `billing.tick`
   recalcula o estado das datas, no fuso do hotel.
 - **Assinatura:** página do dono com o plano recomendado, CPF/CNPJ cifrado e Pix com QR code,
   confirmado pelo webhook da plataforma ou pela varredura do worker. Sem o token da plataforma, a
@@ -367,7 +367,36 @@ restrito ou suspenso se atrasar. Spec e plano em `docs/superpowers/` (2026-12-18
 - **Piloto:** o seed do Hotel Líder o deixa numa assinatura Hotel ativa por 1 ano.
 - **Deploy:** Dockerfile e roteiro do Railway abaixo.
 
-Ficam para a 6B: ir ao ar, cobrança recorrente no cartão e a revisão jurídica dos termos.
+A 6B (abaixo) trouxe cobrança no cartão, e-mails, operação e jurídico.
+
+## Fase 6B: cobrança no cartão, e-mails, operação e jurídico
+
+Spec e plano em `docs/superpowers/` (2026-12-22).
+
+- **Produção:** Sentry com ambiente (`APP_ENV`) e commit da imagem, limite de logs do Docker,
+  backup diário cifrado com `age` e copiado para o R2, `restore.sh` com conferência da decifração,
+  heartbeats no Healthchecks.io e crontab versionado. Tudo no runbook,
+  [`docs/operacao/runbook.md`](docs/operacao/runbook.md).
+- **E-mails de cobrança:** o evento grava a linha em `billing_notification` (outbox) na mesma
+  transação e o worker envia pela fila `billing.notify` a cada minuto: vence em 7, 3 e 1 dia,
+  venceu, restrita, suspensa, pagamento confirmado, cobrança do cartão recusada, cartão cancelado
+  e termos atualizados. Só para o Dono; hotel sem Dono fica `SKIPPED`. `EMAIL_REPLY_TO` põe o
+  endereço de suporte no reply-to.
+- **Esqueci minha senha:** `/esqueci-senha` manda o link e `/redefinir-senha?token=` troca a senha
+  (mínimo 10 caracteres), com limite por e-mail e por IP e auditoria.
+- **Termos versionados:** cada versão dos termos e da privacidade tem página própria
+  (`/termos/<versão>`, `/privacidade/<versão>`), o aceite fica no histórico e o Dono reaceita a
+  versão nova antes de seguir no painel (Gerente e Recepção só veem a faixa). O pacote para o
+  advogado está em `docs/legal/`.
+- **Cartão recorrente:** a página "Assinatura" oferece "Pagar no cartão automaticamente" pelo
+  `/preapproval` do Mercado Pago da plataforma (nunca o token do hotel). A primeira cobrança sai 3
+  dias antes do vencimento; com o cartão ativo o Pix some até o hotel atrasar. Cada cobrança
+  aprovada estende o período pela mesma função do Pix (`creditSubscriptionPeriod`). Webhook por
+  tópico e varredura `billing.card-sweep` a cada 30 minutos; troca de plano, cancelamento pelo Dono
+  ou pelo admin, estorno e contestação marcados no histórico. Nenhum dado do cartão passa pelo app.
+- **Cartão desligado por padrão:** `MP_PLATFORM_CARD_ENABLED=1` liga só a ativação nova; o resto
+  roda sempre que há MP da plataforma. Ligar em produção só depois da aplicação de produção e do
+  roteiro do sandbox (runbook, "Ligar o cartão em produção"). Testado só com o `FakeMp`.
 
 ## Variáveis de ambiente
 
@@ -483,11 +512,17 @@ ar (mesmo com o worker `stale`, para o deploy não oscilar) e 503 com o banco fo
 
 O piloto roda em https://phzm.com.br numa VM Always Free da Oracle (Ampere, Ubuntu 24.04), com os
 arquivos de `deploy/oracle/`: `docker-compose.yml` (Postgres 17, `release` com as migrações e o
-login `phzm_web`, worker, web e Caddy com HTTPS automático), `Caddyfile` e `backup.sh` (pg_dump
-diário às 03:30 em `/opt/phzm/backups`, 14 dias). O DNS fica na Cloudflare em "DNS only".
+login `phzm_web`, worker, web e Caddy com HTTPS automático), `Caddyfile`, `backup.sh` (dump diário
+às 03:30, cifrado com `age` e copiado para o R2), `restore.sh` e `crontab`. O DNS fica na Cloudflare
+em "DNS only".
+
+**Operação:** monitor, heartbeats, Sentry, cofre, backup e restauração, site fora, deploy falhou,
+recriar a VM, estorno de cobrança em dobro e ligar o cartão estão no runbook,
+[`docs/operacao/runbook.md`](docs/operacao/runbook.md).
 
 - **Segredos:** `/opt/phzm/deploy/oracle/.env` (modo 600), gerado no próprio servidor e nunca no
-  git. Guarde uma cópia num gerenciador de senhas: ele tem a `PAYMENTS_ENCRYPTION_KEY`.
+  git. A cópia fica no cofre junto com a chave privada do `age` (runbook, §2): ele tem a
+  `PAYMENTS_ENCRYPTION_KEY`.
 - **Trocar um segredo** sem ele aparecer na tela: copie o valor e rode no PowerShell
   `Get-Clipboard | ssh -i ~/.ssh/phzm_oracle ubuntu@<ip> /opt/phzm/deploy/oracle/set-secret.sh NOME`.
   O script grava no `.env` e reinicia web e worker.
@@ -513,4 +548,7 @@ A `main` é a versão oficial: todo trabalho parte dela e volta para ela. O flux
    envio da ficha à FNRH (gov.br com Cadastur) e documentos no R2.
 6. **Assinatura, landing e onboarding**: 6A pronta, com planos, assinatura por Pix da plataforma,
    estados de atraso, administração, "Primeiros passos", landing com preços e preparo do deploy.
-   A 6B fica para depois: ir ao ar, cobrança recorrente no cartão e revisão jurídica.
+   6B pronta (spec e plano em `docs/superpowers/`, 2026-12-22): cobrança recorrente no cartão
+   (desligada até a aplicação de produção do Mercado Pago e o roteiro do sandbox), e-mails de
+   cobrança, esqueci minha senha, termos versionados com reaceite, backup cifrado fora da VM e
+   runbook do piloto. Fica de fora: a revisão do advogado (pacote em `docs/legal/`).

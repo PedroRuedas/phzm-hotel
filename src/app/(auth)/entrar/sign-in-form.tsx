@@ -60,6 +60,12 @@ export function SignInForm({
           onChange={(e) => setPassword(e.target.value)}
         />
       </FieldGroup>
+      <Link
+        href="/esqueci-senha"
+        className="-mt-3 inline-flex min-h-11 w-fit items-center text-sm font-medium text-primary underline-offset-4 hover:underline"
+      >
+        Esqueci minha senha
+      </Link>
       <div className="flex flex-col gap-4">
         <SubmitButton pending={pending} pendingLabel="Entrando…" size="lg" className="w-full">
           Entrar

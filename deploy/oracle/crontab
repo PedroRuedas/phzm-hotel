@@ -1,0 +1,4 @@
+# Cron do usuário ubuntu na VM do piloto. Instale com: crontab /opt/phzm/deploy/oracle/crontab
+# (substitui o crontab inteiro do usuário; confira depois com `crontab -l`).
+30 3 * * * bash /opt/phzm/deploy/oracle/backup.sh >> /opt/phzm/backup.log 2>&1
+*/5 * * * * bash /opt/phzm/deploy/oracle/auto-deploy.sh >> /opt/phzm/deploy.log 2>&1

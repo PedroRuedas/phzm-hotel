@@ -101,7 +101,9 @@ const MODULES = {
   assinatura: {
     load: () => import('@/app/(app)/[tenantSlug]/assinatura/actions'),
     shape: 'result',
-    // Todos veem o status, mas escolher plano e gerar o Pix é só do dono (billing.manage).
+    // Todos veem o status, mas escolher plano e gerar o Pix é só do dono (billing.manage). As
+    // actions do cartão (6B: ativar, cancelar, trocar o plano e sincronizar na volta do MP) entram
+    // pelos exports: cada uma é chamada sem sessão e com a Recepção, e tem de recusar.
     role: 'front_desk',
     permission: 'billing.manage',
     denied: 'Só o dono do hotel pode gerenciar a assinatura.',
@@ -144,6 +146,14 @@ const MODULES = {
     role: 'front_desk',
     permission: 'guests.export_delete',
     denied: 'Só o dono ou o gerente podem exportar ou anonimizar dados de hóspedes.',
+  },
+  'termos-atualizados': {
+    load: () => import('@/app/(app)/[tenantSlug]/termos-atualizados/actions'),
+    shape: 'result',
+    // O contrato é com o hotel: só o Dono aceita os termos novos (o Gerente também não).
+    role: 'manager',
+    permission: 'terms.accept',
+    denied: 'Só o dono do hotel pode aceitar os termos novos.',
   },
   governanca: {
     load: () => import('@/app/(app)/[tenantSlug]/governanca/actions'),

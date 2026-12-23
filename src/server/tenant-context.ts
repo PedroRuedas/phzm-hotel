@@ -4,6 +4,7 @@ import { cache } from 'react';
 import { getBrand } from '@/brands/registry';
 import type { HotelBrand } from '@/brands/types';
 import type { TenantStatus } from '@/generated/prisma/enums';
+import { hasCardOnFile } from '@/modules/billing/card-rules';
 import { guardPage } from '@/server/auth/page-guard';
 import type { Role } from '@/server/auth/permissions';
 import { listMyTenants, requireMembership } from '@/server/auth/session';
@@ -23,6 +24,8 @@ export interface TenantContext {
     trialEndsAt: Date;
     /** Fim do período pago; nulo enquanto nunca pagou. */
     currentPeriodEnd: Date | null;
+    /** Cartão `AUTHORIZED` ou `PAUSED` (`hasCardOnFile`): a faixa de atraso fala do cartão. */
+    hasCard: boolean;
     timezone: string;
   };
   hotels: Array<{ slug: string; name: string }>;
@@ -53,9 +56,15 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
         });
         const subscription = await tx.subscription.findUnique({
           where: { tenantId },
-          select: { currentPeriodEnd: true },
+          select: { currentPeriodEnd: true, cardPreapproval: { select: { status: true } } },
         });
-        return row ? { ...row, currentPeriodEnd: subscription?.currentPeriodEnd ?? null } : null;
+        return row
+          ? {
+              ...row,
+              currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
+              hasCard: hasCardOnFile(subscription?.cardPreapproval?.status),
+            }
+          : null;
       }),
       listMyTenants(userId),
       db.user.findUnique({ where: { id: userId }, select: { name: true } }),

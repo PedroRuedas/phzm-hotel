@@ -18,6 +18,7 @@ const MATRIX: ReadonlyArray<readonly [Action, Role[]]> = [
   ['housekeeping.update', ['owner', 'manager', 'front_desk', 'housekeeping']],
   ['guests.export_delete', ['owner', 'manager']],
   ['payments.connect', ['owner']],
+  ['terms.accept', ['owner']],
 ];
 
 const CASES = MATRIX.flatMap(([action, allowed]) =>
@@ -25,15 +26,15 @@ const CASES = MATRIX.flatMap(([action, allowed]) =>
 );
 
 describe('permissions matrix', () => {
-  it('has 52 cases', () => {
-    expect(CASES).toHaveLength(52);
+  it('has 56 cases', () => {
+    expect(CASES).toHaveLength(56);
   });
 
   it('ROLES lists exactly the 4 roles', () => {
     expect([...ROLES].sort()).toEqual([...ALL].sort());
   });
 
-  it('ACTIONS lists exactly the 13 expected actions', () => {
+  it('ACTIONS lists exactly the 14 expected actions', () => {
     expect([...ACTIONS].sort()).toEqual(MATRIX.map(([a]) => a).sort());
   });
 

@@ -2,6 +2,9 @@
 # Deploy automático do piloto (cron a cada 5 minutos). Busca a `main` do GitHub e, se ela mudou
 # e o CI daquele commit passou, faz backup do banco, atualiza o código e reconstrói a stack.
 # Se o site não voltar saudável, volta para o commit anterior. Log: /opt/phzm/deploy.log.
+# Heartbeat (HC_DEPLOY_URL no .env): ping quando o deploy termina saudável e `/fail` quando o
+# backup do deploy falha, no rollback ou com o site fora depois de voltar. Sem a chave, não pinga.
+# O commit vai para a imagem (GIT_SHA → `release` do Sentry) só no `up --build`.
 # Nada de segredo aqui: o repositório é público e o .env (git-ignored) fica intocado.
 set -euo pipefail
 
@@ -9,6 +12,14 @@ app=/opt/phzm
 repo=PedroRuedas/phzm-hotel
 compose="docker compose -f $app/deploy/oracle/docker-compose.yml"
 log() { echo "$(date '+%F %T') $*"; }
+# Lê uma chave do .env sem carregar (nem exportar) os outros segredos. Ausente → vazio.
+env_get() { grep -m1 "^$1=" "$app/deploy/oracle/.env" 2>/dev/null | cut -d= -f2- || true; }
+ping_hc() {
+  local url
+  url=$(env_get HC_DEPLOY_URL)
+  [ -n "$url" ] || return 0
+  curl -fsS -m 10 --retry 3 "$url$1" > /dev/null || log "aviso: o ping do Healthchecks falhou"
+}
 
 exec 9>/tmp/phzm-deploy.lock
 flock -n 9 || exit 0
@@ -33,7 +44,11 @@ case "$ci" in
 esac
 
 log "deploy ${current:0:7} -> ${target:0:7}"
-bash "$app/deploy/oracle/backup.sh"
+if ! bash "$app/deploy/oracle/backup.sh" --pre-deploy; then
+  log "FALHOU o backup do deploy; ${target:0:7} fica para o próximo ciclo"
+  ping_hc /fail
+  exit 1
+fi
 git reset -q --hard "$target"
 
 healthy() {
@@ -44,15 +59,18 @@ healthy() {
   return 1
 }
 
-if $compose up -d --build --remove-orphans && healthy; then
+if GIT_SHA="$(git rev-parse HEAD)" $compose up -d --build --remove-orphans && healthy; then
   log "ok ${target:0:7}"
+  ping_hc ""
   docker image prune -f >/dev/null
   docker builder prune -f --filter until=72h >/dev/null
 else
   log "FALHOU ${target:0:7}; voltando para ${current:0:7}"
   echo "$target" > "$app/deploy-failed"
+  # Pinga antes de voltar: se o `up` do rollback também falhar, o set -e sai daqui sem avisar.
+  ping_hc /fail
   git reset -q --hard "$current"
-  $compose up -d --build --remove-orphans
+  GIT_SHA="$(git rev-parse HEAD)" $compose up -d --build --remove-orphans
   healthy && log "voltou para ${current:0:7}" || log "ATENÇÃO: site fora do ar após voltar"
   exit 1
 fi

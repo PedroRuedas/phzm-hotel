@@ -1,4 +1,8 @@
 import type { Metadata } from 'next';
+import { connection } from 'next/server';
+
+import { formatLegalDate } from '@/components/legal/legal-document';
+import { upcomingTermsVersion } from '@/modules/billing/terms';
 
 import { SignupForm } from './signup-form';
 
@@ -7,7 +11,10 @@ export const metadata: Metadata = {
   description: 'Crie a conta da sua pousada no Phzm Hotel e teste grátis por 30 dias.',
 };
 
-export default function SignupPage() {
+export default async function SignupPage() {
+  // A versão anunciada depende da hora: a página não pode ser pré-renderizada no build.
+  await connection();
+  const upcoming = upcomingTermsVersion(new Date());
   return (
     <div className="flex flex-col gap-8">
       <header className="flex flex-col gap-2">
@@ -18,7 +25,13 @@ export default function SignupPage() {
           30 dias grátis, sem cartão. Em dois minutos a recepção está pronta.
         </p>
       </header>
-      <SignupForm />
+      <SignupForm
+        upcomingTerms={
+          upcoming
+            ? { version: upcoming.version, effectiveLabel: formatLegalDate(upcoming.effectiveAt) }
+            : null
+        }
+      />
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { headers } from 'next/headers';
 import Link from 'next/link';
 import { forbidden, notFound } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { todayIn } from '@/lib/dates';
 import { getRoomCalendars, type RoomCalendarFeed } from '@/modules/ical/feeds';
 import { CHANNEL_NAME, EXPORT_TARGET, icalErrorMessage } from '@/modules/ical/messages';
@@ -64,6 +65,7 @@ export default async function RoomCalendarsPage({
 }: PageProps<'/[tenantSlug]/quartos/[roomId]/calendarios'>) {
   const { tenantSlug, roomId } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'reservations.write')) forbidden();
   let data;
   try {

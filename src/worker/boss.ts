@@ -1,5 +1,7 @@
 import { PgBoss } from 'pg-boss';
 
+import { runCardSweep } from './jobs/billing-card-sweep';
+import { runBillingNotify } from './jobs/billing-notify';
 import { runBillingTick } from './jobs/billing-tick';
 import { runExpireReservations } from './jobs/expire-reservations';
 import { runHeartbeat } from './jobs/heartbeat';
@@ -18,6 +20,8 @@ export const QUEUES = {
   paymentsSweep: 'payments.sweep',
   icalSync: 'ical.sync',
   billingTick: 'billing.tick',
+  billingNotify: 'billing.notify',
+  billingCardSweep: 'billing.card-sweep',
 } as const;
 
 /** Dependências injetadas nos handlers (relógio, e nas próximas fases, clientes externos). */
@@ -86,4 +90,14 @@ export async function registerJobs(
   await boss.createQueue(QUEUES.billingTick);
   await work(QUEUES.billingTick, () => runBillingTick(deps));
   await boss.schedule(QUEUES.billingTick, '15 * * * *');
+
+  // E-mails de cobrança da outbox (`billing_notification`), um minuto depois do evento no máximo.
+  await boss.createQueue(QUEUES.billingNotify);
+  await work(QUEUES.billingNotify, () => runBillingNotify(deps));
+  await boss.schedule(QUEUES.billingNotify, '* * * * *');
+
+  // Cartão recorrente: webhook perdido é renovação perdida. Roda com ou sem a flag do cartão.
+  await boss.createQueue(QUEUES.billingCardSweep);
+  await work(QUEUES.billingCardSweep, () => runCardSweep(deps));
+  await boss.schedule(QUEUES.billingCardSweep, '*/30 * * * *');
 }
