@@ -14,6 +14,7 @@ import {
   issuePrecheckinLink,
   submitPrecheckin,
   uploadPrecheckinDocument,
+  type PrecheckinSubmission,
   type UploadPrecheckinDocumentInput,
 } from '@/modules/guests/precheckin';
 import { createRoomType } from '@/modules/inventory/inventory';
@@ -191,6 +192,11 @@ const full = {
   transportMode: 'AVIAO',
 };
 
+/** O envio só do principal (slot 0). */
+function primary(data: Record<string, unknown>, consent: boolean): PrecheckinSubmission {
+  return { consent, guests: [{ slot: 0, data }] };
+}
+
 beforeAll(async () => {
   owner = new pg.Client(ownerUrl());
   await owner.connect();
@@ -338,7 +344,7 @@ describe('upload de documento pelo link do pré-check-in', () => {
   it('pré-check-in já enviado: a rota responde o mesmo 404 do token desconhecido', async () => {
     const h = await hotel('submitted');
     const r = await withLink(h);
-    await submitPrecheckin(r.token, full, true, ip(), NOW);
+    await submitPrecheckin(r.token, primary(full, true), ip(), NOW);
 
     const query = { slot: '0', kind: 'FRONT', consent: '1' };
     const submitted = await routeUpload(r.token, query);

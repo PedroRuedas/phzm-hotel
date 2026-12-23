@@ -8,15 +8,21 @@ let requestHeaders = new Headers();
 vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
 
 import { submitPrecheckinAction } from '@/app/pre-checkin/[token]/actions';
+import { DOCUMENTS_CONSENT_VERSION } from '@/modules/documents/documents';
+import { addCompanion } from '@/modules/guests/companions';
+import { SENSITIVE_CONSENT_VERSION } from '@/modules/guests/sensitive';
 import { createRoomType } from '@/modules/inventory/inventory';
 import {
   PRECHECKIN_ALREADY_SUBMITTED,
   PRECHECKIN_CONSENT_VERSION,
   PrecheckinClosedError,
+  PrecheckinSubmitError,
   findPrecheckin,
   issuePrecheckinLink,
   precheckinTokenHash,
   submitPrecheckin,
+  uploadPrecheckinDocument,
+  type PrecheckinSubmission,
 } from '@/modules/guests/precheckin';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { registerHotel } from '@/modules/tenants/register-hotel';
@@ -24,7 +30,9 @@ import { getAuth } from '@/server/auth/auth';
 import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 import { db } from '@/server/db/client';
 import { RateLimitedError } from '@/server/security/rate-limit';
-import { openSecret } from '@/server/security/secrets';
+import { lookupHash, openSecret } from '@/server/security/secrets';
+import { setStorageForTests } from '@/server/storage/get-storage';
+import { MemoryStorage } from '@/server/storage/memory-storage';
 
 import { signInHeaders } from '../setup/auth';
 import { ownerUrl } from '../setup/db';
@@ -136,6 +144,11 @@ const full = {
   transportMode: 'AVIAO',
 };
 
+/** O envio só do principal (slot 0), como o formulário de hoje. */
+function primary(data: Record<string, unknown>, consent: boolean): PrecheckinSubmission {
+  return { consent, guests: [{ slot: 0, data }] };
+}
+
 beforeAll(async () => {
   owner = new pg.Client(ownerUrl());
   await owner.connect();
@@ -215,7 +228,7 @@ describe('pré-check-in por link', () => {
     expect(await findPrecheckin(token, new Date('2034-02-14T02:59:59Z'))).not.toBeNull();
     expect(await findPrecheckin(token, new Date('2034-02-14T03:00:00Z'))).toBeNull();
     await expect(
-      submitPrecheckin(token, full, true, ip(), new Date('2034-02-15T00:00:00Z')),
+      submitPrecheckin(token, primary(full, true), ip(), new Date('2034-02-15T00:00:00Z')),
     ).rejects.toBeInstanceOf(NotFoundError);
   });
 
@@ -224,7 +237,7 @@ describe('pré-check-in por link', () => {
     const r = await reservation(h);
     const token = tokenOf((await issuePrecheckinLink(h.desk, h.slug, r, NOW)).url);
 
-    const result = await submitPrecheckin(token, full, true, ip(), NOW);
+    const result = await submitPrecheckin(token, primary(full, true), ip(), NOW);
     expect(result.fields).toEqual(expect.arrayContaining(['name', 'cpf', 'travelReason']));
 
     const { rows } = await owner.query<{
@@ -258,7 +271,7 @@ describe('pré-check-in por link', () => {
     }
 
     expect((await findPrecheckin(token, NOW))!.submitted).toBe(true);
-    await expect(submitPrecheckin(token, full, true, ip(), NOW)).rejects.toBeInstanceOf(
+    await expect(submitPrecheckin(token, primary(full, true), ip(), NOW)).rejects.toBeInstanceOf(
       PrecheckinClosedError,
     );
   });
@@ -268,11 +281,15 @@ describe('pré-check-in por link', () => {
     const r = await reservation(h);
     const token = tokenOf((await issuePrecheckinLink(h.desk, h.slug, r, NOW)).url);
 
-    await expect(submitPrecheckin(token, full, false, ip(), NOW)).rejects.toBeInstanceOf(ZodError);
+    await expect(submitPrecheckin(token, primary(full, false), ip(), NOW)).rejects.toBeInstanceOf(
+      ZodError,
+    );
     const noCpf = { ...full, cpf: undefined };
-    const error = await submitPrecheckin(token, noCpf, true, ip(), NOW).catch((e: unknown) => e);
+    const error = await submitPrecheckin(token, primary(noCpf, true), ip(), NOW).catch(
+      (e: unknown) => e,
+    );
     expect(error).toBeInstanceOf(ZodError);
-    expect((error as ZodError).issues.map((i) => i.path[0])).toContain('cpf');
+    expect((error as ZodError).issues.map((i) => i.path.join('.'))).toContain('guests.0.cpf');
 
     const { rows } = await owner.query<{ submitted_at: Date | null; cpf_enc: string | null }>(
       `select p.submitted_at, g.cpf_enc from pre_checkin p
@@ -292,7 +309,7 @@ describe('pré-check-in por link', () => {
     expect(second).not.toBe(first);
     expect(await findPrecheckin(first, NOW)).toBeNull();
     expect(await findPrecheckin(second, NOW)).not.toBeNull();
-    await expect(submitPrecheckin(first, full, true, ip(), NOW)).rejects.toBeInstanceOf(
+    await expect(submitPrecheckin(first, primary(full, true), ip(), NOW)).rejects.toBeInstanceOf(
       NotFoundError,
     );
   });
@@ -305,14 +322,14 @@ describe('pré-check-in por link', () => {
     // Tokens desconhecidos: só o limite por IP conta (cada token novo tem a própria cota).
     for (let i = 0; i < 10; i++) {
       await expect(
-        submitPrecheckin(randomBytes(32).toString('base64url'), full, true, sameIp, NOW),
+        submitPrecheckin(randomBytes(32).toString('base64url'), primary(full, true), sameIp, NOW),
       ).rejects.toBeInstanceOf(NotFoundError);
     }
-    await expect(submitPrecheckin(token, full, true, sameIp, NOW)).rejects.toBeInstanceOf(
+    await expect(submitPrecheckin(token, primary(full, true), sameIp, NOW)).rejects.toBeInstanceOf(
       RateLimitedError,
     );
     // Outro IP ainda passa.
-    await submitPrecheckin(token, full, true, ip(), NOW);
+    await submitPrecheckin(token, primary(full, true), ip(), NOW);
   });
 
   it('o 6º envio com o mesmo token em 10 minutos é barrado', async () => {
@@ -320,11 +337,11 @@ describe('pré-check-in por link', () => {
     const r = await reservation(h);
     const token = tokenOf((await issuePrecheckinLink(h.desk, h.slug, r, NOW)).url);
     for (let i = 0; i < 5; i++) {
-      await expect(submitPrecheckin(token, full, false, ip(), NOW)).rejects.toBeInstanceOf(
+      await expect(submitPrecheckin(token, primary(full, false), ip(), NOW)).rejects.toBeInstanceOf(
         ZodError,
       );
     }
-    await expect(submitPrecheckin(token, full, true, ip(), NOW)).rejects.toBeInstanceOf(
+    await expect(submitPrecheckin(token, primary(full, true), ip(), NOW)).rejects.toBeInstanceOf(
       RateLimitedError,
     );
   });
@@ -386,13 +403,13 @@ describe('pré-check-in por link', () => {
     // Só o telefone: o e-mail da reserva fica.
     const a = await reservation(h, BOOKED_PHONE, BOOKED_EMAIL);
     const ta = tokenOf((await issuePrecheckinLink(h.desk, h.slug, a, NOW)).url);
-    await submitPrecheckin(ta, { ...full, email: '' }, true, ip(), NOW);
+    await submitPrecheckin(ta, primary({ ...full, email: '' }, true), ip(), NOW);
     expect(await contact(a.reservationId)).toEqual({ phone: full.phone, email: BOOKED_EMAIL });
 
     // Só o e-mail: o telefone da reserva fica.
     const b = await reservation(h, BOOKED_PHONE, BOOKED_EMAIL);
     const tb = tokenOf((await issuePrecheckinLink(h.desk, h.slug, b, NOW)).url);
-    await submitPrecheckin(tb, { ...full, phone: null }, true, ip(), NOW);
+    await submitPrecheckin(tb, primary({ ...full, phone: null }, true), ip(), NOW);
     expect(await contact(b.reservationId)).toEqual({ phone: BOOKED_PHONE, email: full.email });
   });
 
@@ -404,7 +421,7 @@ describe('pré-check-in por link', () => {
       r.reservationId,
     ]);
     expect(await findPrecheckin(token, NOW)).toBeNull();
-    await expect(submitPrecheckin(token, full, true, ip(), NOW)).rejects.toBeInstanceOf(
+    await expect(submitPrecheckin(token, primary(full, true), ip(), NOW)).rejects.toBeInstanceOf(
       NotFoundError,
     );
   });
@@ -413,7 +430,7 @@ describe('pré-check-in por link', () => {
     const h = await hotel('afterSubmit'.toLowerCase());
     const r = await reservation(h);
     const token = tokenOf((await issuePrecheckinLink(h.desk, h.slug, r, NOW)).url);
-    await submitPrecheckin(token, full, true, ip(), NOW);
+    await submitPrecheckin(token, primary(full, true), ip(), NOW);
     await expect(issuePrecheckinLink(h.desk, h.slug, r, NOW)).rejects.toBeInstanceOf(
       PrecheckinClosedError,
     );
@@ -422,5 +439,375 @@ describe('pré-check-in por link', () => {
     );
     // O link enviado continua o mesmo (mostra "Recebido").
     expect((await findPrecheckin(token, NOW))!.submitted).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fase 5B (Tarefa 9b): acompanhantes, documentos e dados sensíveis no envio.
+
+function jpeg(size = 200): Uint8Array {
+  const bytes = new Uint8Array(randomBytes(size));
+  bytes.set([0xff, 0xd8, 0xff, 0xe0], 0);
+  return bytes;
+}
+
+/** Reserva com `adults` adultos e `children` crianças (capacidade = soma) e o token do link. */
+async function family(h: Hotel, adults: number, children = 0) {
+  const roomId = (await createRoomAsOwner(owner, h.tenantId, h.roomTypeId)).id;
+  const created = await createDeskReservation(h.headers, h.slug, {
+    guest: { name: 'Carlos Pereira' },
+    stays: [
+      {
+        roomId,
+        ratePlanId: h.ratePlanId,
+        checkIn: '2034-02-10',
+        checkOut: '2034-02-12',
+        adults,
+        children,
+      },
+    ],
+  });
+  const link = await issuePrecheckinLink(
+    h.desk,
+    h.slug,
+    { reservationId: created.reservationId },
+    NOW,
+  );
+  return { ...created, token: tokenOf(link.url) };
+}
+
+async function upload(token: string, slot: number, kind: 'FRONT' | 'BACK' | 'PASSPORT') {
+  return uploadPrecheckinDocument(
+    {
+      token,
+      slot,
+      kind,
+      consent: true,
+      companionAuthorized: slot > 0,
+      contentType: 'image/jpeg',
+      bytes: jpeg(),
+      ip: ip(),
+    },
+    { now: () => NOW },
+  );
+}
+
+const CPF_ANA = '111.444.777-35';
+
+/** Acompanhante adulta. */
+const ana = {
+  ...full,
+  name: 'Ana Pereira',
+  email: 'ana.pereira@example.com',
+  phone: '',
+  gender: 'MULHER',
+  birthDate: '1987-07-02',
+  cpf: CPF_ANA,
+};
+
+/** Acompanhante menor (sem CPF próprio; responsável é o slot 0). */
+const bia = {
+  ...full,
+  name: 'Bia Pereira',
+  email: 'bia.pereira@example.com',
+  phone: '',
+  gender: 'MULHER',
+  birthDate: '2024-05-01',
+  cpf: '',
+};
+
+const SENSITIVE = { race: 'PARDA', disability: 'NAO', disabilityType: '' };
+
+async function guestsOf(reservationId: string) {
+  const { rows } = await owner.query<{
+    guest_id: string;
+    name: string;
+    is_primary: boolean;
+    guardian_guest_id: string | null;
+  }>(
+    `select g.id as guest_id, g.name, rg.is_primary, rg.guardian_guest_id
+       from reservation_guest rg join guest g on g.id = rg.guest_id
+      where rg.reservation_id = $1 order by rg.position`,
+    [reservationId],
+  );
+  return rows;
+}
+
+describe('envio do pré-check-in com acompanhantes, documentos e dados sensíveis', () => {
+  beforeAll(() => setStorageForTests(new MemoryStorage()));
+  afterAll(() => setStorageForTests(null));
+
+  it('liga os documentos de cada slot ao hóspede certo e cria o acompanhante', async () => {
+    const h = await hotel('slots');
+    const r = await family(h, 2);
+    const front = await upload(r.token, 0, 'FRONT');
+    const passport = await upload(r.token, 1, 'PASSPORT');
+
+    const result = await submitPrecheckin(
+      r.token,
+      {
+        consent: true,
+        documentsConsent: true,
+        guests: [
+          { slot: 0, data: full },
+          { slot: 1, data: ana },
+        ],
+      },
+      ip(),
+      NOW,
+    );
+
+    const guests = await guestsOf(r.reservationId);
+    expect(guests.map((g) => g.name)).toEqual([full.name, ana.name]);
+    const anaId = guests[1]!.guest_id;
+    expect(result.guests).toEqual([
+      { slot: 0, guestId: guests[0]!.guest_id, created: false },
+      { slot: 1, guestId: anaId, created: true },
+    ]);
+    const docs = await owner.query<{ id: string; guest_id: string | null }>(
+      'select id, guest_id from guest_document where reservation_id = $1',
+      [r.reservationId],
+    );
+    const byId = new Map(docs.rows.map((d) => [d.id, d.guest_id]));
+    expect(byId.get(front.documentId)).toBe(guests[0]!.guest_id);
+    expect(byId.get(passport.documentId)).toBe(anaId);
+
+    const pc = await owner.query<{ documents_consent_version: string | null }>(
+      'select documents_consent_version from pre_checkin where reservation_id = $1',
+      [r.reservationId],
+    );
+    expect(pc.rows[0]!.documents_consent_version).toBe(DOCUMENTS_CONSENT_VERSION);
+    // O CPF da acompanhante grava o hash de busca.
+    const lookup = await owner.query<{ cpf_lookup: string | null }>(
+      'select cpf_lookup from guest where id = $1',
+      [anaId],
+    );
+    expect(lookup.rows[0]!.cpf_lookup).toBe(lookupHash('11144477735'));
+  });
+
+  it('um envio com o link novo não liga os documentos que a reemissão deixou órfãos', async () => {
+    const h = await hotel('reissue');
+    const r = await family(h, 2);
+    const old = await upload(r.token, 0, 'FRONT');
+    const fresh = tokenOf(
+      (await issuePrecheckinLink(h.desk, h.slug, { reservationId: r.reservationId }, NOW)).url,
+    );
+    const current = await upload(fresh, 0, 'BACK');
+
+    await submitPrecheckin(fresh, primary(full, true), ip(), NOW);
+
+    const docs = await owner.query<{
+      id: string;
+      guest_id: string | null;
+      delete_reason: string | null;
+    }>('select id, guest_id, delete_reason from guest_document where reservation_id = $1', [
+      r.reservationId,
+    ]);
+    const byId = new Map(docs.rows.map((d) => [d.id, d]));
+    expect(byId.get(old.documentId)).toMatchObject({ guest_id: null, delete_reason: 'ORPHAN' });
+    expect(byId.get(current.documentId)!.guest_id).not.toBeNull();
+  });
+
+  it('acompanhante com o CPF de quem a recepção cadastrou: só preenche o que está vazio', async () => {
+    const h = await hotel('match');
+    const r = await family(h, 2);
+    const { guestId } = await addCompanion(h.desk, h.slug, {
+      reservationId: r.reservationId,
+      data: { name: 'Ana Lima', cpf: CPF_ANA },
+    });
+
+    const result = await submitPrecheckin(
+      r.token,
+      {
+        consent: true,
+        guests: [
+          { slot: 0, data: full },
+          { slot: 1, data: ana },
+        ],
+      },
+      ip(),
+      NOW,
+    );
+    expect(result.guests[1]).toEqual({ slot: 1, guestId, created: false });
+
+    const guests = await guestsOf(r.reservationId);
+    expect(guests).toHaveLength(2);
+    const row = await owner.query<{ name: string; birth_date: Date | null; email: string | null }>(
+      'select name, birth_date, email from guest where id = $1',
+      [guestId],
+    );
+    // O nome já estava preenchido: fica. Nascimento e e-mail estavam vazios: preenchidos.
+    expect(row.rows[0]!.name).toBe('Ana Lima');
+    expect(row.rows[0]!.birth_date?.toISOString().slice(0, 10)).toBe(ana.birthDate);
+    expect(row.rows[0]!.email).toBe(ana.email);
+  });
+
+  it('acompanhantes novos além da capacidade: COMPANION_LIMIT e nada gravado', async () => {
+    const h = await hotel('limit');
+    const r = await family(h, 2);
+    await addCompanion(h.desk, h.slug, {
+      reservationId: r.reservationId,
+      data: { name: 'Outro Acompanhante' },
+    });
+
+    const error = await submitPrecheckin(
+      r.token,
+      {
+        consent: true,
+        guests: [
+          { slot: 0, data: full },
+          { slot: 1, data: ana },
+        ],
+      },
+      ip(),
+      NOW,
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PrecheckinSubmitError);
+    expect((error as PrecheckinSubmitError).code).toBe('COMPANION_LIMIT');
+    expect((error as Error).message).toBe(
+      'A reserva já tem todos os hóspedes cadastrados. Fale com a recepção.',
+    );
+    expect(await guestsOf(r.reservationId)).toHaveLength(2);
+    expect((await findPrecheckin(r.token, NOW))!.submitted).toBe(false);
+  });
+
+  it('REQUIRED: adulto sem foto é recusado pelo nome; menor sem foto passa', async () => {
+    const h = await hotel('required');
+    await owner.query(
+      `insert into tenant_settings (tenant_id, precheckin_documents, updated_at) values ($1, 'REQUIRED', now())
+       on conflict (tenant_id) do update set precheckin_documents = 'REQUIRED'`,
+      [h.tenantId],
+    );
+    const r = await family(h, 2, 1);
+    await upload(r.token, 0, 'FRONT');
+    await upload(r.token, 0, 'BACK');
+    const submission = (): PrecheckinSubmission => ({
+      consent: true,
+      documentsConsent: true,
+      guests: [
+        { slot: 0, data: full },
+        { slot: 1, data: ana },
+        { slot: 2, data: bia, guardianSlot: 0 },
+      ],
+    });
+
+    const error = await submitPrecheckin(r.token, submission(), ip(), NOW).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PrecheckinSubmitError);
+    expect((error as PrecheckinSubmitError).code).toBe('DOCUMENTS_REQUIRED');
+    expect((error as Error).message).toBe('Falta a foto do documento de Ana Pereira.');
+    expect(await guestsOf(r.reservationId)).toHaveLength(1);
+
+    await upload(r.token, 1, 'PASSPORT');
+    await submitPrecheckin(r.token, submission(), ip(), NOW);
+    const guests = await guestsOf(r.reservationId);
+    expect(guests.map((g) => g.name)).toEqual([full.name, ana.name, bia.name]);
+    // A menor tem a responsável hóspede da reserva (o principal).
+    expect(guests[2]!.guardian_guest_id).toBe(guests[0]!.guest_id);
+  });
+
+  it('dados sensíveis do principal: sem o aceite, ignorados; com o aceite, SELF', async () => {
+    const h = await hotel('sensself');
+    const r = await family(h, 1);
+    await submitPrecheckin(
+      r.token,
+      { consent: true, guests: [{ slot: 0, data: full, sensitive: SENSITIVE }] },
+      ip(),
+      NOW,
+    );
+    const none = await owner.query('select 1 from guest_sensitive where tenant_id = $1', [
+      h.tenantId,
+    ]);
+    expect(none.rows).toHaveLength(0);
+    const pc = await owner.query<{ sensitive_consent_version: string | null }>(
+      'select sensitive_consent_version from pre_checkin where reservation_id = $1',
+      [r.reservationId],
+    );
+    expect(pc.rows[0]!.sensitive_consent_version).toBeNull();
+
+    const r2 = await family(h, 1);
+    await submitPrecheckin(
+      r2.token,
+      {
+        consent: true,
+        guests: [{ slot: 0, data: full, sensitive: SENSITIVE, sensitiveConsent: true }],
+      },
+      ip(),
+      NOW,
+    );
+    const row = await owner.query<{ consented_by: string; source: string; race_enc: string }>(
+      `select s.consented_by, s.source, s.race_enc from guest_sensitive s
+         join reservation r on r.guest_id = s.guest_id where r.id = $1`,
+      [r2.reservationId],
+    );
+    expect(row.rows[0]).toMatchObject({ consented_by: 'SELF', source: 'PRECHECKIN' });
+    expect(row.rows[0]!.race_enc).not.toContain('PARDA');
+    const pc2 = await owner.query<{ sensitive_consent_version: string | null }>(
+      'select sensitive_consent_version from pre_checkin where reservation_id = $1',
+      [r2.reservationId],
+    );
+    expect(pc2.rows[0]!.sensitive_consent_version).toBe(SENSITIVE_CONSENT_VERSION);
+  });
+
+  it('dados sensíveis de acompanhante adulto são recusados', async () => {
+    const h = await hotel('sensadult');
+    const r = await family(h, 2);
+    const error = await submitPrecheckin(
+      r.token,
+      {
+        consent: true,
+        guests: [
+          { slot: 0, data: full },
+          { slot: 1, data: ana, sensitive: SENSITIVE, sensitiveConsent: true },
+        ],
+      },
+      ip(),
+      NOW,
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PrecheckinSubmitError);
+    expect((error as PrecheckinSubmitError).code).toBe('SENSITIVE_NOT_ALLOWED');
+    const rows = await owner.query('select 1 from guest_sensitive where tenant_id = $1', [
+      h.tenantId,
+    ]);
+    expect(rows.rows).toHaveLength(0);
+    expect(await guestsOf(r.reservationId)).toHaveLength(1);
+  });
+
+  it('menor com o principal como responsável e a confirmação: GUARDIAN', async () => {
+    const h = await hotel('sensminor');
+    const r = await family(h, 1, 1);
+    const result = await submitPrecheckin(
+      r.token,
+      {
+        consent: true,
+        guests: [
+          { slot: 0, data: full },
+          {
+            slot: 1,
+            data: bia,
+            guardianSlot: 0,
+            guardianConfirmed: true,
+            sensitive: SENSITIVE,
+            sensitiveConsent: true,
+          },
+        ],
+      },
+      ip(),
+      NOW,
+    );
+    const minorId = result.guests[1]!.guestId;
+    const row = await owner.query<{ consented_by: string; guardian_guest_id: string | null }>(
+      'select consented_by, guardian_guest_id from guest_sensitive where guest_id = $1',
+      [minorId],
+    );
+    expect(row.rows[0]).toEqual({
+      consented_by: 'GUARDIAN',
+      guardian_guest_id: result.guests[0]!.guestId,
+    });
+    const audit = await owner.query<{ metadata: object }>(
+      `select metadata from audit_log where tenant_id = $1 and action = 'guest.sensitive_updated'`,
+      [h.tenantId],
+    );
+    expect(audit.rows).toHaveLength(1);
+    expect(JSON.stringify(audit.rows[0]!.metadata)).not.toContain('PARDA');
   });
 });

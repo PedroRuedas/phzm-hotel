@@ -9,6 +9,8 @@
  * - Vale até o fim do dia seguinte à última saída, no fuso do hotel. Desconhecido e vencido
  *   dão a mesma resposta (`null` / `NotFoundError`): o link não revela se existiu.
  * - Enviado uma vez, fecha (`PrecheckinClosedError`): correções são no balcão.
+ * - Fase 5B: o envio traz os acompanhantes (slots), liga as fotos do link atual a cada hóspede e
+ *   grava raça e deficiência só com o consentimento de quem pode dá-lo (`submitPrecheckin`).
  * - Limite por IP (10 em 10 min) e por token (5 em 10 min). Audit sem dados pessoais.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -37,14 +39,28 @@ import { requireMembership } from '@/server/auth/session';
 import { db } from '@/server/db/client';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 import { RateLimitedError, consumeRateLimit } from '@/server/security/rate-limit';
-import { sealBytes } from '@/server/security/secrets';
+import { lookupHash, sealBytes } from '@/server/security/secrets';
 import { getStorage } from '@/server/storage/get-storage';
 import { objectKey } from '@/server/storage/object-key';
 
-import { GuestAnonymizedError, writeFicha } from './ficha';
-import { completeFichaSchemaFor } from './ficha-rules';
+import {
+  GuestAnonymizedError,
+  passportLookupValue,
+  primaryOf,
+  writeFicha,
+  type WriteFichaOptions,
+} from './ficha';
+import { completeFichaSchemaFor, isMinorOn, type FichaData } from './ficha-rules';
 import { loadFnrhDomains, type FnrhDomains } from './fnrh-domains';
 import { guestCapacity, reservationGuests } from './reservation-guests';
+import {
+  SENSITIVE_CONSENT_VERSION,
+  SENSITIVE_FIELDS,
+  sensitiveSchemaFor,
+  writeSensitive,
+  type SensitiveData,
+  type SensitiveField,
+} from './sensitive';
 
 /** Versão do texto de consentimento mostrado na página pública (muda quando o texto muda). */
 export const PRECHECKIN_CONSENT_VERSION = '2026-12-16';
@@ -328,24 +344,159 @@ async function limit(key: string, max: number, now: Date): Promise<void> {
 export const CONSENT_REQUIRED =
   'Para enviar, confirme que concorda com o uso dos seus dados para a sua hospedagem.';
 
+export const COMPANION_LIMIT_MESSAGE =
+  'A reserva já tem todos os hóspedes cadastrados. Fale com a recepção.';
+export const SENSITIVE_ADULT_COMPANION =
+  'Raça e deficiência de acompanhante adulto só podem ser informadas na recepção, pelo próprio hóspede.';
+export const SENSITIVE_GUARDIAN_REQUIRED =
+  'Para informar raça e deficiência de um menor, confirme que você é o responsável legal por ele.';
+export const GUARDIAN_SLOT_INVALID = 'Escolha como responsável outro hóspede desta ficha.';
+
+export type PrecheckinSubmitErrorCode =
+  'COMPANION_LIMIT' | 'DOCUMENTS_REQUIRED' | 'SENSITIVE_NOT_ALLOWED';
+
+/** Recusa do envio com texto para o hóspede (o código serve aos testes e à tela). */
+export class PrecheckinSubmitError extends Error {
+  readonly code: PrecheckinSubmitErrorCode;
+  /** O slot do hóspede que causou a recusa, quando é de um só. */
+  readonly slot: number | null;
+
+  constructor(code: PrecheckinSubmitErrorCode, message: string, slot: number | null = null) {
+    super(message);
+    this.name = 'PrecheckinSubmitError';
+    this.code = code;
+    this.slot = slot;
+  }
+}
+
+/** Raça e deficiência como chegam do formulário (validadas com `sensitiveSchemaFor`). */
+export type SensitiveInput = Partial<Record<SensitiveField, string | null>>;
+
+/** Um hóspede do formulário público. O slot 0 é sempre o principal da reserva. */
+export interface PrecheckinGuestInput {
+  slot: number;
+  /** A ficha (`FichaInput`), validada no serviço com as opções oficiais em vigor. */
+  data: Record<string, unknown>;
+  /** Para menor: o slot do responsável, outro hóspede deste envio. */
+  guardianSlot?: number;
+  sensitive?: SensitiveInput;
+  /** A caixa do consentimento específico de raça e deficiência. Sem ela, são ignorados. */
+  sensitiveConsent?: boolean;
+  /** "Sou o responsável legal por este menor" (só vale com `guardianSlot: 0`). */
+  guardianConfirmed?: boolean;
+}
+
+export interface PrecheckinSubmission {
+  /** O consentimento da ficha: precisa ser `true` (senão `CONSENT_REQUIRED`). */
+  consent: boolean;
+  /** A caixa do consentimento das fotos do documento. */
+  documentsConsent?: boolean;
+  guests: PrecheckinGuestInput[];
+}
+
+export interface PrecheckinSubmitResult {
+  /** Campos do principal que mudaram. */
+  fields: string[];
+  guests: Array<{ slot: number; guestId: string; created: boolean }>;
+}
+
+const MAX_FORM_GUESTS = 40;
+
+const submissionSchema = z
+  .object({
+    consent: z.boolean(),
+    documentsConsent: z.boolean().optional(),
+    guests: z
+      .array(
+        z.object({
+          slot: z.number().int().min(0).max(MAX_FORM_GUESTS),
+          data: z.record(z.string(), z.unknown()),
+          guardianSlot: z.number().int().min(0).max(MAX_FORM_GUESTS).optional(),
+          sensitive: z.record(z.string(), z.unknown()).optional(),
+          sensitiveConsent: z.boolean().optional(),
+          guardianConfirmed: z.boolean().optional(),
+        }),
+      )
+      .min(1)
+      .max(MAX_FORM_GUESTS),
+  })
+  .superRefine((value, ctx) => {
+    const slots = value.guests.map((g) => g.slot);
+    if (!slots.includes(0) || new Set(slots).size !== slots.length) {
+      ctx.addIssue({ code: 'custom', path: ['guests'], message: 'Slots inválidos.' });
+    }
+  });
+
+/** Campos da reserva (valem para todos): o acompanhante em branco herda os do principal. */
+const SHARED_FIELDS = ['travelReason', 'transportMode'] as const;
+
+function blank(value: unknown): boolean {
+  return value === undefined || value === null || value === '';
+}
+
+function hasSensitive(sensitive: SensitiveInput | undefined): boolean {
+  return Boolean(sensitive && SENSITIVE_FIELDS.some((f) => !blank(sensitive[f])));
+}
+
+/** Os issues de um hóspede no caminho `['guests', slot, campo]` (tira o `data` do serviço). */
+function underSlot(slot: number, issues: readonly z.core.$ZodIssue[], extra: PropertyKey[] = []) {
+  return issues.map((issue) => {
+    const rest = issue.path[0] === 'data' ? issue.path.slice(1) : issue.path;
+    return { ...issue, path: ['guests', slot, ...extra, ...rest] };
+  });
+}
+
+/** Hash de busca do documento do formulário (CPF ou passaporte), para casar com o balcão. */
+function lookupsOf(data: FichaData): { cpf: string | null; passport: string | null } {
+  return {
+    cpf: data.cpf ? lookupHash(data.cpf) : null,
+    passport:
+      data.documentType === 'PASSAPORTE' && data.documentNumber
+        ? lookupHash(passportLookupValue(data.documentNumber))
+        : null,
+  };
+}
+
+interface PlannedGuest {
+  input: PrecheckinGuestInput;
+  ficha: FichaData;
+  sensitive: SensitiveData | null;
+  guestId: string | null;
+  created: boolean;
+}
+
 /**
- * O hóspede envia a ficha completa pelo link. Limites primeiro (tentativa recusada também
- * conta), depois consentimento, link e ficha. Grava como a recepção (`writeFicha`), marca
- * recebido e audita `guest.precheckin_submitted` só com os nomes dos campos.
+ * O hóspede envia a ficha pelo link (spec 5B §5.2.1, §5.2.2, §5.1.7): o principal no slot 0 e
+ * os acompanhantes nos demais, tudo numa transação. Limites primeiro (tentativa recusada também
+ * conta), depois formato, consentimento, link e fichas.
+ *
+ * - Acompanhante que casa por `cpfLookup`/`passportLookup` com um hóspede da reserva (o balcão já
+ *   cadastrou) só preenche os campos vazios dele e não conta no limite; os outros viram `Guest`
+ *   novo com a linha em `reservation_guest`. Novos além de `guestCapacity`: `COMPANION_LIMIT`.
+ * - Raça e deficiência só com `sensitiveConsent` (sem ele, ignorados): do principal (`SELF`) e
+ *   de menores com o principal como responsável e `guardianConfirmed` (`GUARDIAN`). Acompanhante
+ *   adulto (ou menor sem a confirmação) que manda esses dados: `SENSITIVE_NOT_ALLOWED`.
+ * - Modo `REQUIRED`: cada hóspede com 18 anos ou mais na chegada precisa de `PASSPORT` ou de
+ *   `FRONT` + `BACK` entre as fotos do link atual (ou já ligadas a ele pelo balcão), senão
+ *   `DOCUMENTS_REQUIRED` com o nome.
+ * - As fotos do link atual (`uploadTokenPrefix`) são ligadas ao hóspede do seu slot; as de link
+ *   anterior já são `ORPHAN` e ficam como estão.
+ * - Audits sem ator e só com ids e nomes de campos: `guest.precheckin_submitted` (principal),
+ *   `guest.companion_added` (novos) e `guest.sensitive_updated`.
  */
 export async function submitPrecheckin(
   token: string,
-  data: Record<string, unknown>,
-  consent: boolean,
+  rawInput: PrecheckinSubmission,
   ip: string,
   now: Date = new Date(),
-): Promise<{ fields: string[] }> {
+): Promise<PrecheckinSubmitResult> {
   await limit(`precheckin:ip:${ip}`, LIMIT_PER_IP, now);
   const tokenHash = precheckinTokenHash(token);
   await limit(`precheckin:token:${tokenHash}`, LIMIT_PER_TOKEN, now);
-  if (consent !== true) {
+  const input = submissionSchema.parse(rawInput) as PrecheckinSubmission;
+  if (input.consent !== true) {
     throw new ZodError([
-      { code: 'custom', path: ['consent'], message: CONSENT_REQUIRED, input: consent },
+      { code: 'custom', path: ['consent'], message: CONSENT_REQUIRED, input: input.consent },
     ]);
   }
   if (!TOKEN.test(token)) throw new NotFoundError();
@@ -353,44 +504,320 @@ export async function submitPrecheckin(
   if (!found) throw new NotFoundError();
   const tenantId = found.tenant_id;
   const reservationId = found.reservation_id;
+  const tokenPrefix = tokenHash.slice(0, 16);
 
   return withTenant(tenantId, async (tx) => {
-    // Trava a linha: dois envios ao mesmo tempo, só um grava. Token trocado no meio: 404.
-    const rows = await tx.$queryRaw<{ token_hash: string; submitted_at: Date | null }[]>`
-      select token_hash, submitted_at from pre_checkin
+    // Mesma ordem de travas do upload e da emissão: reserva, depois a linha do pré-check-in.
+    // Dois envios ao mesmo tempo: só um grava. Token trocado no meio: 404.
+    const { status } = await lockReservation(tx, tenantId, reservationId);
+    const rows = await tx.$queryRaw<
+      { id: string; token_hash: string; submitted_at: Date | null }[]
+    >`
+      select id, token_hash, submitted_at from pre_checkin
        where tenant_id = ${tenantId}::uuid and reservation_id = ${reservationId}::uuid
        for update`;
     const row = rows[0];
     if (!row || row.token_hash !== tokenHash) throw new NotFoundError();
     if (row.submitted_at) throw new PrecheckinClosedError();
+    if (CLOSED_STATUSES.has(status)) throw new NotFoundError();
+    const preCheckinId = row.id;
+
     const reservation = await tx.reservation.findFirst({
       where: { tenantId, id: reservationId },
-      select: { status: true, guestId: true },
+      select: { stays: { orderBy: { checkIn: 'asc' }, take: 1, select: { checkIn: true } } },
     });
-    if (!reservation || CLOSED_STATUSES.has(reservation.status)) throw new NotFoundError();
+    const firstStay = reservation?.stays[0];
+    if (!firstStay) throw new NotFoundError();
+    const checkIn = fromDbDate(firstStay.checkIn);
+    const domains = await loadFnrhDomains(tx);
 
-    // O formulário de hoje é a ficha do principal (os acompanhantes chegam na Tarefa 9b).
-    const { guestId, fields } = await writeFicha(
-      tx,
-      tenantId,
-      reservationId,
-      reservation.guestId,
-      (checkIn, domains) => completeFichaSchemaFor(domains, checkIn).parse(data),
-      // O formulário público começa vazio: contato em branco não apaga o da reserva.
-      { keepBlank: ['phone', 'email'] },
+    // 1. Formato e completude de todos, de uma vez (o hóspede vê todos os erros juntos).
+    const ordered = [...input.guests].sort((a, b) => a.slot - b.slot);
+    const slots = new Set(ordered.map((g) => g.slot));
+    const primaryData = ordered[0]!.data;
+    const issues: z.core.$ZodIssue[] = [];
+    const planned: PlannedGuest[] = [];
+    for (const guest of ordered) {
+      const data = { ...guest.data };
+      if (guest.slot > 0) {
+        for (const field of SHARED_FIELDS) {
+          if (blank(data[field])) data[field] = primaryData[field];
+        }
+      }
+      const guardianSlot = guest.slot > 0 ? guest.guardianSlot : undefined;
+      if (guardianSlot !== undefined && (guardianSlot === guest.slot || !slots.has(guardianSlot))) {
+        issues.push({
+          code: 'custom',
+          path: ['guests', guest.slot, 'guardianSlot'],
+          message: GUARDIAN_SLOT_INVALID,
+          input: guardianSlot,
+        } as z.core.$ZodIssue);
+      }
+      const ficha = completeFichaSchemaFor(domains, checkIn, {
+        guardianGuest: guardianSlot !== undefined,
+      }).safeParse(data);
+      if (!ficha.success) issues.push(...underSlot(guest.slot, ficha.error.issues));
+      let sensitive: SensitiveData | null = null;
+      if (guest.sensitiveConsent === true && hasSensitive(guest.sensitive)) {
+        const parsed = sensitiveSchemaFor(domains).safeParse(guest.sensitive);
+        if (parsed.success) sensitive = parsed.data;
+        else issues.push(...underSlot(guest.slot, parsed.error.issues, ['sensitive']));
+      }
+      if (ficha.success) {
+        planned.push({ input: guest, ficha: ficha.data, sensitive, guestId: null, created: false });
+      }
+    }
+    if (issues.length > 0) throw new ZodError(issues);
+
+    // Raça e deficiência: só o principal e menores com o principal como responsável confirmado.
+    for (const p of planned) {
+      if (p.input.slot === 0 || !hasSensitive(p.input.sensitive)) continue;
+      const minor = Boolean(p.ficha.birthDate && isMinorOn(p.ficha.birthDate, checkIn));
+      if (!minor) {
+        throw new PrecheckinSubmitError(
+          'SENSITIVE_NOT_ALLOWED',
+          SENSITIVE_ADULT_COMPANION,
+          p.input.slot,
+        );
+      }
+      if (p.input.guardianSlot !== 0 || p.input.guardianConfirmed !== true) {
+        if (p.input.sensitiveConsent === true) {
+          throw new PrecheckinSubmitError(
+            'SENSITIVE_NOT_ALLOWED',
+            SENSITIVE_GUARDIAN_REQUIRED,
+            p.input.slot,
+          );
+        }
+      }
+    }
+
+    // 2. Quem é quem: principal no slot 0; acompanhantes casam pelo hash do documento.
+    const current = await reservationGuests(tx, tenantId, reservationId);
+    const primaryId = primaryOf(current)!;
+    const companionIds = current.filter((r) => !r.isPrimary).map((r) => r.guestId);
+    const candidates = await tx.guest.findMany({
+      where: { tenantId, id: { in: companionIds }, anonymizedAt: null },
+      select: { id: true, cpfLookup: true, passportLookup: true },
+    });
+    const claimed = new Set<string>();
+    let newCount = 0;
+    const capacity = await guestCapacity(tx, tenantId, reservationId);
+    for (const p of planned) {
+      if (p.input.slot === 0) {
+        p.guestId = primaryId;
+        continue;
+      }
+      if (p.input.slot >= capacity) {
+        throw new PrecheckinSubmitError('COMPANION_LIMIT', COMPANION_LIMIT_MESSAGE, p.input.slot);
+      }
+      const { cpf, passport } = lookupsOf(p.ficha);
+      const match = candidates.find(
+        (c) =>
+          !claimed.has(c.id) &&
+          ((cpf !== null && c.cpfLookup === cpf) ||
+            (passport !== null && c.passportLookup === passport)),
+      );
+      if (match) {
+        claimed.add(match.id);
+        p.guestId = match.id;
+      } else {
+        newCount += 1;
+      }
+    }
+    if (current.length + newCount > capacity) {
+      throw new PrecheckinSubmitError('COMPANION_LIMIT', COMPANION_LIMIT_MESSAGE);
+    }
+
+    // 3. Novos acompanhantes: o `Guest` e a linha em `reservation_guest`.
+    let position = Math.max(0, ...current.map((r) => r.position));
+    for (const p of planned) {
+      if (p.guestId) continue;
+      const guest = await tx.guest.create({
+        data: { tenantId, name: p.ficha.name },
+        select: { id: true },
+      });
+      position += 1;
+      await tx.reservationGuest.create({
+        data: { tenantId, reservationId, guestId: guest.id, isPrimary: false, position },
+      });
+      p.guestId = guest.id;
+      p.created = true;
+    }
+
+    // 4. As fichas: o principal mantém o contato da reserva em branco; quem o balcão já
+    // cadastrou só ganha o que está vazio; o novo grava tudo.
+    let primaryFields: string[] = [];
+    const guestIdOfSlot = new Map(planned.map((p) => [p.input.slot, p.guestId!]));
+    for (const p of planned) {
+      const opts: WriteFichaOptions =
+        p.input.slot === 0
+          ? { keepBlank: ['phone', 'email'] }
+          : p.created
+            ? { keepBlank: SHARED_FIELDS }
+            : { onlyEmpty: true };
+      let fields: string[];
+      try {
+        ({ fields } = await writeFicha(
+          tx,
+          tenantId,
+          reservationId,
+          p.guestId!,
+          () => p.ficha,
+          opts,
+        ));
+      } catch (error) {
+        if (error instanceof ZodError) throw new ZodError(underSlot(p.input.slot, error.issues));
+        throw error;
+      }
+      if (p.input.slot === 0) primaryFields = fields;
+    }
+
+    // 5. Responsável do menor: outro hóspede deste envio (o balcão não é sobrescrito).
+    const births = new Map(
+      (
+        await tx.guest.findMany({
+          where: { tenantId, id: { in: [...guestIdOfSlot.values()] } },
+          select: { id: true, name: true, birthDate: true },
+        })
+      ).map((g) => [g.id, g]),
     );
+    const isMinor = (guestId: string) => {
+      const birth = births.get(guestId)?.birthDate;
+      return Boolean(birth && isMinorOn(fromDbDate(birth), checkIn));
+    };
+    for (const p of planned) {
+      const guardianSlot = p.input.guardianSlot;
+      if (p.input.slot === 0 || guardianSlot === undefined || !isMinor(p.guestId!)) continue;
+      await tx.reservationGuest.updateMany({
+        where: {
+          tenantId,
+          reservationId,
+          guestId: p.guestId!,
+          ...(p.created ? {} : { guardianGuestId: null }),
+        },
+        data: { guardianGuestId: guestIdOfSlot.get(guardianSlot)! },
+      });
+    }
+
+    // 6. Raça e deficiência, com o consentimento de quem respondeu.
+    let sensitiveWritten = false;
+    for (const p of planned) {
+      if (!p.sensitive) continue;
+      const guardian = p.input.slot > 0;
+      if (guardian && !isMinor(p.guestId!)) {
+        throw new PrecheckinSubmitError(
+          'SENSITIVE_NOT_ALLOWED',
+          SENSITIVE_ADULT_COMPANION,
+          p.input.slot,
+        );
+      }
+      const { fields } = await writeSensitive(tx, tenantId, p.guestId!, p.sensitive, {
+        source: 'PRECHECKIN',
+        consentedBy: guardian ? 'GUARDIAN' : 'SELF',
+        ...(guardian ? { guardianGuestId: primaryId } : {}),
+        now,
+      });
+      sensitiveWritten = true;
+      if (fields.length > 0) {
+        await recordAudit(tx, {
+          actorUserId: null,
+          action: 'guest.sensitive_updated',
+          entity: 'guest',
+          entityId: p.guestId!,
+          metadata: { guestId: p.guestId!, fields, source: 'PRECHECKIN' },
+        });
+      }
+    }
+
+    // 7. Fotos do link atual: conferência do modo REQUIRED e ligação ao hóspede do slot.
+    const loose = await tx.guestDocument.findMany({
+      where: {
+        tenantId,
+        preCheckinId,
+        guestId: null,
+        deletedAt: null,
+        uploadTokenPrefix: tokenPrefix,
+      },
+      select: { id: true, slot: true, kind: true },
+    });
+    if ((await documentsModeOf(tx, tenantId)) === 'REQUIRED') {
+      const linked = await tx.guestDocument.findMany({
+        where: { tenantId, guestId: { in: [...guestIdOfSlot.values()] }, deletedAt: null },
+        select: { guestId: true, kind: true },
+      });
+      for (const p of planned) {
+        if (isMinor(p.guestId!)) continue;
+        const kinds = new Set([
+          ...loose.filter((d) => d.slot === p.input.slot).map((d) => d.kind),
+          ...linked.filter((d) => d.guestId === p.guestId).map((d) => d.kind),
+        ]);
+        if (!kinds.has('PASSPORT') && !(kinds.has('FRONT') && kinds.has('BACK'))) {
+          const name = births.get(p.guestId!)?.name ?? p.ficha.name;
+          throw new PrecheckinSubmitError(
+            'DOCUMENTS_REQUIRED',
+            `Falta a foto do documento de ${name}.`,
+            p.input.slot,
+          );
+        }
+      }
+    }
+    let documentsLinked = 0;
+    for (const [slot, guestId] of guestIdOfSlot) {
+      const ids = loose.filter((d) => d.slot === slot).map((d) => d.id);
+      if (ids.length === 0) continue;
+      const { count } = await tx.guestDocument.updateMany({
+        where: { tenantId, id: { in: ids }, guestId: null, deletedAt: null },
+        data: { guestId },
+      });
+      documentsLinked += count;
+    }
+
     await tx.preCheckin.update({
       where: { reservationId },
-      data: { submittedAt: now, consentVersion: PRECHECKIN_CONSENT_VERSION },
+      data: {
+        submittedAt: now,
+        consentVersion: PRECHECKIN_CONSENT_VERSION,
+        documentsConsentVersion:
+          input.documentsConsent === true || documentsLinked > 0 ? DOCUMENTS_CONSENT_VERSION : null,
+        sensitiveConsentVersion: sensitiveWritten ? SENSITIVE_CONSENT_VERSION : null,
+      },
     });
+    for (const p of planned) {
+      if (!p.created) continue;
+      await recordAudit(tx, {
+        actorUserId: null,
+        action: 'guest.companion_added',
+        entity: 'guest',
+        entityId: p.guestId!,
+        metadata: { guestId: p.guestId!, source: 'PRECHECKIN' },
+      });
+    }
     await recordAudit(tx, {
       actorUserId: null,
       action: 'guest.precheckin_submitted',
       entity: 'guest',
-      entityId: guestId,
-      metadata: { reservationId, fields, consentVersion: PRECHECKIN_CONSENT_VERSION },
+      entityId: primaryId,
+      metadata: {
+        reservationId,
+        fields: primaryFields,
+        consentVersion: PRECHECKIN_CONSENT_VERSION,
+        guests: planned.map((p) => ({
+          slot: p.input.slot,
+          guestId: p.guestId,
+          created: p.created,
+        })),
+        documentsLinked,
+        hasSensitive: sensitiveWritten,
+      },
     });
-    return { fields };
+    return {
+      fields: primaryFields,
+      guests: planned.map((p) => ({
+        slot: p.input.slot,
+        guestId: p.guestId!,
+        created: p.created,
+      })),
+    };
   });
 }
 

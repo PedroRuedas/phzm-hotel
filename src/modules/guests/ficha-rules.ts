@@ -377,8 +377,14 @@ export function fnrhReady(
 /**
  * `fichaSchemaFor` que também exige a ficha completa (pré-check-in: o hóspede envia tudo de uma
  * vez). Cada dado faltando vira um erro no campo correspondente, com o rótulo em pt-BR.
+ * `guardianGuest`: o menor tem como responsável outro hóspede do mesmo envio (Fase 5B), então
+ * o documento do responsável digitado não é exigido.
  */
-export function completeFichaSchemaFor(domains: FnrhDomains, checkInDate: LocalDate) {
+export function completeFichaSchemaFor(
+  domains: FnrhDomains,
+  checkInDate: LocalDate,
+  { guardianGuest = false }: { guardianGuest?: boolean } = {},
+) {
   return fichaSchemaFor(domains).superRefine((d, ctx) => {
     const missing = missingOf(
       {
@@ -396,7 +402,7 @@ export function completeFichaSchemaFor(domains: FnrhDomains, checkInDate: LocalD
         number: d.number ?? null,
         district: d.district ?? null,
         cityCode: d.cityCode ?? null,
-        guardian: Boolean(d.guardianDocument),
+        guardian: Boolean(d.guardianDocument) || guardianGuest,
         travelReason: d.travelReason ?? null,
         transportMode: d.transportMode ?? null,
       },
