@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Antes do primeiro `sealSecret`: o documento da cobrança é cifrado com esta chave.
 process.env.PAYMENTS_ENCRYPTION_KEY = randomBytes(32).toString('base64');
@@ -10,11 +10,16 @@ let requestHeaders = new Headers();
 vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
 
 import {
+  cancelCardSubscriptionAction,
+  changeCardPlanAction,
   createSubscriptionChargeAction,
   getSubscriptionChargeStatusAction,
   saveBillingDocumentAction,
+  startCardSubscriptionAction,
+  syncCardSubscriptionAction,
 } from '@/app/(app)/[tenantSlug]/assinatura/actions';
 import { setPlatformMpForTests, type PlatformMp } from '@/modules/billing/platform-mp';
+import { paymentStatusLabel } from '@/modules/billing/status-text';
 import { getSubscriptionView } from '@/modules/billing/subscription-view';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
 import { registerHotel } from '@/modules/tenants/register-hotel';
@@ -271,5 +276,262 @@ describe('visão da página Assinatura', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cartão recorrente (Fase 6B, Tarefa 17)
+// ---------------------------------------------------------------------------
+
+const DAY = 24 * 60 * 60 * 1000;
+const CARD_MONTHLY = { plan: 'POUSADA', cycle: 'MONTHLY', payerEmail: 'dono@mp.com' } as const;
+
+/** Cria o preapproval no fake (para o cancelamento achar) e a linha vigente no banco. */
+async function insertCard(
+  tenantId: string,
+  status: 'PENDING' | 'AUTHORIZED' | 'PAUSED',
+  startDate = new Date(Date.now() + 10 * DAY),
+): Promise<{ id: string; preapprovalId: string }> {
+  const remote = await mp.createPreapproval(platform.accessToken, {
+    reason: 'Phzm Hotel – plano Pousada mensal',
+    externalReference: `sub:${tenantId}`,
+    payerEmail: 'dono@mp.com',
+    frequency: 1,
+    amountCents: 19900,
+    startDate,
+    backUrl: 'http://localhost:3000/x/assinatura?cartao=retorno',
+  });
+  if (status !== 'PENDING') mp.fakeAuthorizePreapproval(remote.id);
+  await owner.query(
+    `insert into subscription (tenant_id, updated_at) values ($1, now())
+     on conflict (tenant_id) do nothing`,
+    [tenantId],
+  );
+  const { rows } = await owner.query<{ id: string }>(
+    `insert into card_preapproval
+       (id, tenant_id, preapproval_id, status, card_plan, card_cycle, card_amount, start_date,
+        init_point, created_at, authorized_at)
+     values (gen_random_uuid(), $1, $2, $3::card_subscription_status, 'POUSADA', 'MONTHLY', 19900,
+             $4, $5, now(), $6)
+     returning id`,
+    [
+      tenantId,
+      remote.id,
+      status,
+      startDate,
+      status === 'PENDING' ? remote.initPoint : null,
+      status === 'PENDING' ? null : new Date(),
+    ],
+  );
+  await owner.query(`update subscription set card_preapproval_id = $2 where tenant_id = $1`, [
+    tenantId,
+    rows[0]!.id,
+  ]);
+  return { id: rows[0]!.id, preapprovalId: remote.id };
+}
+
+async function setTenantStatus(
+  tenantId: string,
+  status: 'ACTIVE' | 'PAST_DUE',
+  periodEnd: Date,
+): Promise<void> {
+  await owner.query(`update tenant set status = $2::tenant_status where id = $1`, [
+    tenantId,
+    status,
+  ]);
+  await owner.query(
+    `insert into subscription (tenant_id, current_period_end, updated_at) values ($1, $2, now())
+     on conflict (tenant_id) do update set current_period_end = $2`,
+    [tenantId, periodEnd],
+  );
+}
+
+describe('cartão na página Assinatura', () => {
+  beforeEach(() => {
+    process.env.MP_PLATFORM_CARD_ENABLED = '1';
+  });
+  afterEach(() => {
+    delete process.env.MP_PLATFORM_CARD_ENABLED;
+  });
+
+  it('Dono com PENDING vê o init_point; Gerente vê o estado sem link; Recepção não vê', async () => {
+    const h = await hotel('card-roles');
+    requestHeaders = h.ownerHeaders;
+    await saveBillingDocumentAction(h.slug, null, documentForm(CNPJ));
+    const started = await startCardSubscriptionAction(h.slug, CARD_MONTHLY);
+    expect(started).toMatchObject({ ok: true });
+    if (!started.ok) throw new Error('esperava ok');
+    expect(started.initPoint).toContain('cartao=retorno');
+
+    const ownerView = await getSubscriptionView(h.ownerHeaders, h.slug);
+    expect(ownerView.card).toMatchObject({
+      available: true,
+      status: 'PENDING',
+      amount: 19900,
+      cycle: 'MONTHLY',
+      plan: 'POUSADA',
+      initPoint: started.initPoint,
+      canManage: true,
+    });
+    expect(ownerView.card?.nextChargeAt).toEqual(expect.any(String));
+    expect(ownerView.loginEmail).toMatch(/@example\.com$/);
+
+    const managerView = await getSubscriptionView(await h.headersOf('manager'), h.slug);
+    expect(managerView.card).toMatchObject({
+      status: 'PENDING',
+      amount: 19900,
+      initPoint: null,
+      canManage: false,
+    });
+    expect(managerView.loginEmail).toBeNull();
+
+    const frontView = await getSubscriptionView(await h.headersOf('front_desk'), h.slug);
+    expect(frontView.card).toBeNull();
+  });
+
+  it('flag desligada: sem cartão não há ativação; com AUTHORIZED o bloco fica e o cancelamento funciona', async () => {
+    delete process.env.MP_PLATFORM_CARD_ENABLED;
+    const none = await hotel('card-off-none');
+    const noneView = await getSubscriptionView(none.ownerHeaders, none.slug);
+    expect(noneView.card).toMatchObject({ available: false, status: null, initPoint: null });
+
+    const h = await hotel('card-off-auth');
+    const card = await insertCard(h.tenantId, 'AUTHORIZED');
+    const view = await getSubscriptionView(h.ownerHeaders, h.slug);
+    expect(view.card).toMatchObject({ available: false, status: 'AUTHORIZED', canManage: true });
+
+    requestHeaders = h.ownerHeaders;
+    expect(await cancelCardSubscriptionAction(h.slug)).toMatchObject({ ok: true });
+    const { rows } = await owner.query<{ status: string }>(
+      `select status::text from card_preapproval where id = $1`,
+      [card.id],
+    );
+    expect(rows[0]!.status).toBe('CANCELLED');
+    expect(mp.preapprovals.get(card.preapprovalId)?.status).toBe('cancelled');
+  });
+
+  it('AUTHORIZED em dia esconde o Pix; em atraso o Pix volta com o aviso de pagar duas vezes', async () => {
+    const h = await hotel('card-pix');
+    const start = new Date(Date.now() + 5 * DAY);
+    await insertCard(h.tenantId, 'AUTHORIZED', start);
+
+    await setTenantStatus(h.tenantId, 'ACTIVE', new Date(Date.now() + 8 * DAY));
+    const active = await getSubscriptionView(h.ownerHeaders, h.slug);
+    expect(active).toMatchObject({ pixHidden: true, pixCardWarning: false });
+    // Antes da primeira cobrança, a próxima é o start_date gravado.
+    expect(active.card?.nextChargeAt).toBe(start.toISOString());
+
+    await setTenantStatus(h.tenantId, 'PAST_DUE', new Date(Date.now() - 2 * DAY));
+    const late = await getSubscriptionView(h.ownerHeaders, h.slug);
+    expect(late).toMatchObject({ pixHidden: false, pixCardWarning: true });
+
+    const plain = await hotel('card-pix-none');
+    expect(await getSubscriptionView(plain.ownerHeaders, plain.slug)).toMatchObject({
+      pixHidden: false,
+      pixCardWarning: false,
+    });
+  });
+
+  it('depois de uma cobrança no cartão, a próxima é o fim do período menos 3 dias', async () => {
+    const h = await hotel('card-next');
+    await insertCard(h.tenantId, 'AUTHORIZED', new Date(Date.now() - 2 * DAY));
+    const periodEnd = new Date(Date.now() + 28 * DAY);
+    await owner.query(
+      `insert into subscription_payment
+         (id, tenant_id, plan, billing_cycle, amount, method, status, provider_payment_id,
+          provider_authorized_payment_id, period_start, period_end, approved_at, created_at)
+       values (gen_random_uuid(), $1, 'POUSADA', 'MONTHLY', 19900, 'CARD_MP', 'APPROVED', $2, $3,
+               now(), $4, now(), now() + interval '1 second')`,
+      [h.tenantId, `pay-${randomUUID()}`, `ap-${randomUUID()}`, periodEnd],
+    );
+    const view = await getSubscriptionView(h.ownerHeaders, h.slug);
+    expect(view.card?.nextChargeAt).toBe(new Date(periodEnd.getTime() - 3 * DAY).toISOString());
+  });
+
+  it('Gerente é recusado nas 4 actions do cartão e nada muda', async () => {
+    const h = await hotel('card-deny');
+    const card = await insertCard(h.tenantId, 'AUTHORIZED');
+    requestHeaders = await h.headersOf('manager');
+    expect(await startCardSubscriptionAction(h.slug, CARD_MONTHLY)).toMatchObject({
+      ok: false,
+      error: NO_BILLING,
+    });
+    expect(await cancelCardSubscriptionAction(h.slug)).toMatchObject({
+      ok: false,
+      error: NO_BILLING,
+    });
+    expect(await changeCardPlanAction(h.slug, { plan: 'HOTEL' })).toMatchObject({
+      ok: false,
+      error: NO_BILLING,
+    });
+    expect(await syncCardSubscriptionAction(h.slug)).toMatchObject({
+      ok: false,
+      error: NO_BILLING,
+    });
+    const { rows } = await owner.query<{ status: string; card_plan: string }>(
+      `select status::text, card_plan::text from card_preapproval where tenant_id = $1`,
+      [h.tenantId],
+    );
+    expect(rows).toEqual([{ status: 'AUTHORIZED', card_plan: 'POUSADA' }]);
+    expect(mp.calls.filter((c) => c.method === 'updatePreapproval')).toHaveLength(0);
+    expect(card.id).toBeTruthy();
+  });
+
+  it('na volta do Mercado Pago o sync grava AUTHORIZED; depois o Dono troca o plano', async () => {
+    const h = await hotel('card-sync');
+    requestHeaders = h.ownerHeaders;
+    await saveBillingDocumentAction(h.slug, null, documentForm(CNPJ));
+    const started = await startCardSubscriptionAction(h.slug, CARD_MONTHLY);
+    if (!started.ok) throw new Error(started.error);
+    const { rows } = await owner.query<{ preapproval_id: string }>(
+      `select preapproval_id from card_preapproval where tenant_id = $1`,
+      [h.tenantId],
+    );
+    mp.fakeAuthorizePreapproval(rows[0]!.preapproval_id);
+    expect(await syncCardSubscriptionAction(h.slug)).toMatchObject({
+      ok: true,
+      status: 'AUTHORIZED',
+    });
+    expect((await getSubscriptionView(h.ownerHeaders, h.slug)).card).toMatchObject({
+      status: 'AUTHORIZED',
+      initPoint: null,
+    });
+
+    expect(await changeCardPlanAction(h.slug, { plan: 'HOTEL' })).toMatchObject({ ok: true });
+    expect((await getSubscriptionView(h.ownerHeaders, h.slug)).card).toMatchObject({
+      plan: 'HOTEL',
+    });
+    // Ativar de novo com o cartão autorizado é recusado com a mensagem.
+    expect(await startCardSubscriptionAction(h.slug, CARD_MONTHLY)).toMatchObject({
+      ok: false,
+      error: 'A cobrança automática no cartão já está ativa.',
+    });
+  });
+
+  it('sem cartão, o sync da volta devolve status nulo; e-mail inválido é recusado com a dica', async () => {
+    const h = await hotel('card-nosync');
+    requestHeaders = h.ownerHeaders;
+    expect(await syncCardSubscriptionAction(h.slug)).toMatchObject({ ok: true, status: null });
+    await saveBillingDocumentAction(h.slug, null, documentForm(CNPJ));
+    const bad = await startCardSubscriptionAction(h.slug, { ...CARD_MONTHLY, payerEmail: 'x' });
+    expect(bad).toMatchObject({ ok: false });
+    expect((bad as { error: string }).error).toContain('e-mail');
+  });
+
+  it('o histórico mostra a cobrança do cartão estornada como "Estornado"', async () => {
+    const h = await hotel('card-hist');
+    await owner.query(
+      `insert into subscription_payment
+         (id, tenant_id, plan, billing_cycle, amount, method, status, provider_payment_id,
+          provider_authorized_payment_id, period_start, period_end, approved_at, reversed_at,
+          reversal_status)
+       values (gen_random_uuid(), $1, 'POUSADA', 'MONTHLY', 19900, 'CARD_MP', 'APPROVED', $2, $3,
+               now(), now() + interval '30 days', now(), now(), 'refunded')`,
+      [h.tenantId, `pay-${randomUUID()}`, `ap-${randomUUID()}`],
+    );
+    const view = await getSubscriptionView(h.ownerHeaders, h.slug);
+    expect(view.history).toHaveLength(1);
+    expect(view.history[0]).toMatchObject({ method: 'CARD_MP', reversalStatus: 'refunded' });
+    expect(paymentStatusLabel(view.history[0]!)).toBe('Estornado');
   });
 });

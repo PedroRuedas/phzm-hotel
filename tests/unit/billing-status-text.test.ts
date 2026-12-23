@@ -6,6 +6,8 @@ import {
   paidUntilOf,
   pausedSinceLabel,
   payByLabel,
+  paymentMethodLabel,
+  paymentStatusLabel,
   statusText,
 } from '@/modules/billing/status-text';
 
@@ -70,5 +72,49 @@ describe('bannerFor', () => {
     expect(bannerFor('SUSPENDED', PAID_UNTIL, TZ)).toBe(
       'Assinatura suspensa: o painel está só para consulta. Pague para voltar a usar tudo.',
     );
+  });
+});
+
+describe('bannerFor com cartão (Fase 6B)', () => {
+  const CARD =
+    'A cobrança no cartão não passou. Atualize o cartão no Mercado Pago ou pague por Pix.';
+  it('em atraso com cartão, a faixa diz que o cartão não passou e mantém o prazo', () => {
+    const past = bannerFor('PAST_DUE', PAID_UNTIL, TZ, { hasCard: true });
+    expect(past).toContain(CARD);
+    expect(past).toContain('16/03');
+    expect(bannerFor('RESTRICTED', PAID_UNTIL, TZ, { hasCard: true })).toContain(CARD);
+    expect(bannerFor('SUSPENDED', PAID_UNTIL, TZ, { hasCard: true })).toContain(CARD);
+  });
+  it('em dia, com ou sem cartão, não há faixa; sem cartão o texto não muda', () => {
+    expect(bannerFor('ACTIVE', PAID_UNTIL, TZ, { hasCard: true })).toBeNull();
+    expect(bannerFor('TRIAL', PAID_UNTIL, TZ, { hasCard: true })).toBeNull();
+    expect(bannerFor('PAST_DUE', PAID_UNTIL, TZ, { hasCard: false })).toBe(
+      bannerFor('PAST_DUE', PAID_UNTIL, TZ),
+    );
+  });
+});
+
+describe('rótulos do histórico de pagamentos (Fase 6B)', () => {
+  it('o método aparece em palavras; o cartão é "Cartão"', () => {
+    expect(paymentMethodLabel('CARD_MP')).toBe('Cartão');
+    expect(paymentMethodLabel('PIX_MP')).toBe('Pix');
+    expect(paymentMethodLabel('MANUAL')).toBe('Pix manual');
+  });
+  it('estorno e contestação trocam o status; o resto segue o status da cobrança', () => {
+    expect(paymentStatusLabel({ status: 'APPROVED', reversalStatus: 'refunded' })).toBe(
+      'Estornado',
+    );
+    expect(paymentStatusLabel({ status: 'APPROVED', reversalStatus: 'charged_back' })).toBe(
+      'Contestado',
+    );
+    expect(paymentStatusLabel({ status: 'APPROVED', reversalStatus: 'in_mediation' })).toBe(
+      'Contestado',
+    );
+    expect(paymentStatusLabel({ status: 'APPROVED', reversalStatus: null })).toBe('Pago');
+    expect(paymentStatusLabel({ status: 'PENDING', reversalStatus: null })).toBe(
+      'Aguardando pagamento',
+    );
+    expect(paymentStatusLabel({ status: 'EXPIRED', reversalStatus: null })).toBe('Vencido');
+    expect(paymentStatusLabel({ status: 'CANCELLED', reversalStatus: null })).toBe('Cancelado');
   });
 });

@@ -23,6 +23,8 @@ export interface TenantContext {
     trialEndsAt: Date;
     /** Fim do período pago; nulo enquanto nunca pagou. */
     currentPeriodEnd: Date | null;
+    /** Cobrança automática no cartão autorizada (a faixa de atraso fala do cartão). */
+    hasCard: boolean;
     timezone: string;
   };
   hotels: Array<{ slug: string; name: string }>;
@@ -53,9 +55,15 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
         });
         const subscription = await tx.subscription.findUnique({
           where: { tenantId },
-          select: { currentPeriodEnd: true },
+          select: { currentPeriodEnd: true, cardPreapproval: { select: { status: true } } },
         });
-        return row ? { ...row, currentPeriodEnd: subscription?.currentPeriodEnd ?? null } : null;
+        return row
+          ? {
+              ...row,
+              currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
+              hasCard: subscription?.cardPreapproval?.status === 'AUTHORIZED',
+            }
+          : null;
       }),
       listMyTenants(userId),
       db.user.findUnique({ where: { id: userId }, select: { name: true } }),

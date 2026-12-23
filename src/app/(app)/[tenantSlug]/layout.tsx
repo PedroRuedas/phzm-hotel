@@ -134,6 +134,7 @@ export default async function TenantLayout({ children, params }: LayoutProps<'/[
             trialEndsAt={ctx.tenant.trialEndsAt}
             currentPeriodEnd={ctx.tenant.currentPeriodEnd}
             timezone={ctx.tenant.timezone}
+            hasCard={ctx.tenant.hasCard}
           />
           <TermsBanner slug={tenantSlug} status={termsStatus} />
           <ContextBar slug={tenantSlug} role={ctx.role} />

@@ -101,7 +101,9 @@ const MODULES = {
   assinatura: {
     load: () => import('@/app/(app)/[tenantSlug]/assinatura/actions'),
     shape: 'result',
-    // Todos veem o status, mas escolher plano e gerar o Pix é só do dono (billing.manage).
+    // Todos veem o status, mas escolher plano e gerar o Pix é só do dono (billing.manage). As
+    // actions do cartão (6B: ativar, cancelar, trocar o plano e sincronizar na volta do MP) entram
+    // pelos exports: cada uma é chamada sem sessão e com a Recepção, e tem de recusar.
     role: 'front_desk',
     permission: 'billing.manage',
     denied: 'Só o dono do hotel pode gerenciar a assinatura.',
