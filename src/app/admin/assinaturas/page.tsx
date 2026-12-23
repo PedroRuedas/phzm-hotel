@@ -8,6 +8,7 @@ import type { CardSubscriptionStatus, TenantStatus } from '@/generated/prisma/en
 import { centsToInput, formatBRL } from '@/lib/money';
 import { chargeAmount, PLANS } from '@/modules/billing/plans';
 import { listSubscriptionsOverview } from '@/modules/billing/platform-admin';
+import { subscriptionAlertLabel } from '@/modules/billing/subscription-alerts';
 import { NotFoundError } from '@/server/auth/errors';
 
 import { CancelCardForm, ExtendTrialForm, FounderForm, ManualPaymentForm } from './admin-forms';
@@ -46,12 +47,6 @@ function cardText(row: {
       : ` · valor pendente no MP: ${formatBRL(row.cardAmountPending)}`;
   return `${CARD_LABEL[row.cardStatus]}${amount}${pending}`;
 }
-
-const ALERT_LABEL: Record<string, string> = {
-  'subscription.late_payment': 'Pix pago após o encerramento',
-  'subscription.amount_mismatch': 'Divergência de valor',
-  'subscription.reference_mismatch': 'Divergência de referência',
-};
 
 function day(date: Date | null, timezone: string): string {
   return date
@@ -155,7 +150,7 @@ export default async function AdminSubscriptionsPage() {
                       {row.lastAlertAction && (
                         <>
                           {' '}
-                          Último alerta: {ALERT_LABEL[row.lastAlertAction]} em{' '}
+                          Último alerta: {subscriptionAlertLabel(row.lastAlertAction)} em{' '}
                           {day(row.lastAlertAt, row.timezone)}.
                         </>
                       )}

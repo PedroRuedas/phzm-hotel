@@ -5,6 +5,8 @@ import path from 'node:path';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { SUBSCRIPTION_ALERT_ACTIONS } from '@/modules/billing/subscription-alerts';
+
 import { appUrl, ownerUrl } from '../setup/db';
 import { createTenantAsOwner, deleteTenantAsOwner } from '../setup/factories';
 
@@ -310,6 +312,75 @@ describe('Fase 6B: cartão, outbox de e-mail, aceites dos termos, RLS e funçõe
       'card_amount_pending',
     ]);
     expect(rows[0]).toMatchObject({ alert_count: 0, last_alert_action: null, card_status: null });
+  });
+
+  it('a v2 conta cada alerta de cobrança da lista do admin, inclusive os do cartão', async () => {
+    const t = await hotel();
+    const base = Date.now() - 60 * 60 * 1000;
+    const insert = (action: string, metadata: object, at: Date) =>
+      owner.query(
+        `insert into audit_log (id, tenant_id, action, entity, metadata, created_at)
+         values (gen_random_uuid(), $1, $2, 'subscription_payment', $3::jsonb, $4)`,
+        [t, action, JSON.stringify(metadata), at],
+      );
+    const overview = async () => {
+      const { rows } = await app.query(
+        `select alert_count, last_alert_action
+           from public.platform_subscription_overview_v2() where tenant_id = $1`,
+        [t],
+      );
+      return rows[0];
+    };
+
+    // Os dois que motivaram a correção, explícitos: o do `card_start_stale` também conta.
+    await insert(
+      'subscription.double_charge_possible',
+      { alert: true, reason: 'card_start_stale' },
+      new Date(base),
+    );
+    expect(await overview()).toEqual({
+      alert_count: 1,
+      last_alert_action: 'subscription.double_charge_possible',
+    });
+    await insert('subscription.card_amount_mismatch', { alert: true }, new Date(base + 1000));
+    expect(await overview()).toEqual({
+      alert_count: 2,
+      last_alert_action: 'subscription.card_amount_mismatch',
+    });
+
+    // Cada ação da lista do admin entra na contagem e vira o último alerta.
+    let count = 2;
+    for (const [i, action] of SUBSCRIPTION_ALERT_ACTIONS.entries()) {
+      await insert(action, { alert: true }, new Date(base + (i + 2) * 1000));
+      count += 1;
+      expect(await overview()).toEqual({ alert_count: count, last_alert_action: action });
+    }
+
+    // Sem `metadata.alert`, não conta.
+    await insert('subscription.card_amount_pending', { alert: false }, new Date(base + 60_000));
+    expect(await overview()).toEqual({
+      alert_count: count,
+      last_alert_action: SUBSCRIPTION_ALERT_ACTIONS.at(-1),
+    });
+  });
+
+  it('a policy owner_subscription_alerts e a v2 têm a mesma lista de ações do admin', async () => {
+    const { rows: policies } = await owner.query(
+      `select qual from pg_policies
+        where schemaname = 'public' and tablename = 'audit_log'
+          and policyname = 'owner_subscription_alerts'`,
+    );
+    expect(policies).toHaveLength(1);
+    const {
+      rows: [fn],
+    } = await owner.query(
+      `select pg_get_functiondef('public.platform_subscription_overview_v2()'::regprocedure) def`,
+    );
+    const quoted = (text: string) =>
+      [...text.matchAll(/'(subscription\.[a-z_]+)'/g)].map((m) => m[1]).sort();
+    const expected = [...SUBSCRIPTION_ALERT_ACTIONS].sort();
+    expect(quoted(policies[0].qual)).toEqual(expected);
+    expect(quoted(fn.def)).toEqual(expected);
   });
 
   it('as funções não são executáveis por PUBLIC', async () => {

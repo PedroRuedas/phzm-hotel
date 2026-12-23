@@ -793,6 +793,14 @@ o valor novo não é usado pela própria migração.
     `card_preapproval`;
   - `platform_subscription_overview()` recriada (`DROP` + `CREATE`, porque o retorno muda) com as
     colunas `card_status`, `card_amount` e `card_amount_pending` do vigente.
+  - `platform_subscription_overview_v2()` (a que o admin lê) recriada com as mesmas colunas e o
+    cartão, e com os alertas da 6B na contagem do bloco "Alertas de cobrança":
+    `double_charge_possible` (todas as razões), `card_amount_mismatch`, `card_late_payment`,
+    `card_amount_pending`, `card_amount_drift`, `card_payment_reversed`,
+    `card_payment_reversal_resolved` e `card_foreign_preapproval` (todos com `metadata.alert`). A
+    policy `owner_subscription_alerts` (da `20261223120000`, que não muda) é recriada aqui com a
+    mesma lista, senão a função não enxerga as linhas. A lista e os rótulos ficam em
+    `src/modules/billing/subscription-alerts.ts`, e o teste de schema confere que as três batem.
 - Os destinatários dos e-mails vêm de `member` join `user` direto no `withTenant`: a migração init
   já concede `SELECT` ao `phzm_app` e essas tabelas não têm RLS. Sem função nova.
 - `.env.example` ganha: `MP_PLATFORM_CARD_ENABLED`, `EMAIL_REPLY_TO`, `EMAIL_CONSOLE`, `APP_ENV`,

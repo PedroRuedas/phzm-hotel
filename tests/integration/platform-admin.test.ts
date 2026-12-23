@@ -31,6 +31,7 @@ import {
   TrialAlreadyEndedByPaymentError,
 } from '@/modules/billing/platform-admin';
 import { setPlatformMpForTests, type PlatformMp } from '@/modules/billing/platform-mp';
+import { SUBSCRIPTION_ALERT_LABEL } from '@/modules/billing/subscription-alerts';
 import { findUserIdByEmail } from '@/modules/billing/platform-admin-id';
 import { createSubscriptionCharge, saveBillingDocument } from '@/modules/billing/subscription';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
@@ -275,6 +276,42 @@ describe('listSubscriptionsOverview', () => {
     expect(markup).toContain('19/01/2034');
     expect(markup).toContain('Alertas de cobrança (últimos 30 dias)');
     expect(markup).toContain('Divergência de valor');
+  });
+
+  it('conta e rotula os alertas do cartão (6B) no bloco de alertas de cobrança', async () => {
+    const a = await hotel('alertas-cartao');
+    const b = await hotel('alertas-dobro');
+    const now = Date.now();
+    const insert = (tenantId: string, action: string, metadata: object, hoursAgo: number) =>
+      owner.query(
+        `insert into audit_log (id, tenant_id, action, entity, metadata, created_at)
+        values (gen_random_uuid(), $1, $2, 'subscription_payment', $3::jsonb, $4)`,
+        [tenantId, action, JSON.stringify(metadata), new Date(now - hoursAgo * 60 * 60 * 1000)],
+      );
+    await insert(a.tenantId, 'subscription.card_late_payment', { alert: true }, 5);
+    await insert(a.tenantId, 'subscription.card_amount_pending', { alert: true }, 4);
+    await insert(a.tenantId, 'subscription.card_amount_pending', { alert: false }, 3);
+    await insert(a.tenantId, 'subscription.card_amount_mismatch', { alert: true }, 2);
+    await insert(
+      b.tenantId,
+      'subscription.double_charge_possible',
+      { alert: true, reason: 'card_start_stale' },
+      1,
+    );
+
+    const list = await listSubscriptionsOverview(adminHeaders);
+    expect(list.find((r) => r.tenantId === a.tenantId)).toMatchObject({
+      alertCount: 3,
+      lastAlertAction: 'subscription.card_amount_mismatch',
+    });
+    expect(list.find((r) => r.tenantId === b.tenantId)).toMatchObject({
+      alertCount: 1,
+      lastAlertAction: 'subscription.double_charge_possible',
+    });
+    requestHeaders = adminHeaders;
+    const markup = renderToStaticMarkup(await AdminSubscriptionsPage());
+    expect(markup).toContain(SUBSCRIPTION_ALERT_LABEL['subscription.card_amount_mismatch']);
+    expect(markup).toContain(SUBSCRIPTION_ALERT_LABEL['subscription.double_charge_possible']);
   });
 
   it('o administrador vê os hotéis de dois tenants', async () => {

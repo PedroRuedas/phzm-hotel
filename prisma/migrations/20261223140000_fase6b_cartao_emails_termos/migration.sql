@@ -240,9 +240,26 @@ $$;
 REVOKE ALL ON FUNCTION public.platform_subscription_overview() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.platform_subscription_overview() TO phzm_app;
 
+-- Alertas do cartão (6B) no bloco "Alertas de cobrança" do admin. A v2 roda como dono da
+-- migration, com RLS forçada em audit_log: só enxerga as ações que a policy
+-- owner_subscription_alerts (criada pela 20261223120000) libera. Recriada aqui com a lista
+-- ampliada, mesma forma e mesmo papel; a v2 abaixo conta a mesma lista
+-- (src/modules/billing/subscription-alerts.ts, conferida pelo fase6b-schema.test.ts).
+DROP POLICY IF EXISTS owner_subscription_alerts ON public.audit_log;
+CREATE POLICY owner_subscription_alerts ON public.audit_log FOR SELECT TO CURRENT_USER
+  USING (
+    action IN ('subscription.late_payment', 'subscription.amount_mismatch', 'subscription.reference_mismatch',
+               'subscription.double_charge_possible', 'subscription.card_amount_mismatch',
+               'subscription.card_late_payment', 'subscription.card_amount_pending',
+               'subscription.card_amount_drift', 'subscription.card_payment_reversed',
+               'subscription.card_payment_reversal_resolved',
+               'subscription.card_foreign_preapproval')
+    AND metadata->>'alert' = 'true'
+  );
+
 -- A lista do admin lê a v2 (20261223120000_platform_subscription_alerts, que roda antes desta):
--- recriada com as mesmas colunas e o cartão vigente no fim. O retorno muda, então DROP + CREATE,
--- com os mesmos grants. A v2 lê da v1 acima, que já traz o cartão.
+-- recriada com as mesmas colunas, o cartão vigente no fim e os alertas do cartão na contagem.
+-- O retorno muda, então DROP + CREATE, com os mesmos grants. A v2 lê da v1 acima, que já traz o cartão.
 DROP FUNCTION public.platform_subscription_overview_v2();
 CREATE FUNCTION public.platform_subscription_overview_v2()
 RETURNS TABLE (
@@ -281,7 +298,12 @@ AS $$
       SELECT count(*) OVER ()::int AS alert_count, l.action, l.created_at
         FROM public.audit_log l
        WHERE l.tenant_id = o.tenant_id
-         AND l.action IN ('subscription.late_payment', 'subscription.amount_mismatch', 'subscription.reference_mismatch')
+         AND l.action IN ('subscription.late_payment', 'subscription.amount_mismatch', 'subscription.reference_mismatch',
+                          'subscription.double_charge_possible', 'subscription.card_amount_mismatch',
+                          'subscription.card_late_payment', 'subscription.card_amount_pending',
+                          'subscription.card_amount_drift', 'subscription.card_payment_reversed',
+                          'subscription.card_payment_reversal_resolved',
+                          'subscription.card_foreign_preapproval')
          AND l.metadata->>'alert' = 'true'
          AND l.created_at >= CURRENT_TIMESTAMP - INTERVAL '30 days'
        ORDER BY l.created_at DESC, l.id DESC
