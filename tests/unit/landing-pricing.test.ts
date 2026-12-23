@@ -1,5 +1,9 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
+import LandingPage from '@/app/(public)/page';
+import { ROOM_TOLERANCE } from '@/modules/billing/plans';
 import { formatBRL, priceLabel } from '@/modules/billing/price-format';
 
 describe('preços da landing', () => {
@@ -18,4 +22,10 @@ describe('preços da landing', () => {
     expect(priceLabel('POUSADA', 'YEARLY')).toBe('R$ 1.990/ano');
     expect(priceLabel('HOTEL', 'YEARLY')).toBe('R$ 3.490/ano');
   });
+});
+
+it('informa a folga de quartos ativos na FAQ', () => {
+  const html = renderToStaticMarkup(createElement(LandingPage));
+  expect(html).toContain('Quantos quartos posso ter?');
+  expect(html).toContain(`mais ${ROOM_TOLERANCE} quartos ativos além do limite`);
 });

@@ -130,6 +130,23 @@ describe('actions da assinatura', () => {
     expect((result as { error: string }).error).toContain('CPF ou CNPJ');
   });
 
+  it('informa que falta o usuário responsável se ele sumir após a autorização', async () => {
+    const h = await hotel('owner-missing');
+    requestHeaders = h.ownerHeaders;
+    const user = vi.spyOn(db.user, 'findUnique').mockResolvedValueOnce(null);
+    try {
+      expect(
+        await createSubscriptionChargeAction(h.slug, { plan: 'POUSADA', billingCycle: 'MONTHLY' }),
+      ).toMatchObject({
+        ok: false,
+        error: 'Não encontramos o usuário responsável pela cobrança. Entre novamente na sua conta.',
+      });
+    } finally {
+      user.mockRestore();
+    }
+    expect(mp.callsTo('createPix')).toHaveLength(0);
+  });
+
   it('documento inválido é recusado; o válido é salvo sem devolver os números', async () => {
     const h = await hotel('doc');
     requestHeaders = h.ownerHeaders;
@@ -212,6 +229,13 @@ describe('visão da página Assinatura', () => {
     await expect(getSubscriptionView(await h.headersOf('housekeeping'), h.slug)).rejects.toThrow(
       ForbiddenError,
     );
+  });
+
+  it('Limpeza recebe ForbiddenError também quando o hotel está SUSPENDED', async () => {
+    const h = await hotel('hk-suspended');
+    const headers = await h.headersOf('housekeeping');
+    await owner.query("update tenant set status = 'SUSPENDED' where id = $1", [h.tenantId]);
+    await expect(getSubscriptionView(headers, h.slug)).rejects.toBeInstanceOf(ForbiddenError);
   });
 
   it('Gerente e Recepção veem só o status, sem planos, histórico nem cobrança', async () => {

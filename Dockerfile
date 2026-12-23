@@ -36,6 +36,7 @@ RUN DATABASE_URL=postgresql://phzm_web:build@localhost:5432/phzm \
 # ───────────── runtime: base comum, sem root e só com o que precisa para rodar ─────────────
 FROM node:24-slim AS runtime
 WORKDIR /app
+RUN chown node:node /app
 # O schema engine do `prisma migrate deploy` (pre-deploy) precisa de openssl; o TLS do banco, de certificados.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl ca-certificates \

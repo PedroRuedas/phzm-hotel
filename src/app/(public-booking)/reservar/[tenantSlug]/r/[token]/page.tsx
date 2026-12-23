@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { cache } from 'react';
 
 import { describePolicy } from '@/app/(app)/[tenantSlug]/reservas/_lib/policy-text';
+import { CopyButton } from '@/components/payments/copy-button';
 import { PixQr } from '@/components/payments/pix-qr';
 import { Button } from '@/components/ui/button';
 import { formatBRL } from '@/lib/money';
@@ -23,7 +24,7 @@ import {
 import { TONE_CLASS, reservationState } from '../../_lib/reservation-state';
 import { PublicHeader } from '../../public-header';
 import { PayerForm, RetryPixButton } from './mp-pix';
-import { Countdown, CopyButton, StatusPoller } from './status-poller';
+import { Countdown, StatusPoller } from './status-poller';
 
 /** Memoizado por request: `generateMetadata` e a página leem a reserva uma vez. */
 const loadView = cache(getPublicReservationView);

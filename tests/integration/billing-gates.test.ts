@@ -18,13 +18,17 @@ import { getPublicReservationView } from '@/modules/booking/public-reservation-v
 import { getPublicBookingPage, resolvePublicHotel } from '@/modules/booking/public-search';
 import { createRoom, createRoomType, listInventory } from '@/modules/inventory/inventory';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
+import { syncMpPayment } from '@/modules/payments/sync';
+import { moveStay } from '@/modules/reservations/change';
 import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { getReservationFolio } from '@/modules/reservations/folio';
 import { checkIn, checkOut } from '@/modules/reservations/lifecycle';
 import { recordDeskPayment } from '@/modules/reservations/payments';
+import { refundCredit } from '@/modules/reservations/refunds';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
+import { sealSecret } from '@/server/security/secrets';
 
 import { signInHeaders } from '../setup/auth';
 import { ownerUrl } from '../setup/db';
@@ -222,6 +226,74 @@ describe('hotel RESTRICTED', () => {
     expect(await reservationStatus(reservationId)).toBe('CHECKED_OUT');
   });
 
+  it('permite mover e remarcar uma estadia existente', async () => {
+    const h = await hotel('restr-move');
+    const { reservationId } = await createDeskReservation(
+      h.headers,
+      h.slug,
+      deskInput(h, h.roomIds[0]!),
+    );
+    const {
+      rows: [stay],
+    } = await owner.query<{ id: string }>('select id from stay where reservation_id = $1', [
+      reservationId,
+    ]);
+    await setStatus(h, 'RESTRICTED');
+    await moveStay(h.headers, h.slug, {
+      stayId: stay!.id,
+      roomId: h.roomIds[1]!,
+      checkIn: CHECK_IN,
+      checkOut: '2034-02-13',
+    });
+    const { rows } = await owner.query('select room_id, check_out::text from stay where id = $1', [
+      stay!.id,
+    ]);
+    expect(rows[0]).toEqual({ room_id: h.roomIds[1], check_out: '2034-02-13' });
+    expect(await reservationStatus(reservationId)).toBe('CONFIRMED');
+  });
+
+  it('confirma o Pix de uma reserva direta criada antes da restrição', async () => {
+    const h = await hotel('restr-pix');
+    const now = new Date('2034-01-05T15:30:00Z');
+    const mp = new FakeMp({ idBase: 1_000_000_000 + Math.floor(Math.random() * 1_000_000_000) });
+    await owner.query(
+      `insert into mp_connection (tenant_id, mp_user_id, live_mode, access_token_enc,
+         expires_at, status, connected_by_user_id, updated_at)
+       values ($1, '900100', false, $2, $3, 'CONNECTED', 'u1', now())`,
+      [h.tenantId, sealSecret('AT-TESTE'), new Date('2034-03-01')],
+    );
+    const input = publicInput(h);
+    const { token } = await createPublicReservation(
+      h.slug,
+      { ...input, guest: { ...input.guest, cpf: '529.982.247-25' } },
+      ip(),
+      { now: () => now, mp },
+    );
+    const {
+      rows: [payment],
+    } = await owner.query<{ id: string; reservation_id: string; provider_payment_id: string }>(
+      `select p.id, p.reservation_id, p.provider_payment_id from payment p
+       join reservation r on r.id = p.reservation_id where r.public_token = $1
+       and p.method = 'PIX_MP' and p.status = 'PENDING'`,
+      [token],
+    );
+    expect(payment?.provider_payment_id).toBeTruthy();
+    expect(await reservationStatus(payment!.reservation_id)).toBe('PENDING');
+    await setStatus(h, 'RESTRICTED');
+    mp.approve(payment!.provider_payment_id);
+    expect(
+      await syncMpPayment(h.tenantId, payment!.provider_payment_id, {
+        mp,
+        now: () => new Date(now.getTime() + 60_000),
+      }),
+    ).toBe('CONFIRMED');
+    expect(await reservationStatus(payment!.reservation_id)).toBe('CONFIRMED');
+    const { rows } = await owner.query('select status, orphan from payment where id = $1', [
+      payment!.id,
+    ]);
+    expect(rows[0]).toEqual({ status: 'APPROVED', orphan: false });
+  });
+
   it('a vitrine fica no ar com bookable false', async () => {
     const h = await hotel('restr-site');
     await setStatus(h, 'RESTRICTED');
@@ -253,7 +325,7 @@ describe('hotel SUSPENDED', () => {
     expect(rows[0]!.n).toBe(2);
   });
 
-  it('o check-out da reserva hospedada funciona, e a ficha da reserva segue legível', async () => {
+  it('o hóspede hospedado pode consumir, estornar, pagar, receber crédito e fazer check-out', async () => {
     const h = await hotel('susp-out');
     const { reservationId, code } = await checkedIn(h);
     await setStatus(h, 'SUSPENDED');
@@ -265,14 +337,104 @@ describe('hotel SUSPENDED', () => {
       quantity: 1,
       unitPrice: 1200,
     });
-    await recordDeskPayment(h.headers, h.slug, {
+    const extra = await addFolioItem(h.headers, h.slug, {
       reservationId,
-      method: 'CASH',
-      kind: 'BALANCE',
-      amount: 2 * NIGHTLY + 1200,
+      description: 'Jantar',
+      quantity: 1,
+      unitPrice: 3000,
     });
+    await expect(
+      voidFolioItem(h.headers, h.slug, { itemId: extra.itemId, reason: 'Lançado errado' }),
+    ).resolves.toBeUndefined();
+    const { rows } = await owner.query('select voided_at from folio_item where id = $1', [
+      extra.itemId,
+    ]);
+    expect(rows[0]?.voided_at).toBeInstanceOf(Date);
+    await expect(
+      recordDeskPayment(h.headers, h.slug, {
+        reservationId,
+        method: 'CASH',
+        kind: 'BALANCE',
+        amount: 2 * NIGHTLY + 1200 + 500,
+      }),
+    ).resolves.toMatchObject({ overpaid: true });
+    await expect(
+      refundCredit(h.headers, h.slug, {
+        reservationId,
+        amount: 500,
+        method: 'CASH',
+      }),
+    ).resolves.toHaveProperty('paymentId');
     await checkOut(h.headers, h.slug, { reservationId }, { now: () => DEPARTURE });
     expect(await reservationStatus(reservationId)).toBe('CHECKED_OUT');
+
+    await expect(
+      recordDeskPayment(h.headers, h.slug, {
+        reservationId,
+        method: 'CASH',
+        kind: 'BALANCE',
+        amount: 100,
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(
+      refundCredit(h.headers, h.slug, {
+        reservationId,
+        amount: 100,
+        method: 'CASH',
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+  });
+
+  it('reserva confirmada continua legível, mas todas as escritas de acerto são recusadas', async () => {
+    const h = await hotel('susp-confirmed');
+    const { reservationId, code } = await createDeskReservation(
+      h.headers,
+      h.slug,
+      deskInput(h, h.roomIds[0]!),
+    );
+    const charge = { reservationId, description: 'Água', quantity: 1, unitPrice: 1200 };
+    const { itemId } = await addFolioItem(h.headers, h.slug, charge);
+    await setStatus(h, 'SUSPENDED');
+
+    await expect(getReservationFolio(h.headers, h.slug, code)).resolves.toBeTruthy();
+    await expect(addFolioItem(h.headers, h.slug, charge)).rejects.toBeInstanceOf(
+      SubscriptionSuspendedError,
+    );
+    await expect(
+      voidFolioItem(h.headers, h.slug, {
+        itemId,
+        reason: 'Lançado errado',
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(
+      recordDeskPayment(h.headers, h.slug, {
+        reservationId,
+        method: 'CASH',
+        kind: 'BALANCE',
+        amount: 100,
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(
+      refundCredit(h.headers, h.slug, {
+        reservationId,
+        amount: 100,
+        method: 'CASH',
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(
+      checkOut(h.headers, h.slug, { reservationId }, { now: () => DEPARTURE }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+
+    const items = await owner.query(
+      'select id, voided_at from folio_item where reservation_id = $1',
+      [reservationId],
+    );
+    expect(items.rows).toEqual([{ id: itemId, voided_at: null }]);
+    const payments = await owner.query('select id from payment where reservation_id = $1', [
+      reservationId,
+    ]);
+    expect(payments.rowCount).toBe(0);
+    expect(await reservationStatus(reservationId)).toBe('CONFIRMED');
   });
 
   it('createSubscriptionCharge (billing.manage) funciona para o Dono reativar', async () => {

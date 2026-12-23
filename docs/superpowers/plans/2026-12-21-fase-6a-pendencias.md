@@ -1,8 +1,6 @@
 # Fase 6A: decisões tomadas na execução e pendências menores
 
-A Fase 6A entrou na `main` em `bec8887` (2026-12-21). Este arquivo guarda o que a execução decidiu
-fora do plano e o que as revisões deixaram para depois. Nada aqui bloqueia o lançamento. Os itens
-servem de ponto de partida para quem pegar a 6B ou uma rodada de limpeza.
+A Fase 6A entrou na `main` em `bec8887` (2026-12-21). Este arquivo registra as decisões da execução e as pendências concluídas na rodada de limpeza.
 
 ## Decisões que mudaram o plano
 
@@ -27,64 +25,32 @@ servem de ponto de partida para quem pegar a 6B ou uma rodada de limpeza.
 7. **A cobrança recusa um plano com limite de quartos menor que os quartos ativos, inclusive
    durante o teste.** O limite HOTEL+2 do teste vale só para cadastrar quartos.
 
-## Pendência de segurança (anterior à 6A)
+## Pendências resolvidas na branch `fix/fase-6a-pendencias`
 
-- Os endpoints de organização do Better Auth em `/api/auth/[...all]` (convite, remoção e papel)
-  não passam por `requireMembership` e, portanto, também não passam pelo portão de `SUSPENDED`. O
-  impacto é baixo, porque a D4 já permite `members.manage` com o hotel suspenso. Ainda assim,
-  convém fechar.
+- Segurança: rotas HTTP de organização do Better Auth bloqueadas (`0cd1f20`).
+- Cobrança e assinatura: configuração do ambiente, datas, idempotência, preço de fundador,
+  alertas e mensagens corrigidos (`cd9c464`).
+- Portões: escritas de iCal e OAuth protegidas, acertos limitados a estadias hospedadas no
+  suspenso e autorização otimizada (`ee81f7f`).
+- Interface e primeiros passos: componentes, navegação, etapa de pagamento, FAQ e privacidade
+  revisados (`1be142c`).
+- Deploy: smoke test de imagem no CI, permissões de arquivos e proteção dos logs (`c6fdc66`).
 
-## Pendências menores
+### Testes concluídos
 
-**Cobrança e assinatura**
-- `env.ts`:
-  - declarar `MP_PLATFORM_ACCESS_TOKEN` e `MP_PLATFORM_WEBHOOK_SECRET` como opcionais;
-  - exigir `PAYMENTS_ENCRYPTION_KEY` quando o token da plataforma existir;
-  - avisar quando o token vier sem o segredo do webhook.
-- `addCalendarMonths` calcula em UTC e as renovações escorregam no fim do mês.
-- Quando falta o usuário dono, o erro lançado é `BillingDocumentMissingError`, que confunde.
-- Um teste ("Pix antigo pago antes do novo") não exercita a guarda `newer`.
-- A confirmação manual do admin não é idempotente: um clique duplo credita dois períodos.
-- Ligar o preço de fundador não reprecifica um `PENDING` ainda válido.
-- O admin mostra as datas no fuso de São Paulo, não no fuso do hotel.
-- O cron `billing.tick` roda em UTC: hotéis em UTC−4 ou UTC−5 mudam de status um dia depois.
-- Os alertas `late_payment` e de divergência de valor não aparecem em nenhuma tela do admin.
-- `extendTrial` responde sucesso para um hotel que já pagou.
-- A mensagem de `RoomLimitError` na cobrança diz "para cadastrar mais".
+- SUSPENDED: estorno de consumo e devolução de crédito permitidos em CHECKED_IN e recusados
+  fora desse estado, Pix da assinatura pelo Dono e 403 da Assinatura para Limpeza.
+- RESTRICTED: movimentação e remarcação de estadia existente e confirmação de Pix de reserva
+  direta criada antes da restrição.
+- Faixas de atraso: "Pagar agora" visível apenas para o Dono nos três estados de atraso.
+- Vitrine restrita: aviso de indisponibilidade e ausência do fluxo de reserva.
+- Primeiros passos: Gerente vê o cartão e "Esconder" persiste para o hotel.
+- Seed do piloto: preparação e limpeza independentes da ordem dos testes.
+- Onboarding: limpeza de `ical_feed` garantida em `finally`.
 
-**Portões (restrito e suspenso)**
-- `getRoomCalendars` grava os links de exportação do iCal, mas está liberada como leitura com o
-  hotel suspenso.
-- O callback do OAuth do MP grava a conexão sem passar pelo portão.
-- No suspenso, as escritas liberadas não se limitam a reservas `CHECKED_IN`.
-- Há uma transação a mais por escrita protegida, em `requireMembership`.
+## Notas operacionais
 
-**Testes que faltam**
-- No suspenso: `voidFolioItem`, `refundCredit`, o Dono gerando Pix e o 403 da página Assinatura
-  para a Limpeza.
-- No restrito: `moveStay` e o Pix tardio.
-- "Pagar agora" escondido para Gerente e Recepção.
-- Renderização da vitrine com `bookable: false`.
-- Primeiros passos: o Gerente vê o cartão e o "Esconder" persiste.
-- O teste do seed-pilot depende da ordem de execução.
-- O `delete from ical_feed` do onboarding.test fica fora do `finally`.
-
-**Interface e código**
-- `PixQr` importa `CopyButton` de dentro da rota da vitrine; o lugar certo é
-  `components/payments`.
-- `aria-disabled` redundante, código morto em `subscription-view.ts` e um alias sem uso em
-  `tenant-context.ts`.
-- O cartão de Primeiros passos nunca mostra `result.message`, e o aviso "Link copiado." não some.
-- O item "Calendários" leva a `/quartos`.
-- A etapa de pagamento conta a chave Pix sem conferir o tipo.
-- A FAQ de quartos não cita a folga de +2.
-- A página de privacidade não cita o Resend como operador.
-
-**Deploy**
 - O caminho `create_failed` deixa uma linha `CANCELLED` sem `providerPaymentId`. O runbook
-  (README) manda buscar no MP por `external_reference`.
-- `railway run` não alcança o host interno do banco a partir de uma máquina local. O README traz a
-  alternativa pela URL pública.
-- Falta um smoke test com `docker run` no CI.
-- `/app` pertence ao root.
-- Os logs do `migrate deploy` mostram o host e a porta do banco.
+  do README orienta a busca no Mercado Pago por `external_reference`.
+- `railway run` não alcança o host interno do banco a partir de uma máquina local. O README
+  descreve a alternativa pela URL pública.

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { BrandMark } from '@/components/brand/brand-mark';
 import { Button } from '@/components/ui/button';
 
-import { PLANS } from '@/modules/billing/plans';
+import { PLANS, ROOM_TOLERANCE } from '@/modules/billing/plans';
 
 import { Pricing } from './_components/pricing';
 
@@ -54,7 +54,7 @@ const FAQ = [
   },
   {
     q: 'Quantos quartos posso ter?',
-    a: `Depende do plano: ${PLAN_ROOMS}. Se você crescer, é só mudar de plano.`,
+    a: `Depende do plano: ${PLAN_ROOMS}. Cada plano permite mais ${ROOM_TOLERANCE} quartos ativos além do limite. Se você crescer, é só mudar de plano.`,
   },
   {
     q: 'E a ficha FNRH e o WhatsApp?',

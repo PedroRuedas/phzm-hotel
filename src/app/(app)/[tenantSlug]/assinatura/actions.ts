@@ -8,6 +8,7 @@ import {
   BillingDocumentMissingError,
   createSubscriptionCharge,
   InvalidBillingDocumentError,
+  OwnerNotFoundError,
   PlatformPaymentsUnavailableError,
   saveBillingDocument,
   SubscriptionChargeFailedError,
@@ -36,6 +37,7 @@ function translate(error: unknown, at: number): ActionFailure {
   }
   if (
     error instanceof BillingDocumentMissingError ||
+    error instanceof OwnerNotFoundError ||
     error instanceof InvalidBillingDocumentError ||
     error instanceof PlatformPaymentsUnavailableError ||
     error instanceof SubscriptionChargeFailedError ||

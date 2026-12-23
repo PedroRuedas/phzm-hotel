@@ -15,6 +15,7 @@ const ERRO: Record<Exclude<ConnectErrorReason, 'state'>, string> = {
   session: 'sessao',
   denied: 'negado',
   forbidden: 'permissao',
+  suspended: 'suspenso',
   mp: 'mercado-pago',
 };
 

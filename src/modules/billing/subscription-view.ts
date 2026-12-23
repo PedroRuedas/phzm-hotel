@@ -144,7 +144,6 @@ export async function getSubscriptionView(
     return { tenant, subscription, activeRooms, payments };
   });
   const { tenant, subscription, activeRooms, payments } = data;
-  if (!tenant) throw new NotFoundError();
 
   const paidUntil = paidUntilOf(
     tenant.status,

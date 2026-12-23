@@ -111,6 +111,11 @@ const SECTIONS: readonly LegalSection[] = [
           Railway: hospedagem do sistema e do banco de dados, com os dados armazenados em ambiente
           protegido.
         </li>
+        <li>
+          Resend: envia os e-mails transacionais do sistema, como convites de equipe e comunicações
+          operacionais, e recebe apenas os dados necessários para o envio (endereço de e-mail e
+          conteúdo da mensagem).
+        </li>
       </ul>
     ),
   },

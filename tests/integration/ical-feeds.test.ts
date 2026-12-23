@@ -260,6 +260,44 @@ describe('calendários do quarto', () => {
     expect(audit.rowCount).toBe(1);
   });
 
+  it('no suspenso, o dono lê os calendários sem criar links de exportação', async () => {
+    const h = await setup();
+    const { feedId } = await addIcalFeed(h.headers, h.slug, {
+      roomId: h.room.id,
+      channel: 'BOOKING',
+      url: URL_A,
+    });
+    const setStatus = (status: string) =>
+      owner.query('update tenant set status = $2::tenant_status where id = $1', [
+        h.tenantId,
+        status,
+      ]);
+    await setStatus('SUSPENDED');
+    const view = await getRoomCalendars(h.headers, h.slug, h.room.id);
+    expect(view.feeds).toMatchObject([{ id: feedId }]);
+    expect(view.exports).toEqual([]);
+    const tokens = () =>
+      owner.query(
+        'select channel, token_hash from ical_export_token where tenant_id = $1 order by channel',
+        [h.tenantId],
+      );
+    expect((await tokens()).rowCount).toBe(0);
+
+    await setStatus('ACTIVE');
+    const active = await getRoomCalendars(h.headers, h.slug, h.room.id);
+    expect(active.exports).toHaveLength(3);
+    // Mesmo que falte um canal, a leitura suspensa não completa os links.
+    await owner.query("delete from ical_export_token where tenant_id = $1 and channel = 'OTHER'", [
+      h.tenantId,
+    ]);
+    const existing = (await tokens()).rows;
+    await setStatus('SUSPENDED');
+    expect((await getRoomCalendars(h.headers, h.slug, h.room.id)).exports).toEqual(
+      active.exports.filter((link) => link.channel !== 'OTHER'),
+    );
+    expect((await tokens()).rows).toEqual(existing);
+  });
+
   it('a recepção não cria links; vê os que já existem', async () => {
     const h = await setup();
     const desk = await h.staff('front_desk');

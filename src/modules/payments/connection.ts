@@ -10,6 +10,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { getEnv } from '@/env';
 import { recordAudit } from '@/modules/audit/audit';
+import { isPanelLocked } from '@/modules/billing/gates';
 import { can, ROLES, type Role } from '@/server/auth/permissions';
 import { requireMembership } from '@/server/auth/session';
 import { db } from '@/server/db/client';
@@ -46,7 +47,7 @@ export class TestAccountUnavailableError extends Error {
  * Falha do retorno do OAuth. `tenantSlug` é `null` quando o `state` não vale (não se sabe o
  * hotel); senão, o callback volta para a tela de Pagamentos dele com o motivo.
  */
-export type ConnectErrorReason = 'state' | 'session' | 'denied' | 'forbidden' | 'mp';
+export type ConnectErrorReason = 'state' | 'session' | 'denied' | 'forbidden' | 'suspended' | 'mp';
 
 export class ConnectError extends Error {
   constructor(
@@ -160,7 +161,7 @@ export async function completeConnect(
   const tenantId = consumed.tenant_id;
 
   const tenant = await withTenant(tenantId, (tx) =>
-    tx.tenant.findFirst({ where: { id: tenantId }, select: { slug: true } }),
+    tx.tenant.findFirst({ where: { id: tenantId }, select: { slug: true, status: true } }),
   );
   if (!tenant) throw new ConnectError('state', null);
   const slug = tenant.slug;
@@ -175,6 +176,7 @@ export async function completeConnect(
   });
   const role = member ? parseRole(member.role) : null;
   if (!role || !can(role, 'payments.connect')) throw new ConnectError('forbidden', slug);
+  if (isPanelLocked(tenant.status)) throw new ConnectError('suspended', slug);
 
   const now = (deps.now ?? (() => new Date()))();
   const mp = deps.mp ?? getMpClient();
@@ -211,6 +213,12 @@ export async function completeConnect(
     lastError: null,
   };
   await withTenant(tenantId, async (tx) => {
+    // O hotel pode ter sido suspenso enquanto o MP respondia.
+    const current = await tx.tenant.findUniqueOrThrow({
+      where: { id: tenantId },
+      select: { status: true },
+    });
+    if (isPanelLocked(current.status)) throw new ConnectError('suspended', slug);
     await tx.mpConnection.upsert({
       where: { tenantId },
       create: { tenantId, ...data },

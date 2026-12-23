@@ -41,7 +41,7 @@ beforeAll(async () => {
   await owner.connect();
 });
 
-afterAll(async () => {
+async function cleanupPilots() {
   const ofUser = '(select id from "user" where email = $1)';
   for (const pilot of [
     { slug, email },
@@ -52,6 +52,9 @@ afterAll(async () => {
     await owner.query(`delete from account where user_id in ${ofUser}`, [pilot.email]);
     await owner.query('delete from "user" where email = $1', [pilot.email]);
   }
+}
+
+afterAll(async () => {
   await owner.end();
   await db.$disconnect();
 });
@@ -67,6 +70,7 @@ const brandAudits = async (): Promise<number> =>
   ).rows[0]!.n;
 
 describe('seedPilot', () => {
+  afterEach(cleanupPilots);
   const options = {
     slug,
     email,
@@ -168,7 +172,7 @@ describe('seedPilot', () => {
         )
       ).rows[0]!;
     const yearAhead = Date.now() + 360 * 24 * 3600 * 1000;
-    // O primeiro teste já rodou o seed neste slug.
+    await seedPilot(owner, options);
     const first = await subscription();
     expect(first.status).toBe('ACTIVE');
     expect(first.plan).toBe('HOTEL');

@@ -24,6 +24,7 @@ import type {
 import { fromDbDate, todayIn } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 import { recordAudit } from '@/modules/audit/audit';
+import { assertCanSettleReservation } from '@/modules/billing/gates';
 import { refundFor } from '@/modules/booking/refund-policy';
 import type { MpAccessDeps } from '@/modules/payments/mp-access';
 import { executeRefunds } from '@/modules/payments/refund-mp';
@@ -719,6 +720,7 @@ export async function refundCredit(
   const { paymentId, refundPaymentIds } = await mapped(() =>
     withTenant(tenantId, async (tx) => {
       const reservation = await lockReservation(tx, tenantId, input.reservationId);
+      await assertCanSettleReservation(tx, tenantId, reservation.status);
       if (reservation.status !== 'CHECKED_IN' && reservation.status !== 'CHECKED_OUT') {
         throw new InvalidTransitionError(
           reservation.status,

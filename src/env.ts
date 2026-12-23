@@ -16,6 +16,8 @@ const envObject = z.object({
   MP_CLIENT_ID: z.string().min(1).optional(),
   MP_CLIENT_SECRET: z.string().min(1).optional(),
   MP_WEBHOOK_SECRET: z.string().min(1).optional(),
+  MP_PLATFORM_ACCESS_TOKEN: z.string().min(1).optional(),
+  MP_PLATFORM_WEBHOOK_SECRET: z.string().min(1).optional(),
   // Token de teste do vendedor sandbox; só o `pnpm mp:smoke` e os testes o usam.
   MP_TEST_ACCESS_TOKEN: z.string().min(1).optional(),
   // 32 bytes em base64 (AES-256-GCM dos tokens do MP e do CPF). Gere: openssl rand -base64 32
@@ -25,14 +27,17 @@ const envObject = z.object({
 });
 
 const envSchema = envObject.superRefine((env, ctx) => {
-  if (!env.MP_CLIENT_ID) return;
+  if (!env.MP_CLIENT_ID && !env.MP_PLATFORM_ACCESS_TOKEN) return;
   if (!env.PAYMENTS_ENCRYPTION_KEY) {
     ctx.addIssue({
       code: 'custom',
       path: ['PAYMENTS_ENCRYPTION_KEY'],
-      message: 'PAYMENTS_ENCRYPTION_KEY é obrigatória com MP_CLIENT_ID',
+      message: 'PAYMENTS_ENCRYPTION_KEY é obrigatória com MP_CLIENT_ID ou MP_PLATFORM_ACCESS_TOKEN',
     });
-  } else if (Buffer.from(env.PAYMENTS_ENCRYPTION_KEY, 'base64').length !== 32) {
+  } else if (
+    !/^[A-Za-z0-9+/]{43}=?$/.test(env.PAYMENTS_ENCRYPTION_KEY) ||
+    Buffer.from(env.PAYMENTS_ENCRYPTION_KEY, 'base64').length !== 32
+  ) {
     ctx.addIssue({
       code: 'custom',
       path: ['PAYMENTS_ENCRYPTION_KEY'],
@@ -54,7 +59,13 @@ export function parseEnv(raw: Record<string, string | undefined>): Env {
   const present = Object.fromEntries(
     Object.entries(raw).filter(([, value]) => value !== undefined && value.trim() !== ''),
   );
-  return envSchema.parse(present);
+  const env = envSchema.parse(present);
+  if (env.MP_PLATFORM_ACCESS_TOKEN && !env.MP_PLATFORM_WEBHOOK_SECRET) {
+    console.warn(
+      'MP_PLATFORM_ACCESS_TOKEN configurado sem MP_PLATFORM_WEBHOOK_SECRET; o webhook da plataforma não está configurado.',
+    );
+  }
+  return env;
 }
 
 /**

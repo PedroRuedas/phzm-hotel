@@ -12,6 +12,7 @@ import { z } from 'zod';
 
 import type { ReservationStatus } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
+import { assertCanSettleReservation } from '@/modules/billing/gates';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
@@ -75,6 +76,7 @@ export async function recordDeskPayment(
       // FOR UPDATE: pagamento e cancelamento simultâneos se enfileiram; quem vem depois vê
       // o status já gravado (não entra pagamento numa reserva que acabou de ser cancelada).
       const reservation = await lockReservation(tx, tenantId, input.reservationId);
+      await assertCanSettleReservation(tx, tenantId, reservation.status);
       if (reservation.status === 'PENDING') {
         throw new InvalidTransitionError(
           'PENDING',

@@ -71,7 +71,7 @@ export function todayIn(timezone: string, now: Date): LocalDate {
 }
 
 /** Diferença (ms) entre o relógio de parede do fuso e o UTC no instante dado. */
-function zoneOffsetMs(timezone: string, instant: number): number {
+export function zoneOffsetMs(timezone: string, instant: number): number {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: timezone,
     hourCycle: 'h23',
