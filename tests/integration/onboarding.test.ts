@@ -93,7 +93,10 @@ describe('Primeiros passos', () => {
       'storefront',
       'calendars',
     ]);
-    expect(o.items.find((i) => i.key === 'calendars')?.optional).toBe(true);
+    expect(o.items.find((i) => i.key === 'calendars')).toMatchObject({
+      optional: true,
+      href: `/${h.slug}/quartos`,
+    });
     expect(o.storefrontUrl).toMatch(new RegExp(`/reservar/${h.slug}$`));
   });
 
@@ -111,6 +114,8 @@ describe('Primeiros passos', () => {
 
   it('recebimento: chave Pix ou Mercado Pago conectado', async () => {
     const h = await hotel('pay');
+    expect((await itemDone(h.ownerHeaders, h.slug)).payments).toBe(false);
+    await settings(h.tenantId, `pix_key = 'a@b.com', pix_key_type = null`);
     expect((await itemDone(h.ownerHeaders, h.slug)).payments).toBe(false);
     await settings(h.tenantId, `pix_key = 'a@b.com', pix_key_type = 'EMAIL'`);
     expect((await itemDone(h.ownerHeaders, h.slug)).payments).toBe(true);
@@ -143,14 +148,22 @@ describe('Primeiros passos', () => {
   it('calendários: opcional, não conta no "N de 4"', async () => {
     const h = await hotel('ical');
     const type = await createRoomTypeAsOwner(owner, h.tenantId);
-    const room = await createRoomAsOwner(owner, h.tenantId, type.id);
+    await createRoomAsOwner(owner, h.tenantId, type.id, { name: 'A', active: false });
+    expect(
+      (await getOnboarding(h.ownerHeaders, h.slug)).items.find((i) => i.key === 'calendars')?.href,
+    ).toBe(`/${h.slug}/quartos`);
+    await createRoomAsOwner(owner, h.tenantId, type.id, { name: 'Z' });
+    const room = await createRoomAsOwner(owner, h.tenantId, type.id, { name: 'B' });
     await owner.query(
       `insert into ical_feed (id, tenant_id, room_id, channel, url_enc, url_host, url_hash, created_by_user_id)
        values (gen_random_uuid(), $1, $2, 'BOOKING', 'x', 'h', 'hash', 'u')`,
       [h.tenantId, room.id],
     );
     const o = await getOnboarding(h.ownerHeaders, h.slug);
-    expect(o.items.find((i) => i.key === 'calendars')?.done).toBe(true);
+    expect(o.items.find((i) => i.key === 'calendars')).toMatchObject({
+      done: true,
+      href: `/${h.slug}/quartos/${room.id}/calendarios`,
+    });
     expect(o.requiredDone).toBe(1); // só "quartos"
     // A limpeza padrão dos testes não conhece ical_feed: remove o feed aqui.
     await owner.query(`delete from ical_feed where tenant_id = $1`, [h.tenantId]);

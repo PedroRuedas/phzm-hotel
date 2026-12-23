@@ -12,7 +12,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 
-import { CopyButton } from '@/app/(public-booking)/reservar/[tenantSlug]/r/[token]/status-poller';
+import { CopyButton } from '@/components/payments/copy-button';
 import { FormAlert } from '@/components/form/form-alert';
 import { SubmitButton } from '@/components/form/submit-button';
 import { TextField } from '@/components/form/text-field';
@@ -365,7 +365,6 @@ export function SubscriptionPanel({
                 size="lg"
                 onClick={generate}
                 disabled={busy || !view.hasDocument}
-                aria-disabled={busy || !view.hasDocument}
                 className="w-full sm:w-fit"
               >
                 {busy ? 'Gerando o Pix…' : 'Gerar Pix'}

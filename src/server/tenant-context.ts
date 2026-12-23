@@ -38,7 +38,7 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
   const requestHeaders = await headers();
   return guardPage(`/${slug}`, async () => {
     const { userId, tenantId, role } = await requireMembership(requestHeaders, slug);
-    const [found, hotels, user] = await Promise.all([
+    const [tenant, hotels, user] = await Promise.all([
       withTenant(tenantId, async (tx) => {
         const row = await tx.tenant.findUnique({
           where: { id: tenantId },
@@ -60,7 +60,6 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
       listMyTenants(userId),
       db.user.findUnique({ where: { id: userId }, select: { name: true } }),
     ]);
-    const tenant = found;
     if (!tenant)
       throw new Error(`Tenant ${tenantId} sem registro em tenant (cadastro incompleto).`);
     return {
