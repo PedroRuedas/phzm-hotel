@@ -44,6 +44,8 @@ export async function signupAction(_prev: SignupState, formData: FormData): Prom
     // Campo opcional: vazio usa o nome da pousada; digitado, normaliza como a prévia.
     slug: rawSlug ? slugify(rawSlug) || rawSlug : undefined,
     acceptTerms: formData.get('acceptTerms') === 'on',
+    // Versão anunciada que o formulário mostrou; registerHotel só grava se ainda for a anunciada.
+    acceptedUpcomingTermsVersion: text(formData, 'upcomingTermsVersion').trim() || undefined,
   });
 
   if (!parsed.success) {

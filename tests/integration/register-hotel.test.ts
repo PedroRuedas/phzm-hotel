@@ -96,11 +96,12 @@ describe('registerHotel', () => {
     expect(await db.user.count({ where: { email: data.email } })).toBe(0);
   });
 
-  it('no aviso da 2026-12-22: grava o aceite das duas versões e a assinatura fica com a próxima', async () => {
-    const now = new Date('2026-12-20T12:00:00Z');
-    const result = await registerHotel(input('termos', { slug: 'pousada-termos' }), {
-      now: () => now,
-    });
+  it('no aviso da 2026-12-22, com a próxima mostrada no formulário: grava as duas versões e a assinatura fica com a próxima', async () => {
+    const now = new Date('2026-12-28T12:00:00Z');
+    const result = await registerHotel(
+      input('termos', { slug: 'pousada-termos', acceptedUpcomingTermsVersion: '2026-12-22' }),
+      { now: () => now },
+    );
     const { sub, audit, acceptances } = await readTerms(result.tenantId);
     expect(sub.plan).toBe('POUSADA');
     expect(sub.billingCycle).toBe('MONTHLY');
@@ -111,6 +112,35 @@ describe('registerHotel', () => {
       { version: '2026-12-22', source: 'SIGNUP', userId: result.userId, acceptedAt: now },
     ]);
     expect(audit.metadata).toEqual({ termsVersion: '2026-12-22', source: 'SIGNUP' });
+  });
+
+  it('no aviso, sem a próxima no formulário: grava só a vigente (o reaceite cuida da próxima)', async () => {
+    const now = new Date('2026-12-28T12:00:00Z');
+    const result = await registerHotel(input('termos-sem', { slug: 'pousada-termos-sem' }), {
+      now: () => now,
+    });
+    const { sub, audit, acceptances } = await readTerms(result.tenantId);
+    expect(sub.termsVersion).toBe('2026-12-18');
+    expect(acceptances).toEqual([
+      { version: '2026-12-18', source: 'SIGNUP', userId: result.userId, acceptedAt: now },
+    ]);
+    expect(audit.metadata).toEqual({ termsVersion: '2026-12-18', source: 'SIGNUP' });
+  });
+
+  it('no aviso, com uma versão mostrada que não é a anunciada agora: grava só a vigente', async () => {
+    const now = new Date('2026-12-28T12:00:00Z');
+    for (const [i, shown] of ['2026-12-18', 'e2e', '2027-01-01'].entries()) {
+      const result = await registerHotel(
+        input(`termos-outra-${i}`, {
+          slug: `pousada-termos-outra-${i}`,
+          acceptedUpcomingTermsVersion: shown,
+        }),
+        { now: () => now },
+      );
+      const { sub, acceptances } = await readTerms(result.tenantId);
+      expect(sub.termsVersion, shown).toBe('2026-12-18');
+      expect(acceptances.map((a) => a.version)).toEqual(['2026-12-18']);
+    }
   });
 
   it('depois da vigência da 2026-12-22: uma linha só, da vigente', async () => {

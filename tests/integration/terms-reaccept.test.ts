@@ -60,6 +60,9 @@ async function hotel(name: string, now = DURING_NOTICE): Promise<Hotel> {
       password: PASSWORD,
       hotelName: `Pousada ${name} ${TAG}`,
       slug,
+      // Como o formulário no aviso: a próxima aparece junto da vigente (registerHotel só grava
+      // se ela for a anunciada em `now`).
+      acceptedUpcomingTermsVersion: NEW.version,
     },
     { now: () => now },
   );

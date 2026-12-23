@@ -26,6 +26,11 @@ export const registerHotelSchema = z.object({
     .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
     .optional(),
   acceptTerms: z.literal(true),
+  /**
+   * Versão anunciada que o formulário mostrou junto da vigente (link e data de vigência). Só é
+   * gravada se ainda for a anunciada no momento do cadastro; senão o aceite fica só na vigente.
+   */
+  acceptedUpcomingTermsVersion: z.string().trim().max(40).optional(),
 });
 
 export type RegisterHotelInput = z.infer<typeof registerHotelSchema>;
@@ -88,12 +93,16 @@ export async function registerHotel(
     orgId = org.id;
 
     const trialEndsAt = new Date(now.getTime() + TRIAL_DAYS * DAY_MS);
-    // Durante um aviso prévio (há versão próxima), o cadastro aceita as duas: quem se cadastra no
-    // meio do aviso não é levado ao reaceite logo depois (spec §5.8).
+    // Durante um aviso prévio (há versão próxima), o cadastro aceita as duas, para quem se
+    // cadastra no meio do aviso não ser levado ao reaceite logo depois (spec §5.8). Mas só se o
+    // formulário mostrou essa próxima: o aceite gravado é só o do texto que a pessoa viu. Se a
+    // versão exibida não é mais a anunciada, fica a vigente e o reaceite cuida do resto.
     const current = currentTermsVersion(now);
     const upcoming = upcomingTermsVersion(now);
-    const accepted = upcoming ? [current, upcoming] : [current];
-    const termsVersion = (upcoming ?? current).version;
+    const upcomingShown =
+      upcoming !== null && input.acceptedUpcomingTermsVersion === upcoming.version;
+    const accepted = upcomingShown ? [current, upcoming] : [current];
+    const termsVersion = accepted[accepted.length - 1]!.version;
     // A auditoria entra na mesma transação do tenant: ou grava os dois, ou nenhum.
     await withTenant(org.id, async (tx) => {
       await tx.tenant.create({

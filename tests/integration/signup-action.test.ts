@@ -78,4 +78,35 @@ describe('signupAction', () => {
     );
     expect(rows).toHaveLength(0);
   });
+
+  it('no aviso, manda a versão anunciada exibida e grava o aceite das duas', async () => {
+    const upcomingSlug = `aviso-${tag}`;
+    const upcomingEmail = `aviso-${tag}@example.com`;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+    try {
+      const form = new FormData();
+      form.set('ownerName', 'Clara Menezes');
+      form.set('email', upcomingEmail);
+      form.set('password', 'senha-forte-123');
+      form.set('hotelName', `Pousada Aviso ${tag}`);
+      form.set('slug', upcomingSlug);
+      form.set('acceptTerms', 'on');
+      form.set('upcomingTermsVersion', '2026-12-22');
+      await redirectTarget(() => signupAction({ fieldErrors: {} }, form));
+      const { rows } = await owner.query<{ version: string }>(
+        `select t.version from terms_acceptance t join organization o on o.id = t.tenant_id
+          where o.slug = $1 order by t.version`,
+        [upcomingSlug],
+      );
+      expect(rows.map((r) => r.version)).toEqual(['2026-12-18', '2026-12-22']);
+    } finally {
+      vi.useRealTimers();
+      await deleteTenantBySlugAsOwner(owner, upcomingSlug);
+      await owner.query('delete from "user" where email = $1', [upcomingEmail]);
+      await owner.query('delete from rate_limit_hit where key = $1', [
+        `signin:email:${upcomingEmail}`,
+      ]);
+    }
+  });
 });

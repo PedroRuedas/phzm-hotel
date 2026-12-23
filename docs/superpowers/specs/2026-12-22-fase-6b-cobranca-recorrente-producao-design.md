@@ -632,6 +632,10 @@ como "último aceite do hotel", gravados junto.
 - O cadastro (`register-hotel.ts`) passa a gravar também a linha `SIGNUP`. Durante um aviso
   (existe versão próxima), o cadastro grava o aceite das duas versões, e `Subscription.termsVersion`
   fica com a próxima. Quem se cadastra no meio do aviso não é forçado ao reaceite logo depois 🟡.
+  O aceite da próxima só é gravado se o formulário a mostrou: a caixa do cadastro traz os links
+  para `/termos/{próxima}` e `/privacidade/{próxima}` com a data em que passa a valer, e manda a
+  versão exibida num campo. O servidor grava as duas só se esse campo ainda for a versão anunciada
+  no momento. Senão, grava só a vigente, e o reaceite cuida da próxima.
 - Backfill na migração: uma linha por `Subscription` com `termsVersion` não nulo, usando o
   `actorUserId` da auditoria `tenant.terms_accepted` mais antiga do hotel, ou o Dono se não achar,
   `source = SIGNUP`.
