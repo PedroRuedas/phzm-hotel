@@ -14,7 +14,7 @@ import { db } from '@/server/db/client';
 import type { OwnerQuery } from '@/server/db/owner';
 import { withTenant } from '@/server/db/tenant';
 import { sentEmails, type EmailMessage, type EmailSender } from '@/server/email/email';
-import { runBillingNotify } from '@/worker/jobs/billing-notify';
+import { runBillingNotify as runJob } from '@/worker/jobs/billing-notify';
 
 import { ownerUrl } from '../setup/db';
 import { createTenantAsOwner, deleteTenantAsOwner } from '../setup/factories';
@@ -109,6 +109,14 @@ async function row(id: string) {
   return rows[0]!;
 }
 
+/** O job varrendo só os hotéis deste arquivo (o lote de fora fica para os outros). */
+function runBillingNotify(
+  deps: Parameters<typeof runJob>[0] = {},
+  query: OwnerQuery = ownerDb(),
+): ReturnType<typeof runJob> {
+  return runJob({ ...deps, onlyTenantIds: [...tenants] }, query);
+}
+
 /** Só os e-mails deste arquivo (outras linhas pendentes do banco também podem sair). */
 function mine(): EmailMessage[] {
   return sentEmails.filter((m) => emails.includes(m.to));
@@ -120,9 +128,25 @@ function to(address: string): EmailMessage[] {
 
 const confirmed = { amount: 19900, periodEnd: '2034-02-10T15:00:00.000Z', plan: 'POUSADA' };
 
+/**
+ * Hotel de fora deste arquivo com 60 linhas pendentes antigas: no banco compartilhado, os arquivos
+ * que rodam antes deixam linhas na outbox (hotéis que não apagam), e elas vêm primeiro na ordem
+ * por `next_attempt_at`. Com mais de 50 (o lote do job), a linha do teste ficava de fora (CI do
+ * PR #10). Os testes daqui varrem só os hotéis do arquivo.
+ */
+let backlogTenant: string;
+
 beforeAll(async () => {
   owner = new pg.Client(ownerUrl());
   await owner.connect();
+  ({ id: backlogTenant } = await createTenantAsOwner(owner));
+  await owner.query(
+    `insert into billing_notification (id, tenant_id, kind, dedupe_key, data, next_attempt_at)
+     select gen_random_uuid(), $1, 'PAYMENT_CONFIRMED', 'backlog:' || g || ':' || $2, $3,
+            now() - interval '1 day'
+       from generate_series(1, 60) g`,
+    [backlogTenant, TAG, JSON.stringify(confirmed)],
+  );
 });
 
 beforeEach(() => {
@@ -134,7 +158,7 @@ afterEach(() => {
 });
 
 afterAll(async () => {
-  for (const id of tenants) await deleteTenantAsOwner(owner, id);
+  for (const id of [...tenants, backlogTenant]) await deleteTenantAsOwner(owner, id);
   if (users.length > 0) await owner.query(`delete from "user" where id = any($1)`, [users]);
   await owner.end();
   await db.$disconnect();
@@ -432,6 +456,17 @@ describe('runBillingNotify', () => {
     const logged = [...info.mock.calls, ...error.mock.calls].flat().map(String).join('\n');
     expect(logged).not.toContain('@');
     for (const address of emails) expect(logged).not.toContain(address);
+  });
+
+  it('sem onlyTenantIds (como o worker): varre todos os hotéis e reserva no máximo 50 linhas', async () => {
+    const result = await runJob({ now: () => at('2034-01-12') }, ownerDb());
+    expect(result.sent + result.skipped + result.retried + result.failed).toBe(50);
+    const { rows } = await owner.query<{ n: number }>(
+      `select count(*)::int as n from billing_notification
+        where tenant_id = $1 and status <> 'PENDING'`,
+      [backlogTenant],
+    );
+    expect(rows[0]!.n).toBeGreaterThanOrEqual(1);
   });
 });
 

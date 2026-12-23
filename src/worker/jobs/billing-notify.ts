@@ -88,30 +88,36 @@ class BillingNotificationFailedError extends Error {
  *
  * Nenhum endereço vai para a linha, a auditoria, o log ou o Sentry. Um erro fora do envio (banco)
  * deixa a linha `SENDING`, que volta sozinha depois da reserva; no fim o job falha para o pg-boss.
+ *
+ * `onlyTenantIds` é só para os testes de integração: no banco compartilhado, outros arquivos
+ * deixam linhas pendentes que, com mais de 50, tiram a linha do teste do lote. O worker nunca passa.
  */
 export async function runBillingNotify(
-  deps: { now?: () => Date; sender?: EmailSender } = {},
+  deps: { now?: () => Date; sender?: EmailSender; onlyTenantIds?: readonly string[] } = {},
   ownerDb: OwnerQuery = ownerQuery(),
 ): Promise<BillingNotifyResult> {
   const now = (deps.now ?? (() => new Date()))();
   const sender = deps.sender ?? getEmailSender();
+  const only = deps.onlyTenantIds ? [...deps.onlyTenantIds] : null;
   const result: BillingNotifyResult = { sent: 0, skipped: 0, retried: 0, failed: 0 };
 
   await ownerDb.query(
     `update billing_notification set status = 'PENDING', locked_until = null
-      where status = 'SENDING' and locked_until < $1`,
-    [now],
+      where status = 'SENDING' and locked_until < $1
+        and ($2::uuid[] is null or tenant_id = any($2::uuid[]))`,
+    [now, only],
   );
   const { rows } = await ownerDb.query<ReservedRow>(
     `update billing_notification set status = 'SENDING',
             locked_until = $1::timestamptz + interval '5 minutes'
       where id in (select id from billing_notification
                     where status = 'PENDING' and next_attempt_at <= $1
+                      and ($2::uuid[] is null or tenant_id = any($2::uuid[]))
                     order by next_attempt_at
                     for update skip locked
                     limit ${BATCH})
       returning id::text as id, tenant_id::text as tenant_id, kind::text as kind, data, attempts`,
-    [now],
+    [now, only],
   );
 
   let errors = 0;
