@@ -204,6 +204,49 @@ describe('syncCardSubscription', () => {
     );
   });
 
+  it('PENDING autorizado depois de o vencimento mudar (Pix pago) → double_charge_possible', async () => {
+    const h = await hotel('stale');
+    // Hotel em atraso: o checkout nasce com start_date = agora + 10 min.
+    await owner.query(`update tenant set trial_ends_at = $2, status = 'PAST_DUE' where id = $1`, [
+      h.tenantId,
+      new Date(NOW.getTime() - 2 * DAY),
+    ]);
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps());
+    const row = (await cardRows(h.tenantId))[0]!;
+    // O Dono paga um Pix antes de concluir o checkout: o vencimento anda 1 mês.
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(),
+    );
+    const { rows } = await owner.query<{ provider_payment_id: string }>(
+      `select provider_payment_id from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    mp.approve(rows[0]!.provider_payment_id);
+    await syncSubscriptionPayment(h.tenantId, pix.id, deps());
+
+    mp.fakeAuthorizePreapproval(row.preapproval_id);
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'CHANGED',
+    );
+    expect((await cardRows(h.tenantId))[0]!.status).toBe('AUTHORIZED');
+    const double = await audits(h.tenantId, 'subscription.double_charge_possible');
+    expect(double).toHaveLength(1);
+    expect(double[0]!.entity_id).toBe(row.id);
+    expect(double[0]!.metadata).toMatchObject({ alert: true, reason: 'card_start_stale' });
+    // De novo: nada a mais.
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+    expect(await audits(h.tenantId, 'subscription.double_charge_possible')).toHaveLength(1);
+  });
+
+  it('PENDING autorizado com o vencimento igual → sem double_charge_possible', async () => {
+    const h = await hotel('fresh');
+    await activate(h);
+    expect(await audits(h.tenantId, 'subscription.double_charge_possible')).toHaveLength(0);
+  });
+
   it('cancelado pelo MP → CANCELLED, audit by provider e uma CARD_CANCELLED', async () => {
     const h = await hotel('provcancel');
     const row = await activate(h);

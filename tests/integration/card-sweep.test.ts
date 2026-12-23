@@ -299,6 +299,29 @@ describe('runCardSweep (billing.card-sweep)', () => {
     ).toEqual([{ by: 'sweep', reason: 'expired' }]);
   });
 
+  it('PENDING de 8 dias autorizado pelo Dono no meio da varredura → não cancela', async () => {
+    const h = await hotel('lateauth');
+    const row = await start(h, new Date(NOW.getTime() - 8 * DAY));
+    // O sync da varredura ainda vê `pending`; logo depois o Dono conclui o checkout.
+    const get = mp.getPreapproval.bind(mp);
+    let seen = 0;
+    mp.getPreapproval = async (token: string, id: string) => {
+      const result = await get(token, id);
+      if (id === row.preapproval_id && ++seen === 1) mp.fakeAuthorizePreapproval(id);
+      return result;
+    };
+
+    const result = await sweep();
+    mp.getPreapproval = get;
+    expect(result.failed).toBe(0);
+    expect(mp.preapprovals.get(row.preapproval_id)!.status).toBe('authorized');
+    expect(
+      mp.callsTo('updatePreapproval').filter((c) => c.args[0] === row.preapproval_id && c.args[1]),
+    ).toHaveLength(0);
+    expect((await cardRows(h.tenantId))[0]!.status).toBe('AUTHORIZED');
+    expect(await audits(h.tenantId, 'subscription.card_cancelled')).toHaveLength(0);
+  });
+
   it('hotel PAST_DUE: 40 min depois não cancela; depois de um Pix aprovado, cancela', async () => {
     const h = await hotel('pastdue', {
       trialEndsAt: new Date(NOW.getTime() - 2 * DAY),

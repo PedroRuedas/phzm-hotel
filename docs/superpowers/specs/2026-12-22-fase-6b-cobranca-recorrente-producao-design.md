@@ -401,7 +401,13 @@ Um webhook perdido no cartão é renovação perdida. Fila nova `billing.card-sw
   ainda não tem linha;
 - lotes de 100, erro de um hotel não para os outros (vai para o Sentry sem dado pessoal);
 - `PENDING` há mais de 7 dias, ou com `start_date` diferente do calculado agora (§5.1), é cancelado
-  no MP e marcado `CANCELLED` no app 🟡.
+  no MP e marcado `CANCELLED` no app 🟡. Logo antes de cancelar, a varredura reconsulta o
+  preapproval: só cancela se o MP ainda diz `pending`. Se o Dono concluiu o checkout nesse meio
+  tempo, roda o sync de novo e não cancela.
+- O sync que leva um `PENDING` a `AUTHORIZED` com o vencimento já mudado (`pendingBaseChanged`:
+  Pix pago ou teste estendido antes de o Dono concluir o checkout) grava o alerta
+  `subscription.double_charge_possible {reason: 'card_start_stale', startDate, paidUntil}` no
+  preapproval. O MP cobra no `start_date` velho; o admin decide o estorno pelo runbook.
 
 ### 5.5 E-mails de cobrança
 

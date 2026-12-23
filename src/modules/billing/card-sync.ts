@@ -20,9 +20,11 @@ import {
 } from '@/modules/payments/mp/client';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
+import { pendingBaseChanged } from './card-rules';
 import { cardCancelledKey, cardFailedKey, enqueueBillingNotification } from './notifications';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
 import { chargeAmount, PLANS } from './plans';
+import { paidUntilFrom } from './state';
 import {
   cancelPending,
   creditSubscriptionPeriod,
@@ -213,6 +215,8 @@ export async function syncCardSubscription(
         cardAmount: true,
         cardAmountPending: true,
         authorizedAt: true,
+        startDate: true,
+        createdAt: true,
       },
     });
     if (!row) return 'IGNORED';
@@ -237,6 +241,9 @@ export async function syncCardSubscription(
         entityId: row.id,
         metadata: { from: row.status, to },
       });
+      if (row.status === 'PENDING' && to === 'AUTHORIZED') {
+        await flagStaleStart(tx, tenantId, row);
+      }
       if (to === 'CANCELLED' && (row.status === 'AUTHORIZED' || row.status === 'PAUSED')) {
         // A linha não estava CANCELLED: o cancelamento não foi nosso. Um PENDING que o MP encerrou
         // nunca cobrou: só a mudança de status, sem e-mail de "cobrança cancelada".
@@ -305,6 +312,37 @@ export async function syncCardSubscription(
       }
     }
     return changed ? 'CHANGED' : 'UNCHANGED';
+  });
+}
+
+/**
+ * Um `PENDING` autorizado depois de o vencimento mudar (Pix pago, teste estendido) ficou com o
+ * `start_date` velho: o MP cobra cedo e soma um período que o hotel já tem. A varredura cancelaria
+ * esse `PENDING`, mas o Dono concluiu o checkout antes. Fica o alerta para o admin decidir o
+ * estorno; nada é cancelado sozinho (o cartão foi autorizado pelo Dono).
+ */
+async function flagStaleStart(
+  tx: TenantTx,
+  tenantId: string,
+  row: { id: string; startDate: Date; createdAt: Date },
+): Promise<void> {
+  const tenant = await tx.tenant.findUniqueOrThrow({
+    where: { id: tenantId },
+    select: { trialEndsAt: true },
+  });
+  const subscription = await tx.subscription.findUnique({
+    where: { tenantId },
+    select: { currentPeriodEnd: true },
+  });
+  const paidUntil = paidUntilFrom({
+    trialEndsAt: tenant.trialEndsAt,
+    currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
+  });
+  if (!pendingBaseChanged(row, paidUntil)) return;
+  await alert(tx, tenantId, 'subscription.double_charge_possible', 'card_preapproval', row.id, {
+    reason: 'card_start_stale',
+    startDate: row.startDate.toISOString(),
+    paidUntil: paidUntil.toISOString(),
   });
 }
 

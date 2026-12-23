@@ -3,7 +3,7 @@ import { pendingBaseChanged } from '@/modules/billing/card-rules';
 import { syncAuthorizedPayment, syncCardSubscription } from '@/modules/billing/card-sync';
 import { getPlatformMp, type PlatformMp } from '@/modules/billing/platform-mp';
 import { paidUntilFrom } from '@/modules/billing/state';
-import { MpError } from '@/modules/payments/mp/client';
+import { MpError, type Preapproval } from '@/modules/payments/mp/client';
 import { ownerQuery, type OwnerQuery } from '@/server/db/owner';
 import { withTenant } from '@/server/db/tenant';
 
@@ -54,8 +54,9 @@ function errorCode(error: unknown): string {
  * 2. fora de `PENDING`, as cobranças dos últimos 45 dias ainda sem linha vão para
  *    `syncAuthorizedPayment` (o crédito é único por cobrança);
  * 3. `PENDING` criado há mais de 7 dias, ou cujo vencimento mudou depois da criação (um Pix pago,
- *    um teste estendido: `pendingBaseChanged`), é cancelado no MP e marcado `CANCELLED`. A regra
- *    dos 7 dias é a única que muda estado sem resposta do MP: `NOT_FOUND` no cancelamento também
+ *    um teste estendido: `pendingBaseChanged`), é cancelado no MP e marcado `CANCELLED`, mas só se
+ *    uma nova consulta logo antes ainda diz `pending` (o Dono pode ter concluído o checkout depois
+ *    do passo 1; aí o sync grava o estado novo). `NOT_FOUND` na consulta ou no cancelamento também
  *    fecha a linha (não existe lá). Outro erro do MP deixa a linha como está.
  *
  * Erro de um preapproval não para os outros; no fim, `failed > 0` faz o job falhar.
@@ -147,13 +148,30 @@ async function sweepOne(
     const baseChanged = pendingBaseChanged(state, state.paidUntil);
     if (!expired && !baseChanged) return;
     let reason: CancelReason = expired ? 'expired' : 'base_changed';
+    const notFound = expired ? 'expired_not_found' : 'base_changed_not_found';
+    // Reconsulta logo antes de cancelar: o Dono pode ter concluído o checkout depois do sync. Só
+    // um `pending` no MP é cancelado; senão o sync grava o estado novo (e, se o vencimento mudou,
+    // o alerta `double_charge_possible`).
+    let remote: Preapproval | null = null;
     try {
-      await platform.client.updatePreapproval(platform.accessToken, row.preapproval_id, {
-        status: 'cancelled',
-      });
+      remote = await platform.client.getPreapproval(platform.accessToken, row.preapproval_id);
     } catch (error) {
       if (!(error instanceof MpError && error.code === 'NOT_FOUND')) throw error;
-      reason = expired ? 'expired_not_found' : 'base_changed_not_found';
+      reason = notFound;
+    }
+    if (remote && remote.status !== 'pending') {
+      await syncCardSubscription(tenantId, row.preapproval_id, deps);
+      return;
+    }
+    if (remote) {
+      try {
+        await platform.client.updatePreapproval(platform.accessToken, row.preapproval_id, {
+          status: 'cancelled',
+        });
+      } catch (error) {
+        if (!(error instanceof MpError && error.code === 'NOT_FOUND')) throw error;
+        reason = notFound;
+      }
     }
     if (await closePending(tenantId, row.id, reason, now)) result.cancelled += 1;
     return;
