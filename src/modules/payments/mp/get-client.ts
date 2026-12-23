@@ -19,7 +19,12 @@ export function getProcessFakeMp(): FakeMp | null {
   if (process.env.NODE_ENV === 'production' && !appUrlIsLocal()) return null;
   // Ids por processo: depois de reiniciar o servidor, o falso não repete ids já gravados
   // (`subscription_payment.provider_payment_id` é único no banco inteiro).
-  fake ??= new FakeMp({ idBase: (Date.now() % 1_000_000_000) * 1000 });
+  // `autoAuthorizePreapproval`: o E2E roda noutro processo e não alcança este fake; o primeiro
+  // `getPreapproval` simula o checkout do cartão concluído.
+  fake ??= new FakeMp({
+    idBase: (Date.now() % 1_000_000_000) * 1000,
+    autoAuthorizePreapproval: true,
+  });
   return fake;
 }
 

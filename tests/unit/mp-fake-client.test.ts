@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MpError } from '@/modules/payments/mp/client';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
-import { getMpClient, setMpClientForTests } from '@/modules/payments/mp/get-client';
+import {
+  getMpClient,
+  getProcessFakeMp,
+  setMpClientForTests,
+} from '@/modules/payments/mp/get-client';
 
 const input = {
   idempotencyKey: 'k1',
@@ -77,6 +81,146 @@ describe('FakeMp', () => {
     mp.approve(p.id);
     const r = await mp.refund('t', p.id, { idempotencyKey: 'r1', amountCents: 1000 });
     expect(mp.setRefundStatus(r.id, 'rejected').status).toBe('rejected');
+  });
+});
+
+const preInput = {
+  reason: 'Phzm Hotel - plano Essencial (mensal)',
+  externalReference: 'sub:abc',
+  payerEmail: 'outro-email@pagador.example',
+  frequency: 1 as const,
+  amountCents: 9950,
+  startDate: new Date('2026-12-22T14:10:00Z'),
+  backUrl: 'http://localhost:3000/h/painel/assinatura?cartao=retorno',
+};
+
+describe('FakeMp: preapproval e cobranças autorizadas', () => {
+  it('sem opção: create fica pending com initPoint = backUrl até fakeAuthorizePreapproval', async () => {
+    const mp = new FakeMp();
+    const created = await mp.createPreapproval('PLAT', preInput);
+    expect(created).toMatchObject({
+      status: 'pending',
+      initPoint: preInput.backUrl,
+      externalReference: 'sub:abc',
+      amountCents: 9950,
+      frequency: 1,
+      frequencyType: 'months',
+    });
+    expect((await mp.getPreapproval('PLAT', created.id)).status).toBe('pending');
+    mp.fakeAuthorizePreapproval(created.id);
+    expect((await mp.getPreapproval('PLAT', created.id)).status).toBe('authorized');
+  });
+
+  it('com autoAuthorizePreapproval: o primeiro get já devolve authorized e continua assim', async () => {
+    const mp = new FakeMp({ autoAuthorizePreapproval: true });
+    const created = await mp.createPreapproval('PLAT', preInput);
+    expect(created.status).toBe('pending');
+    expect((await mp.getPreapproval('PLAT', created.id)).status).toBe('authorized');
+    expect((await mp.getPreapproval('PLAT', created.id)).status).toBe('authorized');
+  });
+
+  it('getProcessFakeMp com MP_FAKE=1 vem com a autorização automática ligada', async () => {
+    vi.stubEnv('MP_FAKE', '1');
+    vi.stubEnv('NODE_ENV', 'test');
+    const mp = getProcessFakeMp();
+    expect(mp).toBeInstanceOf(FakeMp);
+    const created = await mp!.createPreapproval('PLAT', preInput);
+    expect((await mp!.getPreapproval('PLAT', created.id)).status).toBe('authorized');
+  });
+
+  it('get de id desconhecido -> NOT_FOUND', async () => {
+    const mp = new FakeMp();
+    await expect(mp.getPreapproval('PLAT', 'nada')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(mp.getAuthorizedPayment('PLAT', 'nada')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('updatePreapproval: valor em paused e qualquer mudança após cancelled -> BAD_REQUEST', async () => {
+    const mp = new FakeMp();
+    const p = await mp.createPreapproval('PLAT', preInput);
+    mp.fakeAuthorizePreapproval(p.id);
+    expect((await mp.updatePreapproval('PLAT', p.id, { amountCents: 19990 })).amountCents).toBe(
+      19990,
+    );
+    await mp.updatePreapproval('PLAT', p.id, { status: 'paused' });
+    await expect(mp.updatePreapproval('PLAT', p.id, { amountCents: 9950 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect((await mp.updatePreapproval('PLAT', p.id, { status: 'authorized' })).status).toBe(
+      'authorized',
+    );
+    mp.fakeCancelPreapproval(p.id);
+    expect((await mp.getPreapproval('PLAT', p.id)).status).toBe('cancelled');
+    await expect(
+      mp.updatePreapproval('PLAT', p.id, { status: 'authorized' }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      mp.updatePreapproval('PLAT', p.id, { status: 'cancelled' }),
+    ).rejects.toBeInstanceOf(MpError);
+  });
+
+  it('fakeChargePreapproval aprovada: processed com payment approved do mesmo valor', async () => {
+    const mp = new FakeMp();
+    const p = await mp.createPreapproval('PLAT', preInput);
+    mp.fakeAuthorizePreapproval(p.id);
+    const ap = mp.fakeChargePreapproval(p.id, { outcome: 'approved' });
+    expect(ap).toMatchObject({ preapprovalId: p.id, status: 'processed', amountCents: 9950 });
+    expect(ap.paymentId).toBeTruthy();
+    const payment = await mp.getPayment('PLAT', ap.paymentId!);
+    expect(payment).toMatchObject({
+      status: 'approved',
+      amountCents: 9950,
+      externalReference: 'sub:abc',
+    });
+    expect(await mp.getAuthorizedPayment('PLAT', ap.id)).toEqual(ap);
+  });
+
+  it('fakeChargePreapproval recusada e em recycling; search lista as do preapproval', async () => {
+    const mp = new FakeMp();
+    const p = await mp.createPreapproval('PLAT', preInput);
+    const other = await mp.createPreapproval('PLAT', { ...preInput, externalReference: 'sub:x' });
+    const rejected = mp.fakeChargePreapproval(p.id, { outcome: 'rejected' });
+    expect(rejected.status).toBe('processed');
+    expect((await mp.getPayment('PLAT', rejected.paymentId!)).status).toBe('rejected');
+    const recycling = mp.fakeChargePreapproval(p.id, { outcome: 'recycling' });
+    expect(recycling).toMatchObject({ status: 'recycling', paymentId: null });
+    mp.fakeChargePreapproval(other.id, { outcome: 'approved' });
+    const list = await mp.searchAuthorizedPayments('PLAT', p.id);
+    expect(list.map((a) => a.id)).toEqual([rejected.id, recycling.id]);
+  });
+
+  it('fakeRefundCardPayment muda o status do payment do cartão', async () => {
+    const mp = new FakeMp();
+    const p = await mp.createPreapproval('PLAT', preInput);
+    const ap = mp.fakeChargePreapproval(p.id, { outcome: 'approved' });
+    for (const status of ['in_mediation', 'charged_back', 'refunded'] as const) {
+      mp.fakeRefundCardPayment(ap.paymentId!, status);
+      expect((await mp.getPayment('PLAT', ap.paymentId!)).status).toBe(status);
+    }
+  });
+
+  it('calls registra o token; payerEmail só aparece nos argumentos do createPreapproval', async () => {
+    const mp = new FakeMp();
+    const p = await mp.createPreapproval('PLAT-TOKEN', preInput);
+    await mp.getPreapproval('PLAT-TOKEN', p.id);
+    await mp.updatePreapproval('PLAT-TOKEN', p.id, { status: 'cancelled' });
+    expect(mp.calls.map((c) => [c.method, c.accessToken])).toEqual([
+      ['createPreapproval', 'PLAT-TOKEN'],
+      ['getPreapproval', 'PLAT-TOKEN'],
+      ['updatePreapproval', 'PLAT-TOKEN'],
+    ]);
+    expect(JSON.stringify(mp.callsTo('createPreapproval'))).toContain(preInput.payerEmail);
+    expect(JSON.stringify([...mp.preapprovals.values()])).not.toContain(preInput.payerEmail);
+  });
+
+  it('failNext também vale para os métodos de preapproval', async () => {
+    const mp = new FakeMp();
+    mp.failNext('UNAVAILABLE');
+    await expect(mp.createPreapproval('PLAT', preInput)).rejects.toMatchObject({
+      code: 'UNAVAILABLE',
+    });
+    expect(mp.preapprovals.size).toBe(0);
   });
 });
 

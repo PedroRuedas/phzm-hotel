@@ -1,0 +1,36 @@
+{
+  "id": "2c938084726fca480172750000000000",
+  "payer_id": 123456789,
+  "payer_email": "",
+  "back_url": "https://phzm.com.br/hotel-teste/painel/assinatura?cartao=retorno",
+  "collector_id": 100200300,
+  "application_id": 1234567812345678,
+  "status": "pending",
+  "reason": "Phzm Hotel - plano Essencial (mensal)",
+  "external_reference": "sub:5f1c0d7a-0000-4000-8000-000000000001",
+  "date_created": "2026-12-22T10:00:00.000-04:00",
+  "last_modified": "2026-12-22T10:00:00.000-04:00",
+  "init_point": "https://www.mercadopago.com.br/subscriptions/checkout?preapproval_id=2c938084726fca480172750000000000",
+  "auto_recurring": {
+    "frequency": 12,
+    "frequency_type": "months",
+    "transaction_amount": 99.5,
+    "currency_id": "BRL",
+    "start_date": "2026-12-22T14:10:00.000Z",
+    "end_date": null
+  },
+  "next_payment_date": "2026-12-22T10:10:00.000-04:00",
+  "payment_method_id": "master",
+  "card_id": 9876543210,
+  "card_token_id": "ff8080814c11e237014c1ff593b57b4d",
+  "first_six_digits": "503143",
+  "last_four_digits": "6351",
+  "summarized": {
+    "quotas": null,
+    "charged_quantity": 0,
+    "charged_amount": 0,
+    "pending_charge_quantity": 0,
+    "semaphore": "green",
+    "last_charged_date": null
+  }
+}

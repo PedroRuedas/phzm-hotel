@@ -1,6 +1,10 @@
+import { z } from 'zod';
+
 import {
   MpError,
+  type AuthorizedPayment,
   type CreatePixInput,
+  type CreatePreapprovalInput,
   type MpClient,
   type MpErrorCode,
   type MpPayment,
@@ -8,6 +12,8 @@ import {
   type MpRefund,
   type MpRefundStatus,
   type MpTokens,
+  type Preapproval,
+  type PreapprovalPatch,
 } from './client';
 
 const BASE_URL = 'https://api.mercadopago.com';
@@ -77,6 +83,67 @@ function mapRefund(raw: Json): MpRefund {
     amountCents: toCents(raw.amount),
   };
 }
+
+/** Id do MP: às vezes número, às vezes texto. Vazio é recusado. */
+const mpId = z.union([z.string().min(1), z.number().int().nonnegative()]).transform(String);
+
+/** Data opcional do MP; texto ilegível vira `null`. */
+const mpDate = z
+  .string()
+  .nullish()
+  .transform((v) => {
+    if (!v) return null;
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d;
+  });
+
+/**
+ * Só os campos usados. `z.object` descarta o resto: nada do cartão (`card_id`, `last_four_digits`,
+ * `card_token_id`...) passa daqui. Resposta sem `id` ou com status desconhecido lança `ZodError`.
+ */
+const preapprovalSchema = z
+  .object({
+    id: mpId,
+    status: z.enum(['pending', 'authorized', 'paused', 'cancelled']),
+    external_reference: z.string().nullish(),
+    init_point: z.string().nullish(),
+    next_payment_date: mpDate,
+    auto_recurring: z.object({
+      frequency: z.number().int().positive(),
+      frequency_type: z.enum(['months', 'days']),
+      transaction_amount: z.number().nonnegative(),
+    }),
+  })
+  .transform((raw): Preapproval => ({
+    id: raw.id,
+    status: raw.status,
+    externalReference: raw.external_reference || null,
+    initPoint: raw.init_point || null,
+    nextPaymentDate: raw.next_payment_date,
+    amountCents: toCents(raw.auto_recurring.transaction_amount),
+    frequency: raw.auto_recurring.frequency,
+    frequencyType: raw.auto_recurring.frequency_type,
+  }));
+
+const authorizedPaymentSchema = z
+  .object({
+    id: mpId,
+    preapproval_id: mpId,
+    status: z.enum(['scheduled', 'processed', 'recycling', 'cancelled']),
+    transaction_amount: z.number().nonnegative(),
+    debit_date: mpDate,
+    payment: z.object({ id: mpId.nullish() }).nullish(),
+  })
+  .transform((raw): AuthorizedPayment => ({
+    id: raw.id,
+    preapprovalId: raw.preapproval_id,
+    status: raw.status,
+    paymentId: raw.payment?.id ?? null,
+    amountCents: toCents(raw.transaction_amount),
+    debitDate: raw.debit_date,
+  }));
+
+const authorizedPaymentSearchSchema = z.object({ results: z.array(authorizedPaymentSchema) });
 
 /**
  * Cliente `fetch` fino do Mercado Pago. Nunca registra token nem corpo de resposta: a mensagem
@@ -201,5 +268,74 @@ export class HttpMpClient implements MpClient {
   async getRefund(accessToken: string, paymentId: string, refundId: string): Promise<MpRefund> {
     const path = `/v1/payments/${encodeURIComponent(paymentId)}/refunds/${encodeURIComponent(refundId)}`;
     return mapRefund(await this.call('GET', path, { token: accessToken, headers: REFUND_HEADERS }));
+  }
+
+  async createPreapproval(accessToken: string, i: CreatePreapprovalInput): Promise<Preapproval> {
+    const raw = await this.call('POST', '/preapproval', {
+      token: accessToken,
+      body: {
+        reason: i.reason,
+        external_reference: i.externalReference,
+        payer_email: i.payerEmail,
+        back_url: i.backUrl,
+        status: 'pending',
+        ...(i.notificationUrl ? { notification_url: i.notificationUrl } : {}),
+        auto_recurring: {
+          frequency: i.frequency,
+          frequency_type: 'months',
+          transaction_amount: reais(i.amountCents),
+          currency_id: 'BRL',
+          start_date: i.startDate.toISOString(),
+        },
+      },
+    });
+    return preapprovalSchema.parse(raw);
+  }
+
+  async getPreapproval(accessToken: string, id: string): Promise<Preapproval> {
+    const raw = await this.call('GET', `/preapproval/${encodeURIComponent(id)}`, {
+      token: accessToken,
+    });
+    return preapprovalSchema.parse(raw);
+  }
+
+  async updatePreapproval(
+    accessToken: string,
+    id: string,
+    patch: PreapprovalPatch,
+  ): Promise<Preapproval> {
+    const raw = await this.call('PUT', `/preapproval/${encodeURIComponent(id)}`, {
+      token: accessToken,
+      body: {
+        ...(patch.status ? { status: patch.status } : {}),
+        ...(patch.amountCents !== undefined
+          ? {
+              auto_recurring: {
+                transaction_amount: reais(patch.amountCents),
+                currency_id: 'BRL',
+              },
+            }
+          : {}),
+      },
+    });
+    return preapprovalSchema.parse(raw);
+  }
+
+  async getAuthorizedPayment(accessToken: string, id: string): Promise<AuthorizedPayment> {
+    const raw = await this.call('GET', `/authorized_payments/${encodeURIComponent(id)}`, {
+      token: accessToken,
+    });
+    return authorizedPaymentSchema.parse(raw);
+  }
+
+  async searchAuthorizedPayments(
+    accessToken: string,
+    preapprovalId: string,
+  ): Promise<AuthorizedPayment[]> {
+    const query = new URLSearchParams({ preapproval_id: preapprovalId });
+    const raw = await this.call('GET', `/authorized_payments/search?${query.toString()}`, {
+      token: accessToken,
+    });
+    return authorizedPaymentSearchSchema.parse(raw).results;
   }
 }

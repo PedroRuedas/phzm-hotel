@@ -1,12 +1,16 @@
 import {
   MpError,
+  type AuthorizedPayment,
   type CreatePixInput,
+  type CreatePreapprovalInput,
   type MpClient,
   type MpErrorCode,
   type MpPayment,
   type MpRefund,
   type MpRefundStatus,
   type MpTokens,
+  type Preapproval,
+  type PreapprovalPatch,
 } from './client';
 
 export type FakeMpCall = { method: keyof MpClient; accessToken: string | null; args: unknown[] };
@@ -20,6 +24,10 @@ export class FakeMp implements MpClient {
   readonly calls: FakeMpCall[] = [];
   readonly payments = new Map<string, MpPayment>();
   readonly refunds = new Map<string, MpRefund & { paymentId: string }>();
+  /** Assinaturas no cartão. O `payerEmail` não é guardado aqui: só aparece em `calls`. */
+  readonly preapprovals = new Map<string, Preapproval>();
+  readonly authorizedPayments = new Map<string, AuthorizedPayment>();
+  private readonly autoAuthorizePreapproval: boolean;
   private readonly pixByKey = new Map<string, MpPayment>();
   private readonly refundByKey = new Map<string, MpRefund>();
   private failures: MpErrorCode[] = [];
@@ -33,8 +41,14 @@ export class FakeMp implements MpClient {
    * `idBase`: primeiro id menos um. Os ids do pagamento da assinatura são únicos no banco
    * inteiro (`subscription_payment.provider_payment_id`), então cada teste usa uma faixa própria.
    */
-  constructor(opts: { idBase?: number } = {}) {
+  /**
+   * `autoAuthorizePreapproval`: o primeiro `getPreapproval` de um `pending` devolve `authorized`
+   * (simula o checkout concluído). Só o fake do processo (`MP_FAKE=1`, E2E) liga; nos testes de
+   * integração o `pending` fica até `fakeAuthorizePreapproval`.
+   */
+  constructor(opts: { idBase?: number; autoAuthorizePreapproval?: boolean } = {}) {
     this.seq = opts.idBase ?? 0;
+    this.autoAuthorizePreapproval = opts.autoAuthorizePreapproval ?? false;
   }
 
   private record(method: keyof MpClient, accessToken: string | null, ...args: unknown[]): void {
@@ -205,5 +219,132 @@ export class FakeMp implements MpClient {
     if (!refund || refund.paymentId !== paymentId)
       throw new MpError('NOT_FOUND', 404, 'Estorno falso não encontrado.');
     return refund;
+  }
+
+  private preapprovalOrThrow(id: string): Preapproval {
+    const p = this.preapprovals.get(id);
+    if (!p) throw new MpError('NOT_FOUND', 404, `Preapproval falso ${id} não existe.`);
+    return p;
+  }
+
+  private setPreapproval(id: string, change: Partial<Preapproval>): Preapproval {
+    const next = { ...this.preapprovalOrThrow(id), ...change };
+    this.preapprovals.set(id, next);
+    return next;
+  }
+
+  async createPreapproval(accessToken: string, i: CreatePreapprovalInput): Promise<Preapproval> {
+    this.record('createPreapproval', accessToken, i);
+    const preapproval: Preapproval = {
+      id: this.nextId(),
+      status: 'pending',
+      externalReference: i.externalReference,
+      // A "volta" do checkout vai direto à página da assinatura (`?cartao=retorno`).
+      initPoint: i.backUrl,
+      nextPaymentDate: i.startDate,
+      amountCents: i.amountCents,
+      frequency: i.frequency,
+      frequencyType: 'months',
+    };
+    this.preapprovals.set(preapproval.id, preapproval);
+    return preapproval;
+  }
+
+  async getPreapproval(accessToken: string, id: string): Promise<Preapproval> {
+    this.record('getPreapproval', accessToken, id);
+    const p = this.preapprovalOrThrow(id);
+    if (p.status === 'pending' && this.autoAuthorizePreapproval) {
+      return this.setPreapproval(id, { status: 'authorized' });
+    }
+    return p;
+  }
+
+  async updatePreapproval(
+    accessToken: string,
+    id: string,
+    patch: PreapprovalPatch,
+  ): Promise<Preapproval> {
+    this.record('updatePreapproval', accessToken, id, patch);
+    const p = this.preapprovalOrThrow(id);
+    // Como no MP: depois de cancelado nada muda, e pausado não aceita valor novo.
+    if (p.status === 'cancelled') {
+      throw new MpError('BAD_REQUEST', 400, 'Preapproval cancelado não muda.');
+    }
+    if (p.status === 'paused' && patch.amountCents !== undefined) {
+      throw new MpError('BAD_REQUEST', 400, 'Preapproval pausado não muda de valor.');
+    }
+    return this.setPreapproval(id, {
+      ...(patch.status ? { status: patch.status } : {}),
+      ...(patch.amountCents !== undefined ? { amountCents: patch.amountCents } : {}),
+    });
+  }
+
+  async getAuthorizedPayment(accessToken: string, id: string): Promise<AuthorizedPayment> {
+    this.record('getAuthorizedPayment', accessToken, id);
+    const ap = this.authorizedPayments.get(id);
+    if (!ap) throw new MpError('NOT_FOUND', 404, `Cobrança falsa ${id} não existe.`);
+    return ap;
+  }
+
+  async searchAuthorizedPayments(
+    accessToken: string,
+    preapprovalId: string,
+  ): Promise<AuthorizedPayment[]> {
+    this.record('searchAuthorizedPayments', accessToken, preapprovalId);
+    return [...this.authorizedPayments.values()].filter((a) => a.preapprovalId === preapprovalId);
+  }
+
+  /** Só teste: o Dono concluiu o checkout do cartão. */
+  fakeAuthorizePreapproval(id: string): Preapproval {
+    return this.setPreapproval(id, { status: 'authorized' });
+  }
+
+  /** Só teste: o MP cancelou o preapproval (ou o Dono cancelou pelo app do MP). */
+  fakeCancelPreapproval(id: string): Preapproval {
+    return this.setPreapproval(id, { status: 'cancelled' });
+  }
+
+  /**
+   * Só teste: o MP cobra o cartão. `approved` → `processed` com `payment` `approved` do mesmo
+   * valor; `rejected` → `processed` com `payment` `rejected`; `recycling` → em nova tentativa,
+   * sem `payment`.
+   */
+  fakeChargePreapproval(
+    id: string,
+    opts: { outcome: 'approved' | 'rejected' | 'recycling' },
+  ): AuthorizedPayment {
+    const p = this.preapprovalOrThrow(id);
+    let paymentId: string | null = null;
+    if (opts.outcome !== 'recycling') {
+      paymentId = this.nextId();
+      this.payments.set(paymentId, {
+        id: paymentId,
+        status: opts.outcome,
+        amountCents: p.amountCents,
+        externalReference: p.externalReference,
+        collectorId: this.sellerUserId,
+        qrCode: null,
+        qrCodeBase64: null,
+        dateOfExpiration: null,
+      });
+    }
+    const ap: AuthorizedPayment = {
+      id: this.nextId(),
+      preapprovalId: id,
+      status: opts.outcome === 'recycling' ? 'recycling' : 'processed',
+      paymentId,
+      amountCents: p.amountCents,
+      debitDate: new Date(),
+    };
+    this.authorizedPayments.set(ap.id, ap);
+    return ap;
+  }
+
+  /** Só teste: estorno, contestação ou mediação de um pagamento do cartão. */
+  fakeRefundCardPayment(
+    paymentId: string,
+    status: 'refunded' | 'charged_back' | 'in_mediation',
+  ): MpPayment {
+    return this.mutate(paymentId, status);
   }
 }

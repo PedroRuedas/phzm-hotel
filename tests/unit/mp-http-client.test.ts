@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { MpError } from '@/modules/payments/mp/client';
 import { HttpMpClient } from '@/modules/payments/mp/http-client';
+
+import authorizedPaymentRaw from './fixtures/mp-preapproval-authorized-payment.json';
+import authorizedPaymentsSearch from './fixtures/mp-preapproval-authorized-payments-search.json';
+import preapprovalCreated from './fixtures/mp-preapproval-created.json';
 
 type Call = { url: string; init: RequestInit & { headers: Record<string, string> } };
 
@@ -248,5 +253,158 @@ describe('HttpMpClient: erros e demais chamadas', () => {
       grant_type: 'refresh_token',
       refresh_token: 'RT',
     });
+  });
+});
+
+const preapprovalInput = {
+  reason: 'Phzm Hotel - plano Essencial (mensal)',
+  externalReference: 'sub:5f1c0d7a-0000-4000-8000-000000000001',
+  payerEmail: 'dono@hotel.example',
+  frequency: 12 as const,
+  amountCents: 9950,
+  startDate: new Date('2026-12-22T14:10:00.000Z'),
+  backUrl: 'https://phzm.com.br/hotel-teste/painel/assinatura?cartao=retorno',
+};
+
+/** Todas as chaves de um objeto, em qualquer profundidade. */
+function allKeys(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(allKeys);
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    return Object.entries(value).flatMap(([k, v]) => [k, ...allKeys(v)]);
+  }
+  return [];
+}
+
+function expectNoCardKeys(value: unknown): void {
+  for (const key of allKeys(value)) {
+    expect(key.toLowerCase()).not.toMatch(/card|last_?four|bin|token/);
+  }
+}
+
+describe('HttpMpClient: preapproval (assinatura no cartão)', () => {
+  it('createPreapproval: POST /preapproval com reais, meses, BRL, pending e start_date ISO', async () => {
+    responder = () => json(preapprovalCreated, 201);
+    const out = await client.createPreapproval(TOKEN, preapprovalInput);
+    const { url, init } = calls[0]!;
+    expect(url).toBe('https://api.mercadopago.com/preapproval');
+    expect(init.method).toBe('POST');
+    expect(init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+    const body = JSON.parse(String(init.body));
+    expect(body).toEqual({
+      reason: preapprovalInput.reason,
+      external_reference: preapprovalInput.externalReference,
+      payer_email: 'dono@hotel.example',
+      back_url: preapprovalInput.backUrl,
+      status: 'pending',
+      auto_recurring: {
+        frequency: 12,
+        frequency_type: 'months',
+        transaction_amount: 99.5,
+        currency_id: 'BRL',
+        start_date: '2026-12-22T14:10:00.000Z',
+      },
+    });
+    expect(out).toEqual({
+      id: '2c938084726fca480172750000000000',
+      status: 'pending',
+      externalReference: 'sub:5f1c0d7a-0000-4000-8000-000000000001',
+      initPoint:
+        'https://www.mercadopago.com.br/subscriptions/checkout?preapproval_id=2c938084726fca480172750000000000',
+      nextPaymentDate: new Date('2026-12-22T14:10:00.000Z'),
+      amountCents: 9950,
+      frequency: 12,
+      frequencyType: 'months',
+    });
+  });
+
+  it('createPreapproval envia notification_url só quando informada', async () => {
+    responder = () => json(preapprovalCreated, 201);
+    await client.createPreapproval(TOKEN, {
+      ...preapprovalInput,
+      notificationUrl: 'https://phzm.com.br/api/webhooks/mercadopago/platform',
+    });
+    expect(JSON.parse(String(calls[0]!.init.body)).notification_url).toBe(
+      'https://phzm.com.br/api/webhooks/mercadopago/platform',
+    );
+  });
+
+  it('nenhuma chave dos tipos traz dado do cartão, mesmo com a resposta gravada trazendo', async () => {
+    responder = () => json(preapprovalCreated);
+    expectNoCardKeys(await client.getPreapproval(TOKEN, preapprovalCreated.id));
+    responder = () => json(authorizedPaymentRaw);
+    expectNoCardKeys(await client.getAuthorizedPayment(TOKEN, '6114264375'));
+    responder = () => json(authorizedPaymentsSearch);
+    expectNoCardKeys(await client.searchAuthorizedPayments(TOKEN, preapprovalCreated.id));
+  });
+
+  it('resposta sem id ou com status desconhecido vira erro do Zod, nunca objeto parcial', async () => {
+    const withoutId: Record<string, unknown> = { ...preapprovalCreated };
+    delete withoutId.id;
+    responder = () => json(withoutId);
+    await expect(client.getPreapproval(TOKEN, 'x')).rejects.toBeInstanceOf(z.ZodError);
+    responder = () => json({ ...preapprovalCreated, status: 'finished' });
+    await expect(client.getPreapproval(TOKEN, 'x')).rejects.toBeInstanceOf(z.ZodError);
+    responder = () => json({ ...authorizedPaymentRaw, status: 'whatever' });
+    await expect(client.getAuthorizedPayment(TOKEN, '1')).rejects.toBeInstanceOf(z.ZodError);
+  });
+
+  it('404 vira MpError NOT_FOUND', async () => {
+    responder = () => json({ message: 'not found' }, 404);
+    await expect(client.getPreapproval(TOKEN, 'nao-existe')).rejects.toMatchObject({
+      name: 'MpError',
+      code: 'NOT_FOUND',
+    });
+    await expect(client.getAuthorizedPayment(TOKEN, '1')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('getPreapproval: GET /preapproval/{id}', async () => {
+    responder = () => json({ ...preapprovalCreated, status: 'authorized' });
+    const p = await client.getPreapproval(TOKEN, 'abc/1');
+    expect(calls[0]!.url).toBe('https://api.mercadopago.com/preapproval/abc%2F1');
+    expect(calls[0]!.init.method).toBe('GET');
+    expect(p.status).toBe('authorized');
+  });
+
+  it('updatePreapproval: PUT com status e valor em reais', async () => {
+    responder = () => json({ ...preapprovalCreated, status: 'cancelled' });
+    const p = await client.updatePreapproval(TOKEN, 'pa1', { status: 'cancelled' });
+    expect(calls[0]!.url).toBe('https://api.mercadopago.com/preapproval/pa1');
+    expect(calls[0]!.init.method).toBe('PUT');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ status: 'cancelled' });
+    expect(p.status).toBe('cancelled');
+
+    responder = () => json(preapprovalCreated);
+    await client.updatePreapproval(TOKEN, 'pa1', { amountCents: 19990 });
+    expect(JSON.parse(String(calls[1]!.init.body))).toEqual({
+      auto_recurring: { transaction_amount: 199.9, currency_id: 'BRL' },
+    });
+  });
+
+  it('getAuthorizedPayment: GET /authorized_payments/{id} com valor em centavos e payment', async () => {
+    responder = () => json(authorizedPaymentRaw);
+    const ap = await client.getAuthorizedPayment(TOKEN, '6114264375');
+    expect(calls[0]!.url).toBe('https://api.mercadopago.com/authorized_payments/6114264375');
+    expect(ap).toEqual({
+      id: '6114264375',
+      preapprovalId: '2c938084726fca480172750000000000',
+      status: 'processed',
+      paymentId: '1311234567',
+      amountCents: 9950,
+      debitDate: new Date('2026-12-22T14:10:00.000Z'),
+    });
+  });
+
+  it('searchAuthorizedPayments: GET /authorized_payments/search?preapproval_id=', async () => {
+    responder = () => json(authorizedPaymentsSearch);
+    const list = await client.searchAuthorizedPayments(TOKEN, 'pa 1');
+    expect(calls[0]!.url).toBe(
+      'https://api.mercadopago.com/authorized_payments/search?preapproval_id=pa+1',
+    );
+    expect(list.map((a) => [a.id, a.status, a.paymentId])).toEqual([
+      ['6114264375', 'processed', '1311234567'],
+      ['6114264399', 'scheduled', null],
+    ]);
   });
 });
