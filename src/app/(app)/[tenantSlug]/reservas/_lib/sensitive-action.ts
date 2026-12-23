@@ -1,11 +1,12 @@
 /**
- * Moldura das actions "Dados opcionais (raça e deficiência)" na ficha: a guarda é
- * `guests.view_documents` (gravar e remover pedem também `frontdesk.operate`, no serviço), lê o
+ * Moldura das actions "Dados opcionais (raça e deficiência)" e "Apagar documento" na ficha: a
+ * guarda é `guests.view_documents` (gravar e remover pedem também `frontdesk.operate`, no serviço), lê o
  * formulário e traduz os erros por campo. Mostrar só lê: não revalida a página.
  */
 import { revalidatePath } from 'next/cache';
 import { ZodError } from 'zod';
 
+import type { DeleteDocumentInput } from '@/modules/documents/documents';
 import { GuestAnonymizedError } from '@/modules/guests/ficha';
 import type { SaveSensitiveInput, SensitiveTarget } from '@/modules/guests/sensitive';
 import { SecretError } from '@/server/security/secrets';
@@ -80,4 +81,9 @@ export function readSaveSensitive(form: FormData): SaveSensitiveInput {
       disabilityType: f.optionalText('disabilityType'),
     },
   };
+}
+
+export function readDeleteDocument(form: FormData): DeleteDocumentInput {
+  const f = new FormReader(form);
+  return { reservationId: f.text('reservationId'), documentId: f.text('documentId') };
 }

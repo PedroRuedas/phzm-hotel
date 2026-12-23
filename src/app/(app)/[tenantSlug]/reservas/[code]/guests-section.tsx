@@ -13,6 +13,7 @@ import type { GuestFichaView } from '@/modules/guests/ficha';
 
 import { Overlay, type Surface, surfaceForViewport } from '../../mapa/overlay';
 import { addCompanionAction, removeCompanionAction } from './actions';
+import { type DeskDocument, GuestDocuments } from './guest-documents';
 import { type FichaContext, GuestFicha } from './guest-ficha-form';
 import { SensitiveSection } from './sensitive-section';
 
@@ -140,12 +141,22 @@ export function GuestsSection({
   guests,
   capacity,
   canViewDocuments,
+  documents,
 }: {
   context: FichaContext;
   guests: readonly GuestFichaView[];
   capacity: number;
   /** `guests.view_documents`: só então aparecem os dados opcionais (raça e deficiência). */
   canViewDocuments: boolean;
+  /**
+   * Fotos de documento por hóspede (`guests.view_documents`); `null` esconde a seção. `code` e
+   * `configured` (o servidor tem storage) vêm junto.
+   */
+  documents: {
+    code: string;
+    configured: boolean;
+    byGuest: Readonly<Record<string, readonly DeskDocument[]>>;
+  } | null;
 }) {
   const [open, setOpen] = useState<Open | null>(null);
   const [surface, setSurface] = useState<Surface | null>(null);
@@ -184,6 +195,13 @@ export function GuestsSection({
               </span>
             </div>
             <GuestFicha context={context} guest={guest} />
+            {documents ? (
+              <GuestDocuments
+                context={{ ...context, code: documents.code, configured: documents.configured }}
+                guest={guest}
+                documents={documents.byGuest[guest.guestId] ?? []}
+              />
+            ) : null}
             {canViewDocuments && (guest.hasSensitive || !guest.anonymized) ? (
               <SensitiveSection context={context} guest={guest} />
             ) : null}

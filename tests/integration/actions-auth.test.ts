@@ -170,6 +170,7 @@ const FRONT_DESK_ALLOWED = new Set([
   'revealSensitiveAction',
   'saveSensitiveAction',
   'deleteSensitiveAction',
+  'deleteDocumentAction',
   'issuePrecheckinLinkAction',
 ]);
 

@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { diffDays } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 import { formatPhone } from '@/lib/phone';
+import { loadDeskDocuments } from '@/modules/documents/documents';
 import { getFicha } from '@/modules/guests/ficha';
 import { countryOptions } from '@/modules/guests/fnrh-domains';
 import { relatedGuests } from '@/modules/guests/lgpd';
@@ -74,6 +75,28 @@ export default async function ReservationFolioPage({
   const fichaMissing = primary?.status.missing.length ?? 0;
   const primaryAnonymized = primary?.anonymized ?? false;
   const canWrite = can(ctx.role, 'reservations.write');
+  const canViewDocuments = can(ctx.role, 'guests.view_documents');
+  // Fotos de documento: só metadados aqui (a imagem carrega em "Ver", com auditoria).
+  const documents = canViewDocuments
+    ? await loadDeskDocuments(await headers(), tenantSlug, ficha.reservationId).then(
+        ({ configured, byGuest }) => ({
+          code: folio.code,
+          configured,
+          byGuest: Object.fromEntries(
+            [...byGuest].map(([guestId, list]) => [
+              guestId,
+              list.map((doc) => ({
+                id: doc.id,
+                kind: doc.kind,
+                mime: doc.mime,
+                createdLabel: dateTimeIn(doc.createdAt, folio.timezone),
+                uploadedBy: doc.uploadedBy,
+              })),
+            ]),
+          ),
+        }),
+      )
+    : null;
   const canApprove = can(ctx.role, 'refunds.approve');
   // LGPD (Dono e Gerente): outras reservas possivelmente da mesma pessoa.
   const related = can(ctx.role, 'guests.export_delete')
@@ -363,7 +386,8 @@ export default async function ReservationFolioPage({
               }}
               guests={ficha.guests}
               capacity={ficha.capacity}
-              canViewDocuments={can(ctx.role, 'guests.view_documents')}
+              canViewDocuments={canViewDocuments}
+              documents={documents}
             />
             {primaryAnonymized ? null : (
               <PrecheckinCard

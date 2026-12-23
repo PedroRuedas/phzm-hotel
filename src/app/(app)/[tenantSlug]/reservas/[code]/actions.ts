@@ -2,6 +2,7 @@
 
 import type { ActionResult, ActionState } from '@/lib/action-result';
 import { formatBRL } from '@/lib/money';
+import { deleteDocument } from '@/modules/documents/documents';
 import { addCompanion, removeCompanion } from '@/modules/guests/companions';
 import { saveFicha } from '@/modules/guests/ficha';
 import { issuePrecheckinLink, type PrecheckinLink } from '@/modules/guests/precheckin';
@@ -34,6 +35,7 @@ import {
   runFichaAction,
 } from '../_lib/ficha-action';
 import {
+  readDeleteDocument,
   readSaveSensitive,
   readSensitiveTarget,
   runSensitiveAction,
@@ -259,6 +261,21 @@ export async function deleteSensitiveAction(
     deleteSensitive(h, tenantSlug, readSensitiveTarget(form)),
   );
   return result.ok ? { ok: true, at: result.at, message: 'Dados opcionais removidos.' } : result;
+}
+
+/**
+ * Apaga a foto do documento (`guests.view_documents`). O registro fica (`guest.document_deleted`)
+ * e o arquivo sai do storage no expurgo.
+ */
+export async function deleteDocumentAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runSensitiveAction(tenantSlug, (h) =>
+    deleteDocument(h, tenantSlug, readDeleteDocument(form)),
+  );
+  return result.ok ? { ok: true, at: result.at, message: 'Documento apagado.' } : result;
 }
 
 /** Link do pré-check-in (`frontdesk.operate`). Gerar de novo troca o link: o anterior para de valer. */
