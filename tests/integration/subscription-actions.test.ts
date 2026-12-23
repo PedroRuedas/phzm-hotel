@@ -20,6 +20,7 @@ import {
 } from '@/app/(app)/[tenantSlug]/assinatura/actions';
 import { setPlatformMpForTests, type PlatformMp } from '@/modules/billing/platform-mp';
 import { paymentStatusLabel } from '@/modules/billing/status-text';
+import { addCalendarMonths } from '@/modules/billing/subscription-sync';
 import { getSubscriptionView } from '@/modules/billing/subscription-view';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
 import { registerHotel } from '@/modules/tenants/register-hotel';
@@ -490,20 +491,26 @@ describe('cartão na página Assinatura', () => {
     ).toMatchObject({ ok: true });
   });
 
-  it('depois de uma cobrança no cartão, a próxima é o fim do período menos 3 dias', async () => {
+  it('depois de uma cobrança no cartão, a próxima é a recorrência seguinte, não o fim do período − 3 dias', async () => {
+    // Caso (c): o Pix deixou o vencimento bem à frente (fim do período daqui a 40 dias), mas o MP
+    // cobra de novo 1 mês depois da última cobrança (a recorrência do start_date). Antes o painel
+    // mostrava o fim − 3 dias (daqui a 37 dias), quase 10 dias depois da cobrança real.
     const h = await hotel('card-next');
-    await insertCard(h.tenantId, 'AUTHORIZED', new Date(Date.now() - 2 * DAY));
-    const periodEnd = new Date(Date.now() + 28 * DAY);
+    const start = new Date(Date.now() - 2 * DAY);
+    await insertCard(h.tenantId, 'AUTHORIZED', start);
+    const periodEnd = new Date(Date.now() + 40 * DAY);
     await owner.query(
       `insert into subscription_payment
          (id, tenant_id, plan, billing_cycle, amount, method, status, provider_payment_id,
           provider_authorized_payment_id, period_start, period_end, approved_at, created_at)
        values (gen_random_uuid(), $1, 'POUSADA', 'MONTHLY', 19900, 'CARD_MP', 'APPROVED', $2, $3,
-               now(), $4, now(), now() + interval '1 second')`,
-      [h.tenantId, `pay-${randomUUID()}`, `ap-${randomUUID()}`, periodEnd],
+               now(), $4, $5, now() + interval '1 second')`,
+      [h.tenantId, `pay-${randomUUID()}`, `ap-${randomUUID()}`, periodEnd, start],
     );
     const view = await getSubscriptionView(h.ownerHeaders, h.slug);
-    expect(view.card?.nextChargeAt).toBe(new Date(periodEnd.getTime() - 3 * DAY).toISOString());
+    const expected = addCalendarMonths(start, 1, view.timezone);
+    expect(view.card?.nextChargeAt).toBe(expected.toISOString());
+    expect(view.card?.nextChargeAt).not.toBe(new Date(periodEnd.getTime() - 3 * DAY).toISOString());
   });
 
   it('Gerente é recusado nas 4 actions do cartão e nada muda', async () => {

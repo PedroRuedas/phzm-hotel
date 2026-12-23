@@ -902,6 +902,48 @@ describe('folga do cartão ao longo do ano (spec §5.1, start_date)', () => {
     expect(sub.current_period_end).toEqual(new Date('2034-05-31T09:00:00.000Z'));
   });
 
+  it('(e) Rio Branco: o MP processa a recorrência às 00:30 BRT (véspera no hotel) com o hotel em atraso: a seguinte cai antes do vencimento', async () => {
+    const RB = 'America/Rio_Branco';
+    // Vencimento 31/03 às 10:00 em Rio Branco (15:00Z): o start_date é 28/03 às 10:00 local.
+    const dueAt = new Date('2034-03-31T15:00:00.000Z');
+    const h = await hotel('rb0030');
+    await owner.query(`update tenant set trial_ends_at = $2, timezone = $3 where id = $1`, [
+      h.tenantId,
+      dueAt,
+      RB,
+    ]);
+    const before = new Date(dueAt.getTime() - 10 * DAY);
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps(before));
+    const row = (await cardRows(h.tenantId))[0]!;
+    mp.fakeAuthorizePreapproval(row.preapproval_id);
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps(before));
+    const refused = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'rejected' });
+    await syncAuthorizedPayment(h.tenantId, refused.id, deps(new Date('2034-03-28T15:00:00.000Z')));
+    await owner.query(`update tenant set status = 'PAST_DUE' where id = $1`, [h.tenantId]);
+
+    // A de 28/04 passa às 00:30 BRT = 03:30Z = 27/04 22:30 no hotel; o sync roda às 03:31Z. Sem a
+    // tolerância de 1 dia ela era tomada pela "anterior" a 28/04 e ia só a 27/05 22:31 (o
+    // natural), antes da cobrança real de 28/05. Agora vai a 28/05 + 3 = 31/05, às 22:31 locais.
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await expect(
+      syncAuthorizedPayment(h.tenantId, ap.id, deps(new Date('2034-04-28T03:31:00.000Z'))),
+    ).resolves.toBe('APPROVED');
+    const sub = await subscriptionOf(h.tenantId);
+    expect(sub.status).toBe('ACTIVE');
+    expect(sub.current_period_end).toEqual(new Date('2034-06-01T03:31:00.000Z'));
+    expect(todayIn(RB, sub.current_period_end!)).toBe('2034-05-31');
+
+    // A de 28/05 às 12:00Z (07:00 no hotel) chega com o hotel ainda em dia e renova.
+    const nextAt = new Date('2034-05-28T12:00:00.000Z');
+    expect(sub.current_period_end!.getTime()).toBeGreaterThan(nextAt.getTime());
+    const ap2 = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await expect(syncAuthorizedPayment(h.tenantId, ap2.id, deps(nextAt))).resolves.toBe('APPROVED');
+    const after = await subscriptionOf(h.tenantId);
+    expect(after.status).toBe('ACTIVE');
+    // Começa em 31/05 22:31; o natural é 30/06 22:31 e 28/06 + 3 = 01/07 ganha por 1 dia.
+    expect(todayIn(RB, after.current_period_end!)).toBe('2034-07-01');
+  });
+
   it('(b) anual com Pix anual pago no atraso: a cobrança anual seguinte credita 1 ano, nunca 2', async () => {
     const POUSADA_ANUAL = { plan: 'POUSADA', cycle: 'YEARLY', payerEmail: 'dono@mp.com' } as const;
     const { h, row, start } = await cardRefusedOn28March('annualpix', 'rejected', POUSADA_ANUAL);

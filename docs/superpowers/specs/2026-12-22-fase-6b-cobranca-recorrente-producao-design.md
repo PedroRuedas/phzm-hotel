@@ -222,20 +222,24 @@ contado do `start_date`). Regra do controlador para o fim do período pago por u
 do cartão (`cardPeriodEnd`), em datas civis no fuso do hotel (a hora em que o MP processa não conta):
 - **base**: como no Pix, o maior entre agora e o vencimento (em atraso, conta de agora);
 - **calendário**: base + 1 mês (ou + 1 ano no anual), como no Pix;
-- **próxima recorrência**: a primeira data de cobrança do MP depois do dia em que a cobrança foi
-  aprovada; **ancorado** = essa data + 3 dias;
+- **próxima recorrência**: a primeira data de cobrança do MP depois do dia seguinte ao da
+  aprovação (um dia de tolerância, ver abaixo); **ancorado** = essa data + 3 dias;
 - **fim** = o mais tarde entre calendário e ancorado, na hora do vencimento.
 
 O dia da aprovação é o do relógio de quem credita (webhook, varredura), não o `debit_date` da
 cobrança: ele nunca vem antes da cobrança real, enquanto o `debit_date` de uma cobrança retentada ou
-processada perto da meia-noite pode cair um dia antes e apontar a recorrência que está sendo paga.
+processada perto da meia-noite pode cair dias antes. O dia de tolerância existe porque o MP pode
+virar o dia antes do hotel: a recorrência de 28/05 processada às 00:30 de Brasília é 27/05 às 22:30
+em Rio Branco (UTC-5). Sem a tolerância, a "próxima" seria a própria de 28/05 e a cobrança real de
+28/06 cairia depois do vencimento (o hotel virava `PAST_DUE` entre duas cobranças aprovadas). O custo
+é no máximo 1 dia a mais de presente, quando uma retentativa passa na véspera da recorrência seguinte.
 
 O que o hotel ganha, em cada caso:
 - **Em dia, cobrança no dia da recorrência**: um mês (ou um ano). A cobrança seguinte cai de 3 a 6
   dias antes do vencimento, para sempre; a folga não cresce.
 - **Fevereiro encurta o dia** (vencimento 31/01, cobra dia 28): o calendário daria 28/02, que é o
   próprio dia da cobrança seguinte; o fim vai a 03/03 (28/02 + 3). O hotel ganha até 3 dias uma vez
-  e o vencimento passa a ser dia 03. Nunca ganha mais que 6 dias além do calendário.
+  e o vencimento passa a ser dia 03. Nunca ganha mais que 7 dias além do calendário.
 - **Pix pago antes da cobrança** (vencimento à frente da recorrência, por exemplo Pix pago dia 15 e
   cartão que cobra dia 28): cada cobrança paga um mês pelo calendário (15/05 → 15/06). A cobrança
   seguinte cai bem antes do vencimento (folga de ~18 dias, estável).
@@ -244,13 +248,26 @@ O que o hotel ganha, em cada caso:
 - **Em atraso** (cobrança recusada e aprovada depois do vencimento numa retentativa, cartão
   cadastrado no atraso com "agora + 10 min", cobrança que passa no dia da recorrência às 06:00 depois
   de uma recusa): conta de agora, como o Pix; os dias de atraso não voltam. Se a próxima recorrência
-  estiver perto, o fim vai a ela + 3 dias (até 6 dias além de um mês), para a cobrança seguinte não
+  estiver perto, o fim vai a ela + 3 dias (até 7 dias além de um mês), para a cobrança seguinte não
   cair no vencimento.
+- **MP processa na véspera local** (hotel em Manaus ou Rio Branco, cobrança logo depois da
+  meia-noite de Brasília): conta como a cobrança do dia seguinte; a seguinte continua pelo menos 3
+  dias antes do vencimento.
 
 Garantias com teste de propriedade (`tests/unit/subscription-calendar.test.ts`, âncoras em todo dia,
-mensal e anual, três fusos): nunca menos que um ciclo a partir da base; no máximo 6 dias além dele; a
-próxima cobrança do MP sempre pelo menos 3 dias antes do novo vencimento. O Pix e a confirmação
-manual continuam pelo calendário.
+mensal e anual, três fusos, aprovação a qualquer hora do dia da recorrência e até 6 h antes da
+meia-noite local dele): nunca menos que um ciclo a partir da base; no máximo 7 dias além dele (3 de
+folga, até 3 de fim de mês e 1 de tolerância); a cobrança seguinte do MP pelo menos 3 dias antes do
+novo vencimento, contando as datas no calendário do hotel. Se o MP contar o dia da recorrência em
+outro fuso (Brasília ou UTC) e o `start_date` cair perto da meia-noite, o dia dele pode ser o
+seguinte ao do hotel 🟡: a folga cai para 2 dias, mas a cobrança seguinte, a qualquer hora, ainda
+vem antes do vencimento (também com teste). O Pix e a confirmação manual continuam pelo calendário.
+
+**"Próxima cobrança" no painel.** É a recorrência do MP seguinte à última cobrança aprovada (a mesma
+que a regra acima usa), ou o `start_date` antes da primeira; se essa data já passou (cobrança
+recusada e o MP tentando de novo), a primeira recorrência de hoje em diante (`cardNextChargeAt`).
+Não é o fim do período − 3 dias: com Pix antecipado (folga de ~18 dias) ou mês curto, o vencimento
+fica além da próxima cobrança.
 
 **Pix e confirmação manual com cartão 🟡.**
 - Com cartão `AUTHORIZED`, o botão "Gerar Pix" some e a página diz "Cobrança automática no cartão.

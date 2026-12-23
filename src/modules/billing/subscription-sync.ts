@@ -121,25 +121,44 @@ export function cardNextRecurrence(
 }
 
 /**
+ * A recorrência do MP que vem DEPOIS da paga por uma cobrança aprovada em `approvedAt`: a primeira
+ * com data civil (no fuso do hotel) maior que a da aprovação + 1 dia. O dia de tolerância cobre o
+ * MP que vira o dia antes do hotel: a recorrência de 28/05 processada às 00:30 BRT cai em 27/05
+ * 22:30 em Rio Branco (UTC-5), e sem a tolerância a "seguinte" seria a própria 28/05, com a
+ * cobrança real de 28/06 depois do vencimento. O custo é no máximo 1 dia a mais de presente, num
+ * recycling aprovado na véspera da recorrência seguinte.
+ */
+export function cardRecurrenceAfterCharge(
+  anchor: Date,
+  approvedAt: Date,
+  timeZone: string,
+  stepMonths: number,
+): Date {
+  return cardNextRecurrence(anchor, addLocalDays(approvedAt, 1, timeZone), timeZone, stepMonths);
+}
+
+/**
  * Fim do período pago por uma cobrança APROVADA do cartão (spec 6B §5.1):
  * - `base` = início do período, como no Pix (`later(now, vencimento)`: em atraso, conta de agora);
  * - `natural` = `base` + 1 ciclo (1 ou 12 meses) pelo calendário do hotel, como no Pix;
- * - `R_next` = a primeira recorrência do preapproval com data civil depois da data da aprovação
- *   (`cardNextRecurrence`);
+ * - `R_next` = a recorrência do preapproval depois da que esta cobrança paga: a primeira com data
+ *   civil maior que a da aprovação + 1 dia (`cardRecurrenceAfterCharge`);
  * - `anchored` = `R_next` + `CARD_LEAD_DAYS` dias civis;
  * - fim = o maior dos dois, em datas civis, na hora local de `natural` (a hora do vencimento não
  *   muda de uma cobrança para outra).
  *
  * Garantias (testes de propriedade em `tests/unit/subscription-calendar.test.ts`): o hotel nunca
- * recebe menos que um ciclo a partir da base; o presente máximo é `CARD_LEAD_DAYS` + 3 dias (a
- * folga mais a diferença de fim de mês, 28/02 → 31/03), nunca quase dois ciclos; e a próxima
- * cobrança do MP cai pelo menos `CARD_LEAD_DAYS` dias antes do novo vencimento.
+ * recebe menos que um ciclo a partir da base; o presente máximo é `CARD_LEAD_DAYS` + 4 dias (a
+ * folga, a diferença de fim de mês, 28/02 → 31/03, e o dia de tolerância), nunca quase dois
+ * ciclos; a cobrança seguinte do MP cai pelo menos `CARD_LEAD_DAYS` dias civis antes do novo
+ * vencimento, mesmo processada na véspera local da recorrência. Se o MP contar o dia da
+ * recorrência em outro fuso (BRT ou UTC) e o `start_date` estiver perto da meia-noite, o dia dele
+ * pode ser o seguinte ao do hotel 🟡: a folga cai para `CARD_LEAD_DAYS` − 1, nunca depois do
+ * vencimento.
  *
  * `approvedAt` é o momento em que a aprovação é creditada aqui (o relógio da sincronização), não
- * o `debit_date` da cobrança: ele nunca vem antes da cobrança real, então a data civil dele nunca
- * aponta para a recorrência que esta cobrança está pagando. O `debit_date` de uma cobrança
- * retentada (`recycling`) ou processada perto da meia-noite em outro fuso pode cair num dia antes
- * e deixar a cobrança seguinte no próprio vencimento.
+ * o `debit_date` da cobrança: ele nunca vem antes da cobrança real. O `debit_date` de uma cobrança
+ * retentada (`recycling`) ou processada perto da meia-noite em outro fuso pode cair dias antes.
  */
 export function cardPeriodEnd(opts: {
   base: Date;
@@ -150,10 +169,36 @@ export function cardPeriodEnd(opts: {
 }): Date {
   const { base, approvedAt, anchor, timeZone, cycleMonths } = opts;
   const natural = addCalendarMonths(base, cycleMonths, timeZone);
-  const next = cardNextRecurrence(anchor, approvedAt, timeZone, cycleMonths);
+  const next = cardRecurrenceAfterCharge(anchor, approvedAt, timeZone, cycleMonths);
   const anchoredDay = localDayIndex(next, timeZone) + CARD_LEAD_DAYS;
   const extra = anchoredDay - localDayIndex(natural, timeZone);
   return extra > 0 ? addLocalDays(natural, extra, timeZone) : natural;
+}
+
+/**
+ * "Próxima cobrança" do cartão no painel: a recorrência depois da última cobrança aprovada
+ * (`cardRecurrenceAfterCharge`, a mesma que `cardPeriodEnd` usa) ou, sem cobrança, o `start_date`.
+ * Nunca uma data passada: se ela já passou (cobrança recusada, o MP tentando de novo), a primeira
+ * recorrência de hoje em diante. Não sai do fim do período: com Pix antecipado, ou quando o
+ * calendário ganha da recorrência, o vencimento fica bem depois da próxima cobrança.
+ */
+export function cardNextChargeAt(
+  anchor: Date,
+  lastApprovedAt: Date | null,
+  now: Date,
+  timeZone: string,
+  stepMonths: number,
+): Date {
+  // A primeira recorrência com data civil de hoje em diante.
+  const fromToday = cardNextRecurrence(
+    anchor,
+    addLocalDays(now, -1, timeZone),
+    timeZone,
+    stepMonths,
+  );
+  if (!lastApprovedAt) return fromToday;
+  const afterLast = cardRecurrenceAfterCharge(anchor, lastApprovedAt, timeZone, stepMonths);
+  return later(afterLast, fromToday);
 }
 
 /**

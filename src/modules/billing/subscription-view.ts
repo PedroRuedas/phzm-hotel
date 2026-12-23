@@ -17,12 +17,16 @@ import { requireMembership } from '@/server/auth/session';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
-import { pixBlockedByCard } from './card-rules';
+import { cardFrequency, pixBlockedByCard } from './card-rules';
 import { syncCardSubscription } from './card-sync';
 import { chargeAmount, PLANS, smallestPlanFor, type BillingCycle, type PlanKey } from './plans';
 import { cardAvailable, getPlatformMp } from './platform-mp';
 import { paidUntilOf, statusText } from './status-text';
-import { syncSubscriptionPayment, type SubscriptionSyncDeps } from './subscription-sync';
+import {
+  cardNextChargeAt,
+  syncSubscriptionPayment,
+  type SubscriptionSyncDeps,
+} from './subscription-sync';
 
 const PLAN_KEYS: readonly PlanKey[] = ['ESSENCIAL', 'POUSADA', 'HOTEL'];
 
@@ -60,7 +64,11 @@ export interface CardView {
   amount: number | null;
   cycle: BillingCycle | null;
   plan: PlanKey | null;
-  /** ISO. Da última leitura gravada: o `start_date` antes da 1ª cobrança, depois `periodEnd − 3 d`. */
+  /**
+   * ISO. O `start_date` antes da 1ª cobrança; depois, a recorrência do MP seguinte à última
+   * cobrança aprovada (`cardNextChargeAt`), nunca uma data passada. Não é o fim do período − 3 d:
+   * com Pix antecipado ou mês curto o vencimento fica além da próxima cobrança.
+   */
   nextChargeAt: string | null;
   /** Só o Dono, só em `PENDING`: o checkout do MP para continuar. */
   initPoint: string | null;
@@ -110,9 +118,6 @@ export interface SubscriptionView {
 }
 
 const HISTORY_LIMIT = 24;
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** O cartão é cobrado 3 dias antes do vencimento (`card-rules.ts`). */
-const CARD_CHARGE_BEFORE_DUE_MS = 3 * DAY_MS;
 const LATE_STATUSES: ReadonlySet<TenantStatus> = new Set(['PAST_DUE', 'RESTRICTED', 'SUSPENDED']);
 
 function chargeView(row: {
@@ -204,7 +209,7 @@ export async function getSubscriptionView(
           })
         : Promise.resolve([]),
     ]);
-    // Depois da 1ª cobrança do cartão vigente, a próxima é uns 3 dias antes do fim do período dela.
+    // A última cobrança aprovada do cartão vigente: a próxima é a recorrência seguinte a ela.
     const card = subscription?.cardPreapproval;
     const lastCardCharge =
       card && card.status === 'AUTHORIZED'
@@ -213,11 +218,11 @@ export async function getSubscriptionView(
               tenantId,
               method: 'CARD_MP',
               status: 'APPROVED',
-              periodEnd: { not: null },
+              approvedAt: { not: null },
               createdAt: { gte: card.createdAt },
             },
-            orderBy: [{ periodEnd: 'desc' }, { id: 'desc' }],
-            select: { periodEnd: true },
+            orderBy: [{ approvedAt: 'desc' }, { id: 'desc' }],
+            select: { approvedAt: true },
           })
         : null;
     return { tenant, subscription, activeRooms, payments, lastCardCharge };
@@ -247,10 +252,13 @@ export async function getSubscriptionView(
   let nextChargeAt: Date | null = null;
   if (cardRow?.status === 'PENDING') nextChargeAt = cardRow.startDate;
   if (cardAuthorized) {
-    const periodEnd = lastCardCharge?.periodEnd;
-    nextChargeAt = periodEnd
-      ? new Date(periodEnd.getTime() - CARD_CHARGE_BEFORE_DUE_MS)
-      : cardRow.startDate;
+    nextChargeAt = cardNextChargeAt(
+      cardRow.startDate,
+      lastCardCharge?.approvedAt ?? null,
+      now,
+      tenant.timezone,
+      cardFrequency(cardRow.cardCycle),
+    );
   }
   // Gerente vê o estado (leitura); Recepção não vê o cartão.
   const seesCard = canManage || role === 'manager';
