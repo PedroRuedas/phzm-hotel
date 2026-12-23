@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { parse } from 'dotenv';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 
 import { icalInsecureAllowed, parseEnv } from '@/env';
@@ -90,6 +90,50 @@ describe('Mercado Pago', () => {
     });
     expect(env.MP_CLIENT_ID).toBe('123');
     expect(env.MP_TEST_ACCESS_TOKEN).toBe('t');
+  });
+
+  it('token da plataforma exige chave de cifra válida independentemente do OAuth', () => {
+    for (const key of [undefined, '', Buffer.alloc(31).toString('base64'), KEY + '!']) {
+      expect(() =>
+        parseEnv({
+          ...BASE,
+          MP_PLATFORM_ACCESS_TOKEN: 'secret-token',
+          PAYMENTS_ENCRYPTION_KEY: key,
+        }),
+      ).toThrow(ZodError);
+    }
+    const blank = parseEnv({
+      ...BASE,
+      MP_PLATFORM_ACCESS_TOKEN: '',
+      MP_PLATFORM_WEBHOOK_SECRET: '',
+    });
+    expect(blank.MP_PLATFORM_ACCESS_TOKEN).toBeUndefined();
+    expect(blank.MP_PLATFORM_WEBHOOK_SECRET).toBeUndefined();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const env = parseEnv({
+        ...BASE,
+        MP_PLATFORM_ACCESS_TOKEN: 'secret-token',
+        PAYMENTS_ENCRYPTION_KEY: KEY,
+      });
+      expect(env.MP_PLATFORM_ACCESS_TOKEN).toBe('secret-token');
+      expect(env.MP_PLATFORM_WEBHOOK_SECRET).toBeUndefined();
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0]![0]).toContain('MP_PLATFORM_WEBHOOK_SECRET');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-token');
+      warn.mockClear();
+      expect(
+        parseEnv({
+          ...BASE,
+          MP_PLATFORM_ACCESS_TOKEN: 'secret-token',
+          MP_PLATFORM_WEBHOOK_SECRET: 'secret-webhook',
+          PAYMENTS_ENCRYPTION_KEY: KEY,
+        }).MP_PLATFORM_WEBHOOK_SECRET,
+      ).toBe('secret-webhook');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('MP_CLIENT_ID em branco conta como ausente', () => {

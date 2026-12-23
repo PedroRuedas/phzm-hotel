@@ -42,6 +42,13 @@ export class BillingDocumentMissingError extends Error {
   }
 }
 
+export class OwnerNotFoundError extends Error {
+  constructor() {
+    super('Não encontramos o usuário responsável pela cobrança. Entre novamente na sua conta.');
+    this.name = 'OwnerNotFoundError';
+  }
+}
+
 export class InvalidBillingDocumentError extends Error {
   constructor() {
     super('CPF ou CNPJ inválido. Confira os números.');
@@ -211,7 +218,7 @@ export async function createSubscriptionCharge(
     where: { id: userId },
     select: { name: true, email: true },
   });
-  if (!owner) throw new BillingDocumentMissingError();
+  if (!owner) throw new OwnerNotFoundError();
 
   // 1. Intenção, numa transação curta com o hotel travado (cobranças simultâneas se enfileiram).
   const intent = await withTenant(tenantId, async (tx) => {
@@ -227,7 +234,12 @@ export async function createSubscriptionCharge(
     // pago (D5). O limite do teste (Hotel + 2) vale só para cadastrar quartos.
     const limit = PLANS[plan].rooms + ROOM_TOLERANCE;
     const active = await tx.room.count({ where: { tenantId, active: true } });
-    if (active > limit) throw new RoomLimitError(limit);
+    if (active > limit) {
+      throw new RoomLimitError(
+        limit,
+        `Este plano permite até ${limit} quartos. Escolha um plano maior ou desative quartos excedentes.`,
+      );
+    }
 
     const now = clock();
     const existing = await tx.subscriptionPayment.findFirst({

@@ -6,8 +6,11 @@ import { roomLimit } from '@/modules/billing/plans';
 import type { TenantTx } from '@/server/db/tenant';
 
 export class RoomLimitError extends Error {
-  constructor(public readonly limit: number) {
-    super(`Seu plano permite até ${limit} quartos. Troque de plano para cadastrar mais.`);
+  constructor(
+    public readonly limit: number,
+    message = `Seu plano permite até ${limit} quartos. Troque de plano para cadastrar mais.`,
+  ) {
+    super(message);
     this.name = 'RoomLimitError';
   }
 }

@@ -97,6 +97,15 @@ async function twoCharges(tag: string) {
     { plan: 'HOTEL', billingCycle: 'YEARLY' },
     deps(),
   );
+  // A ordenação das cobranças deve ser estrita, independentemente da resolução do relógio.
+  await owner.query(`update subscription_payment set created_at = $2 where id = $1`, [
+    old.id,
+    new Date(NOW.getTime() - 1000),
+  ]);
+  await owner.query(`update subscription_payment set created_at = $2 where id = $1`, [
+    fresh.id,
+    NOW,
+  ]);
   const rows = await rowsOf(h.tenantId);
   return {
     ...h,
@@ -158,18 +167,48 @@ describe('aprovação de cobrança cancelada e concorrência', () => {
 
   it('Pix antigo pago antes do novo: não troca o plano pelo antigo', async () => {
     const h = await twoCharges('late-first');
+    await owner.query(
+      `update subscription set plan = 'HOTEL', billing_cycle = 'YEARLY' where tenant_id = $1`,
+      [h.tenantId],
+    );
+    expect(await subscriptionOf(h.tenantId)).toMatchObject({
+      plan: 'HOTEL',
+      billing_cycle: 'YEARLY',
+    });
     mp.approve(h.oldMp);
     expect(await syncSubscriptionPayment(h.tenantId, h.oldId, deps())).toBe('APPROVED');
     // Ainda há uma cobrança mais nova (PENDING): o plano escolhido nela não regride.
     expect(await subscriptionOf(h.tenantId)).toMatchObject({
-      plan: 'POUSADA',
-      billing_cycle: 'MONTHLY',
+      plan: 'HOTEL',
+      billing_cycle: 'YEARLY',
     });
     const { rows } = await owner.query(
-      `select id from audit_log where tenant_id = $1 and action = 'subscription.late_payment'`,
+      `select metadata from audit_log where tenant_id = $1 and action = 'subscription.late_payment'`,
       [h.tenantId],
     );
     expect(rows).toHaveLength(1);
+    expect(rows[0]!.metadata).toMatchObject({ alert: true, planApplied: false });
+  });
+
+  it('credita o mês no calendário do hotel perto da virada UTC', async () => {
+    const h = await hotel('fuso');
+    const trialEnd = new Date('2034-03-01T01:00:00Z');
+    await owner.query(
+      `update tenant set timezone = 'America/Sao_Paulo', trial_ends_at = $2 where id = $1`,
+      [h.tenantId, trialEnd],
+    );
+    const charge = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(),
+    );
+    await withTenant(h.tenantId, (tx) =>
+      approveSubscriptionPayment(tx, h.tenantId, charge.id, new Date('2034-02-25T12:00:00Z')),
+    );
+    expect((await subscriptionOf(h.tenantId)).current_period_end).toEqual(
+      new Date('2034-03-29T01:00:00Z'),
+    );
   });
 
   it('duas aprovações simultâneas de cobranças diferentes creditam os dois períodos', async () => {

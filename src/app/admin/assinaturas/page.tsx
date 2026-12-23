@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
@@ -23,15 +25,21 @@ const STATUS_LABEL: Record<TenantStatus, string> = {
   SUSPENDED: 'Suspenso',
 };
 
-const DATE = new Intl.DateTimeFormat('pt-BR', {
-  timeZone: 'America/Sao_Paulo',
-  day: '2-digit',
-  month: '2-digit',
-  year: 'numeric',
-});
+const ALERT_LABEL: Record<string, string> = {
+  'subscription.late_payment': 'Pix pago após o encerramento',
+  'subscription.amount_mismatch': 'Divergência de valor',
+  'subscription.reference_mismatch': 'Divergência de referência',
+};
 
-function day(date: Date | null): string {
-  return date ? DATE.format(date) : '—';
+function day(date: Date | null, timezone: string): string {
+  return date
+    ? new Intl.DateTimeFormat('pt-BR', {
+        timeZone: timezone,
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      }).format(date)
+    : '—';
 }
 
 /**
@@ -55,7 +63,7 @@ export default async function AdminSubscriptionsPage() {
         <p className="text-sm font-medium text-muted-foreground">Phzm Hotel · Administração</p>
         <h1 className="font-heading text-4xl font-semibold tracking-tight">Assinaturas</h1>
         <p className="text-base text-muted-foreground">
-          {rows.length === 1 ? '1 hotel' : `${rows.length} hotéis`}. Datas no horário de Brasília.
+          {rows.length === 1 ? '1 hotel' : `${rows.length} hotéis`}. Datas no fuso de cada hotel.
         </p>
       </header>
 
@@ -73,7 +81,9 @@ export default async function AdminSubscriptionsPage() {
                   <h2 id={`hotel-${row.tenantId}`} className="text-xl font-semibold break-words">
                     {row.name}
                   </h2>
-                  <p className="text-sm break-all text-muted-foreground">/{row.slug}</p>
+                  <p className="text-sm break-all text-muted-foreground">
+                    /{row.slug} · {row.timezone}
+                  </p>
                 </div>
 
                 <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
@@ -90,11 +100,11 @@ export default async function AdminSubscriptionsPage() {
                   </div>
                   <div>
                     <dt className="text-muted-foreground">Fim do teste</dt>
-                    <dd className="font-medium">{day(row.trialEndsAt)}</dd>
+                    <dd className="font-medium">{day(row.trialEndsAt, row.timezone)}</dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">Fim do período pago</dt>
-                    <dd className="font-medium">{day(row.currentPeriodEnd)}</dd>
+                    <dd className="font-medium">{day(row.currentPeriodEnd, row.timezone)}</dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">Quartos ativos</dt>
@@ -105,16 +115,33 @@ export default async function AdminSubscriptionsPage() {
                     <dd className="font-medium">
                       {row.pendingAmount === null
                         ? 'Nenhuma'
-                        : `${formatBRL(row.pendingAmount)} desde ${day(row.pendingCreatedAt)}`}
+                        : `${formatBRL(row.pendingAmount)} desde ${day(row.pendingCreatedAt, row.timezone)}`}
                     </dd>
                   </div>
                 </dl>
+
+                {row.alertCount > 0 && (
+                  <section className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+                    <h3 className="font-semibold">Alertas de cobrança (últimos 30 dias)</h3>
+                    <p>
+                      {row.alertCount} {row.alertCount === 1 ? 'ocorrência' : 'ocorrências'}.
+                      {row.lastAlertAction && (
+                        <>
+                          {' '}
+                          Último alerta: {ALERT_LABEL[row.lastAlertAction]} em{' '}
+                          {day(row.lastAlertAt, row.timezone)}.
+                        </>
+                      )}
+                    </p>
+                  </section>
+                )}
 
                 <div className="grid gap-6 border-t pt-5 lg:grid-cols-2">
                   <ManualPaymentForm
                     tenantId={row.tenantId}
                     hotelName={row.name}
                     plan={row.plan}
+                    initialIdempotencyKey={randomUUID()}
                     suggestedAmount={centsToInput(
                       chargeAmount(row.plan, 'MONTHLY', row.founderDiscount),
                     )}

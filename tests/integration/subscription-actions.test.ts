@@ -130,6 +130,23 @@ describe('actions da assinatura', () => {
     expect((result as { error: string }).error).toContain('CPF ou CNPJ');
   });
 
+  it('informa que falta o usuário responsável se ele sumir após a autorização', async () => {
+    const h = await hotel('owner-missing');
+    requestHeaders = h.ownerHeaders;
+    const user = vi.spyOn(db.user, 'findUnique').mockResolvedValueOnce(null);
+    try {
+      expect(
+        await createSubscriptionChargeAction(h.slug, { plan: 'POUSADA', billingCycle: 'MONTHLY' }),
+      ).toMatchObject({
+        ok: false,
+        error: 'Não encontramos o usuário responsável pela cobrança. Entre novamente na sua conta.',
+      });
+    } finally {
+      user.mockRestore();
+    }
+    expect(mp.callsTo('createPix')).toHaveLength(0);
+  });
+
   it('documento inválido é recusado; o válido é salvo sem devolver os números', async () => {
     const h = await hotel('doc');
     requestHeaders = h.ownerHeaders;

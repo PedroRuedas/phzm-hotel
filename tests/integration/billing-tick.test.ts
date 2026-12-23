@@ -112,6 +112,25 @@ describe('runBillingTick', () => {
     expect(audits.every((a) => a.actor === null)).toBe(true);
   });
 
+  it('a virada de status acompanha a meia-noite local em UTC-4 e UTC-5', async () => {
+    const a = await tenant();
+    const b = await tenant();
+    await owner.query(`update tenant set timezone = 'America/Manaus' where id = $1`, [a]);
+    await owner.query(`update tenant set timezone = 'America/Rio_Branco' where id = $1`, [b]);
+    const scoped = only(a, b);
+    const tick = (hour: string) =>
+      runBillingTick({ now: () => new Date(`2034-01-17T${hour}:15:00Z`) }, scoped);
+    await tick('03');
+    expect(await statusOf(a)).toBe('PAST_DUE');
+    expect(await statusOf(b)).toBe('PAST_DUE');
+    expect(await tick('04')).toEqual({ changed: 1, expired: 0 });
+    expect(await statusOf(a)).toBe('RESTRICTED');
+    expect(await statusOf(b)).toBe('PAST_DUE');
+    expect(await tick('05')).toEqual({ changed: 1, expired: 0 });
+    expect(await statusOf(b)).toBe('RESTRICTED');
+    expect(await tick('06')).toEqual({ changed: 0, expired: 0 });
+  });
+
   it('recalcula das datas: período pago em vigor volta a ACTIVE (D8)', async () => {
     const id = await tenant();
     await owner.query(`update tenant set status = 'SUSPENDED' where id = $1`, [id]);
