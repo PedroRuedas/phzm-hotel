@@ -10,7 +10,8 @@ import { PLANS, type BillingCycle, type PlanKey } from './plans';
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
 /** O cartão é cobrado 3 dias antes do vencimento (o dia do vencimento já é atraso). */
-const START_BEFORE_DUE_MS = 3 * DAY;
+export const CARD_LEAD_DAYS = 3;
+const START_BEFORE_DUE_MS = CARD_LEAD_DAYS * DAY;
 /** Sem tempo até o vencimento − 3 dias, a primeira cobrança sai logo. */
 const START_SOON_MS = 10 * MIN;
 /** Um `PENDING` igual é reaproveitado por 24 h. */

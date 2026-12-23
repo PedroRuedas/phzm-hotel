@@ -498,7 +498,14 @@ async function creditCardPayment(
 
   const row = await tx.cardPreapproval.findFirst({
     where: { id: cardId, tenantId },
-    select: { id: true, status: true, cardPlan: true, cardCycle: true, cardAmount: true },
+    select: {
+      id: true,
+      status: true,
+      cardPlan: true,
+      cardCycle: true,
+      cardAmount: true,
+      startDate: true,
+    },
   });
   if (!row) return 'IGNORED';
   const subscription = await tx.subscription.findUnique({
@@ -534,6 +541,8 @@ async function creditCardPayment(
       createdAt: created.created_at,
     },
     now,
+    // O MP repete o dia do `start_date`: o fim do período fica 3 dias depois da próxima cobrança.
+    { cardAnchor: row.startDate },
   );
 
   // 4. O dinheiro entrou: credita mesmo com valor diferente, e avisa.

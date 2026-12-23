@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { todayIn } from '@/lib/dates';
-import { addCalendarMonths } from '@/modules/billing/subscription-sync';
+import { addCalendarMonths, cardAnchoredPeriodEnd } from '@/modules/billing/subscription-sync';
 
 describe('addCalendarMonths', () => {
   it.each([
@@ -41,5 +41,59 @@ describe('addCalendarMonths', () => {
     expect(addCalendarMonths(new Date('2036-02-29T12:00:00Z'), 12)).toEqual(
       new Date('2037-02-28T12:00:00Z'),
     );
+  });
+});
+
+describe('cardAnchoredPeriodEnd', () => {
+  const SP = 'America/Sao_Paulo';
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it('vencimento 31/01 (cobra dia 28): fevereiro e março terminam 3 dias depois da cobrança', () => {
+    const anchor = new Date('2035-01-28T15:00:00.000Z');
+    // Teste até 31/01: o calendário daria 28/02; o MP cobra 28/02, então vai a 03/03.
+    const feb = cardAnchoredPeriodEnd(
+      addCalendarMonths(new Date('2035-01-31T15:00:00.000Z'), 1, SP),
+      anchor,
+      SP,
+    );
+    expect(feb).toEqual(new Date('2035-03-03T15:00:00.000Z'));
+    // De 03/03, o calendário daria 03/04; o MP cobra 28/03, então volta a 31/03.
+    expect(cardAnchoredPeriodEnd(addCalendarMonths(feb, 1, SP), anchor, SP)).toEqual(
+      new Date('2035-03-31T15:00:00.000Z'),
+    );
+  });
+
+  it('dia da recorrência 31 em mês de 30 dias: limitado ao fim do mês, mais 3 dias', () => {
+    const anchor = new Date('2035-03-31T15:00:00.000Z');
+    expect(cardAnchoredPeriodEnd(new Date('2035-05-03T15:00:00.000Z'), anchor, SP)).toEqual(
+      new Date('2035-05-03T15:00:00.000Z'),
+    );
+    expect(cardAnchoredPeriodEnd(new Date('2035-06-03T15:00:00.000Z'), anchor, SP)).toEqual(
+      new Date('2035-06-03T15:00:00.000Z'),
+    );
+  });
+
+  it('primeira cobrança logo (atraso): o período vai até 3 dias depois da próxima', () => {
+    const now = new Date('2035-05-10T15:00:00.000Z');
+    const anchor = new Date(now.getTime() + 10 * 60 * 1000);
+    expect(cardAnchoredPeriodEnd(addCalendarMonths(now, 1, SP), anchor, SP)).toEqual(
+      new Date(addCalendarMonths(anchor, 1, SP).getTime() + 3 * DAY),
+    );
+  });
+
+  it('anual: 3 dias depois da cobrança do ano seguinte', () => {
+    const anchor = new Date('2035-01-28T15:00:00.000Z');
+    expect(cardAnchoredPeriodEnd(new Date('2036-01-31T15:00:00.000Z'), anchor, SP)).toEqual(
+      new Date('2036-01-31T15:00:00.000Z'),
+    );
+  });
+
+  it('mantém a hora local através do horário de verão', () => {
+    const NY = 'America/New_York';
+    // 12h em Nova York: 17h UTC no inverno, 16h UTC no verão (a partir de 11/03/2035).
+    const anchor = new Date('2035-02-26T17:00:00.000Z');
+    const end = cardAnchoredPeriodEnd(new Date('2035-04-01T16:00:00.000Z'), anchor, NY);
+    expect(end).toEqual(new Date('2035-03-29T16:00:00.000Z'));
+    expect(todayIn(NY, end)).toBe('2035-03-29');
   });
 });

@@ -20,6 +20,7 @@ import { MpError, type MpPayment } from '@/modules/payments/mp/client';
 import type { OwnerQuery } from '@/server/db/owner';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
+import { CARD_LEAD_DAYS } from './card-rules';
 import { enqueueBillingNotification, paidKey } from './notifications';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
 import { subscriptionState } from './state';
@@ -48,11 +49,16 @@ export function addCalendarMonths(date: Date, months: number, timeZone = 'UTC'):
   const day = Math.min(wall.getUTCDate(), lastDay);
   wall.setUTCDate(1);
   wall.setUTCFullYear(y, m, day);
+  return wallToInstant(wall.getTime(), timeZone);
+}
 
-  // Confere os offsets antes e depois do destino, inclusive nas transições de horário de verão.
-  // Horário repetido: usa a primeira ocorrência. Horário inexistente: prefere avançar
-  // pelo salto do fuso, preservando o dia civil quando possível.
-  const target = wall.getTime();
+/**
+ * O instante do relógio local `target` (representado em UTC) no fuso indicado. Confere os offsets
+ * antes e depois do destino, inclusive nas transições de horário de verão. Horário repetido: usa
+ * a primeira ocorrência. Horário inexistente: prefere avançar pelo salto do fuso, preservando o
+ * dia civil quando possível.
+ */
+function wallToInstant(target: number, timeZone: string): Date {
   const dayMs = 24 * 60 * 60 * 1000;
   const candidates = [target - dayMs, target + dayMs]
     .map((sample) => target - zoneOffsetMs(timeZone, sample))
@@ -67,6 +73,48 @@ export function addCalendarMonths(date: Date, months: number, timeZone = 'UTC'):
     return Math.floor(local / dayMs) === Math.floor(target / dayMs);
   });
   return new Date(sameDay ?? candidates[0]!);
+}
+
+/** Soma dias civis no fuso indicado, mantendo a hora local. */
+function addLocalDays(date: Date, days: number, timeZone: string): Date {
+  const instant = date.getTime();
+  const wall = instant + zoneOffsetMs(timeZone, instant);
+  return wallToInstant(wall + days * 24 * 60 * 60 * 1000, timeZone);
+}
+
+/** Ano e mês locais como um número de meses, para contar meses entre duas datas. */
+function localMonthIndex(date: Date, timeZone: string): number {
+  const wall = new Date(date.getTime() + zoneOffsetMs(timeZone, date.getTime()));
+  return wall.getUTCFullYear() * 12 + wall.getUTCMonth();
+}
+
+/**
+ * Fim do período pago por uma cobrança do cartão (spec 6B §5.1, `start_date`). O MP repete todo
+ * mês (ou ano) o dia do `start_date` do preapproval, limitado ao tamanho do mês; o período tem de
+ * acabar `CARD_LEAD_DAYS` dias depois da cobrança seguinte, para ela cair antes do vencimento.
+ * Somar meses ao fim já ajustado não garante isso (31/01 → 28/02 → 28/03: a cobrança do dia 28
+ * cai no próprio vencimento a partir de março), então o fim é ancorado no `start_date`:
+ * entre "dia da recorrência + 3 dias" dos meses em volta de `naturalEnd` (o fim pelo calendário),
+ * o mais próximo dele. Ancorado no `start_date`, o erro não acumula: 12 cobranças pagam 12 meses.
+ * Contas no fuso do hotel, como `addCalendarMonths`.
+ */
+export function cardAnchoredPeriodEnd(naturalEnd: Date, anchor: Date, timeZone: string): Date {
+  const months = localMonthIndex(naturalEnd, timeZone) - localMonthIndex(anchor, timeZone);
+  let best: Date | null = null;
+  let bestDistance = Infinity;
+  for (const n of [months - 1, months, months + 1]) {
+    const candidate = addLocalDays(
+      addCalendarMonths(anchor, n, timeZone),
+      CARD_LEAD_DAYS,
+      timeZone,
+    );
+    const distance = Math.abs(candidate.getTime() - naturalEnd.getTime());
+    if (distance < bestDistance || (distance === bestDistance && candidate > best!)) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best!;
 }
 
 /**
@@ -123,7 +171,9 @@ export type CreditResult = {
  * `APPROVED`; o cartão insere a linha já `APPROVED`).
  *
  * Período: no `TRIAL` começa no maior entre `now` e o fim do teste (D7); nos outros estados, no
- * maior entre `now` e o fim do período pago. Termina 1 mês ou 1 ano depois, no calendário. Plano
+ * maior entre `now` e o fim do período pago. Termina 1 mês ou 1 ano depois, no calendário; no
+ * cartão (`opts.cardAnchor` = `start_date` do preapproval), no fim ancorado no dia em que o MP
+ * cobra (`cardAnchoredPeriodEnd`). Plano
  * e ciclo só são gravados quando não há cobrança mais nova: pagar um QR antigo não faz o plano
  * regredir. Grava o `PAYMENT_CONFIRMED` na outbox e, se o status mudou, `recordStatusChange`.
  */
@@ -132,6 +182,7 @@ export async function creditSubscriptionPeriod(
   tenantId: string,
   payment: CreditablePayment,
   now: Date,
+  opts: { cardAnchor?: Date } = {},
 ): Promise<CreditResult> {
   const tenant = await tx.tenant.findUniqueOrThrow({
     where: { id: tenantId },
@@ -156,11 +207,15 @@ export async function creditSubscriptionPeriod(
     tenant.status === 'TRIAL'
       ? later(now, tenant.trialEndsAt)
       : later(now, subscription?.currentPeriodEnd ?? now);
-  const periodEnd = addCalendarMonths(
+  const naturalEnd = addCalendarMonths(
     periodStart,
     billingCycle === 'YEARLY' ? 12 : 1,
     tenant.timezone,
   );
+  // Cartão: o fim acompanha o dia em que o MP cobra. Pix e confirmação manual: pelo calendário.
+  const periodEnd = opts.cardAnchor
+    ? cardAnchoredPeriodEnd(naturalEnd, opts.cardAnchor, tenant.timezone)
+    : naturalEnd;
 
   await tx.subscriptionPayment.updateMany({
     where: { id: payment.id, tenantId },

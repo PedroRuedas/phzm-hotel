@@ -19,6 +19,7 @@ import {
 import { FAKE_PLATFORM_TOKEN, type PlatformMp } from '@/modules/billing/platform-mp';
 import { createSubscriptionCharge, saveBillingDocument } from '@/modules/billing/subscription';
 import { addCalendarMonths, syncSubscriptionPayment } from '@/modules/billing/subscription-sync';
+import { diffDays, todayIn } from '@/lib/dates';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
@@ -652,6 +653,75 @@ describe('syncAuthorizedPayment', () => {
     expect(await cardPayments(a.tenantId)).toHaveLength(0);
     expect(await cardPayments(b.tenantId)).toHaveLength(0);
   });
+});
+
+describe('folga do cartão ao longo do ano (spec §5.1, start_date)', () => {
+  const TZ = 'America/Sao_Paulo';
+
+  /** O dia em que o MP cobra no mês `k`: o dia do start_date, limitado ao tamanho do mês. */
+  function mpChargeDate(start: Date, k: number): Date {
+    const y = start.getUTCFullYear();
+    const m = start.getUTCMonth() + k;
+    const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    return new Date(
+      Date.UTC(
+        y,
+        m,
+        Math.min(start.getUTCDate(), lastDay),
+        start.getUTCHours(),
+        start.getUTCMinutes(),
+      ),
+    );
+  }
+
+  // Meio-dia no fuso do hotel (15h UTC): o dia civil é o mesmo em UTC e no hotel.
+  it.each([
+    ['31/01', '2034-01-31T15:00:00.000Z', '2035-01-31'],
+    ['30/04', '2034-04-30T15:00:00.000Z', '2035-04-30'],
+    ['29/01', '2034-01-29T15:00:00.000Z', '2035-01-29'],
+    ['01/03', '2034-03-01T15:00:00.000Z', '2035-03-01'],
+    ['03/03', '2034-03-03T15:00:00.000Z', '2035-03-03'],
+  ])(
+    'vencimento %s: 12 cobranças mensais, a folga fica entre 2 e 4 dias',
+    async (_label, due, endAfterYear) => {
+      const dueAt = new Date(due);
+      const h = await hotel(`gap${dueAt.getUTCDate()}${dueAt.getUTCMonth()}`);
+      await owner.query(`update tenant set trial_ends_at = $2 where id = $1`, [h.tenantId, dueAt]);
+      const before = new Date(dueAt.getTime() - 10 * DAY);
+      await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps(before));
+      const row = (await cardRows(h.tenantId))[0]!;
+      mp.fakeAuthorizePreapproval(row.preapproval_id);
+      await syncCardSubscription(h.tenantId, row.preapproval_id, deps(before));
+      const { rows } = await owner.query<{ start_date: Date }>(
+        `select start_date from card_preapproval where id = $1`,
+        [row.id],
+      );
+      const start = rows[0]!.start_date;
+      expect(start).toEqual(new Date(dueAt.getTime() - 3 * DAY));
+
+      // A folga: do dia em que o MP cobra até o vencimento que essa cobrança precisa evitar.
+      const gaps: number[] = [];
+      let paidUntil = dueAt;
+      for (let k = 0; k < 12; k += 1) {
+        const chargedAt = mpChargeDate(start, k);
+        gaps.push(diffDays(todayIn(TZ, chargedAt), todayIn(TZ, paidUntil)));
+        const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+        await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps(chargedAt))).resolves.toBe(
+          'APPROVED',
+        );
+        const sub = await subscriptionOf(h.tenantId);
+        expect(sub.status).toBe('ACTIVE');
+        paidUntil = sub.current_period_end!;
+      }
+      expect(
+        gaps.every((gap) => gap >= 2 && gap <= 4),
+        `folgas: ${gaps.join(', ')}`,
+      ).toBe(true);
+      // 12 cobranças pagam 12 meses: o hotel não ganha nem perde dias no ano.
+      const end = (await subscriptionOf(h.tenantId)).current_period_end!;
+      expect(todayIn(TZ, end)).toBe(endAfterYear);
+    },
+  );
 });
 
 describe('syncCardPaymentReversal', () => {

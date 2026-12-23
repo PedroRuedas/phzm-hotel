@@ -216,8 +216,17 @@ si só lê; nada grava durante a renderização.
 data já passou. Motivo: `subscriptionState` conta o dia do vencimento como dia 1 de atraso. Cobrando
 3 dias antes, o cartão passa (ou falha e o MP retenta) antes de o hotel virar `PAST_DUE`, e o Pix e
 o e-mail de atraso não aparecem a cada renovação. O hotel não perde dias: o período de cada cobrança
-começa em `later(now, currentPeriodEnd)` (D7 da 6A). Nas cobranças seguintes o MP repete o dia, que
-continua uns 3 dias antes do fim do período.
+começa em `later(now, currentPeriodEnd)` (D7 da 6A). Nas cobranças seguintes o MP repete o dia do
+`start_date` (limitado ao tamanho do mês 🟡, a confirmar no sandbox). Para a folga continuar em 3
+dias todo mês, o fim do período pago por uma cobrança do cartão não é "início + 1 mês" (31/01 →
+28/02 → 28/03 faria a cobrança do dia 28 cair no próprio vencimento a partir de março): é ancorado
+no `start_date` (`cardAnchoredPeriodEnd`). Entre "dia da recorrência + 3 dias" dos meses em volta
+do fim pelo calendário, fica o mais próximo dele, no fuso do hotel. Vale para qualquer vencimento
+(29, 30, 31 e os dias 1 a 3, cujo `start_date` cai no mês anterior) e para o anual. Consequências:
+12 cobranças pagam 12 meses, sem erro acumulado; a primeira cobrança "agora + 10 min" de um hotel
+em atraso paga até 3 dias depois da próxima (1 mês e 3 dias); uma cobrança que passa depois do
+vencimento (`recycling` longo) cobre também os dias de atraso, porque o fim volta ao dia ancorado.
+O Pix e a confirmação manual continuam pelo calendário.
 
 **Pix e confirmação manual com cartão 🟡.**
 - Com cartão `AUTHORIZED`, o botão "Gerar Pix" some e a página diz "Cobrança automática no cartão.
