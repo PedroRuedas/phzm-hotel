@@ -136,6 +136,27 @@ describe('isolamento de tenant (RLS forçado)', () => {
     expect(none[0]?.id).toBeNull();
   });
 
+  it('tenant_lookup_by_slug resolves id and status without granting table access', async () => {
+    await owner.query("update tenant set status = 'SUSPENDED' where id = $1", [A.id]);
+    try {
+      const found =
+        await appClient.$queryRaw`select * from public.tenant_lookup_by_slug(${A.slug})`;
+      expect(found).toEqual([{ id: A.id, status: 'SUSPENDED' }]);
+      const none =
+        await appClient.$queryRaw`select * from public.tenant_lookup_by_slug(${'nao-existe'})`;
+      expect(none).toEqual([]);
+      expect(await appClient.tenant.count()).toBe(0);
+      const { rows } = await owner.query(
+        `select 1 from pg_proc p cross join lateral aclexplode(p.proacl) a
+          where p.oid = 'public.tenant_lookup_by_slug(text)'::regprocedure
+            and a.grantee = 0 and a.privilege_type = 'EXECUTE'`,
+      );
+      expect(rows).toEqual([]);
+    } finally {
+      await owner.query("update tenant set status = 'TRIAL' where id = $1", [A.id]);
+    }
+  });
+
   it('force RLS is on', async () => {
     const { rows } = await owner.query<{ relforcerowsecurity: boolean }>(
       `select relforcerowsecurity from pg_class where relname in ('tenant','audit_log') and relkind = 'r'`,

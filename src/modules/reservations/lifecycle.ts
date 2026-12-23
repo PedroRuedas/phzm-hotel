@@ -14,6 +14,7 @@ import type { ReservationStatus } from '@/generated/prisma/enums';
 import { addDays, fromDbDate, todayIn, type LocalDate } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 import { recordAudit } from '@/modules/audit/audit';
+import { assertCanSettleReservation } from '@/modules/billing/gates';
 import { markRoomsDirty } from '@/modules/housekeeping/status';
 import { getSettings } from '@/modules/settings/settings';
 import { ForbiddenError } from '@/server/auth/errors';
@@ -351,6 +352,7 @@ export async function checkOut(
   return mapped(() =>
     withTenant(tenantId, async (tx) => {
       const { locked, stays, facts } = await lockedFacts(tx, tenantId, reservationId, now);
+      await assertCanSettleReservation(tx, tenantId, locked.status);
       const { today } = facts;
       const cut = stays.filter((s) => today < s.checkOut);
       const removedAmount = chargeUnusedNights

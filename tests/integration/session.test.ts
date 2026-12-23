@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { SubscriptionSuspendedError } from '@/modules/billing/gates';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@/server/auth/errors';
@@ -88,6 +89,7 @@ describe('requireMembership', () => {
       userId: fd.userId,
       tenantId: a.tenantId,
       role: 'front_desk',
+      tenantStatus: 'TRIAL',
     });
   });
 
@@ -97,7 +99,27 @@ describe('requireMembership', () => {
       userId: a.userId,
       tenantId: a.tenantId,
       role: 'owner',
+      tenantStatus: 'TRIAL',
     });
+  });
+
+  it('reads the current tenant status and checks permissions before suspension', async () => {
+    const a = await hotel('ms-suspended');
+    const fd = await newUser('ms-suspended-fd', a.tenantId, 'front_desk');
+    await owner.query("update tenant set status = 'SUSPENDED' where id = $1", [a.tenantId]);
+    await expect(requireMembership(a.headers, a.slug)).resolves.toMatchObject({
+      tenantId: a.tenantId,
+      tenantStatus: 'SUSPENDED',
+    });
+    await expect(requireMembership(a.headers, a.slug, 'settings.manage')).rejects.toBeInstanceOf(
+      SubscriptionSuspendedError,
+    );
+    await expect(requireMembership(fd.headers, a.slug, 'settings.manage')).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    await expect(
+      requireMembership(a.headers, a.slug, 'settings.manage', { allowWhenSuspended: true }),
+    ).resolves.toMatchObject({ tenantStatus: 'SUSPENDED' });
   });
 
   it('unknown slug → NotFoundError', async () => {

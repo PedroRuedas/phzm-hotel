@@ -23,6 +23,7 @@ import { createDeskReservation } from '@/modules/reservations/desk';
 import { getReservationFolio } from '@/modules/reservations/folio';
 import { checkIn, checkOut } from '@/modules/reservations/lifecycle';
 import { recordDeskPayment } from '@/modules/reservations/payments';
+import { refundCredit } from '@/modules/reservations/refunds';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
 
@@ -253,7 +254,7 @@ describe('hotel SUSPENDED', () => {
     expect(rows[0]!.n).toBe(2);
   });
 
-  it('o check-out da reserva hospedada funciona, e a ficha da reserva segue legível', async () => {
+  it('o hóspede hospedado pode consumir, estornar, pagar, receber crédito e fazer check-out', async () => {
     const h = await hotel('susp-out');
     const { reservationId, code } = await checkedIn(h);
     await setStatus(h, 'SUSPENDED');
@@ -265,14 +266,98 @@ describe('hotel SUSPENDED', () => {
       quantity: 1,
       unitPrice: 1200,
     });
-    await recordDeskPayment(h.headers, h.slug, {
+    const extra = await addFolioItem(h.headers, h.slug, {
       reservationId,
-      method: 'CASH',
-      kind: 'BALANCE',
-      amount: 2 * NIGHTLY + 1200,
+      description: 'Jantar',
+      quantity: 1,
+      unitPrice: 3000,
     });
+    await voidFolioItem(h.headers, h.slug, { itemId: extra.itemId, reason: 'Lançado errado' });
+    await expect(
+      recordDeskPayment(h.headers, h.slug, {
+        reservationId,
+        method: 'CASH',
+        kind: 'BALANCE',
+        amount: 2 * NIGHTLY + 1200 + 500,
+      }),
+    ).resolves.toMatchObject({ overpaid: true });
+    await expect(
+      refundCredit(h.headers, h.slug, {
+        reservationId,
+        amount: 500,
+        method: 'CASH',
+      }),
+    ).resolves.toHaveProperty('paymentId');
     await checkOut(h.headers, h.slug, { reservationId }, { now: () => DEPARTURE });
     expect(await reservationStatus(reservationId)).toBe('CHECKED_OUT');
+
+    await expect(
+      recordDeskPayment(h.headers, h.slug, {
+        reservationId,
+        method: 'CASH',
+        kind: 'BALANCE',
+        amount: 100,
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(
+      refundCredit(h.headers, h.slug, {
+        reservationId,
+        amount: 100,
+        method: 'CASH',
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+  });
+
+  it('reserva confirmada continua legível, mas todas as escritas de acerto são recusadas', async () => {
+    const h = await hotel('susp-confirmed');
+    const { reservationId, code } = await createDeskReservation(
+      h.headers,
+      h.slug,
+      deskInput(h, h.roomIds[0]!),
+    );
+    const charge = { reservationId, description: 'Água', quantity: 1, unitPrice: 1200 };
+    const { itemId } = await addFolioItem(h.headers, h.slug, charge);
+    await setStatus(h, 'SUSPENDED');
+
+    await expect(getReservationFolio(h.headers, h.slug, code)).resolves.toBeTruthy();
+    await expect(addFolioItem(h.headers, h.slug, charge)).rejects.toBeInstanceOf(
+      SubscriptionSuspendedError,
+    );
+    await expect(
+      voidFolioItem(h.headers, h.slug, {
+        itemId,
+        reason: 'Lançado errado',
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(
+      recordDeskPayment(h.headers, h.slug, {
+        reservationId,
+        method: 'CASH',
+        kind: 'BALANCE',
+        amount: 100,
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(
+      refundCredit(h.headers, h.slug, {
+        reservationId,
+        amount: 100,
+        method: 'CASH',
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(
+      checkOut(h.headers, h.slug, { reservationId }, { now: () => DEPARTURE }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+
+    const items = await owner.query(
+      'select id, voided_at from folio_item where reservation_id = $1',
+      [reservationId],
+    );
+    expect(items.rows).toEqual([{ id: itemId, voided_at: null }]);
+    const payments = await owner.query('select id from payment where reservation_id = $1', [
+      reservationId,
+    ]);
+    expect(payments.rowCount).toBe(0);
+    expect(await reservationStatus(reservationId)).toBe('CONFIRMED');
   });
 
   it('createSubscriptionCharge (billing.manage) funciona para o Dono reativar', async () => {
