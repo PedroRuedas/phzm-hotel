@@ -340,6 +340,18 @@ Na ordem, sem pular. Até o passo 4 o cartão fica desligado e a página "Assina
 - Estornar uma cobrança de teste no painel e ver o webhook `payment` com `refunded` marcar a linha
   `CARD_MP` ("Estornado" no histórico).
 - Cancelar pela página e conferir `CANCELLED` no MP e no app.
+- **`next_payment_date`** (spec 6B §5.1, o fim do período usa a data do MP quando plausível):
+  1. criar o cartão com `start_date` "agora + 10 min" (hotel de teste em atraso) e só concluir o
+     checkout no dia seguinte ou depois: anotar quando e quanto o MP cobra, e o `next_payment_date`
+     do `GET /preapproval/{id}` logo depois da autorização. O MP cobra no `start_date` já passado ou
+     reancora no dia da autorização? A recorrência seguinte fica no dia do `start_date` ou no da
+     autorização?
+  2. depois de uma cobrança aprovada, consultar o preapproval em seguida e de novo 1 h depois:
+     quando o MP passa o `next_payment_date` para a recorrência seguinte (antes do webhook da
+     cobrança, junto ou mais tarde)? Conferir `card_preapproval.next_payment_at` e o fim do período
+     (`subscription.current_period_end` ≥ `next_payment_at` + 3 dias).
+  3. numa cobrança recusada (titular `OTHE`), anotar o `next_payment_date` durante o `recycling` e o
+     que a página mostra ("O Mercado Pago está tentando cobrar de novo.").
 
 | Item do sandbox | Resultado |
 | --- | --- |
@@ -349,6 +361,8 @@ Na ordem, sem pular. Até o passo 4 o cartão fica desligado e a página "Assina
 | O `x-signature` de `subscription_preapproval` usa o id em minúsculas? | |
 | O `payer_email` precisa ser o da conta MP do pagador? O que acontece quando difere? | |
 | O estorno de teste chegou como `payment` `refunded` na linha `CARD_MP`? | |
+| Com `start_date` já passado na autorização, o MP cobra quando e reancora a recorrência? | |
+| Quando o `next_payment_date` muda depois de uma cobrança aprovada (e durante o `recycling`)? | |
 | Data do teste e quem fez | |
 
 Se o `payer_email` não precisar bater com a conta, o campo da ativação pode sair num PR seguinte.

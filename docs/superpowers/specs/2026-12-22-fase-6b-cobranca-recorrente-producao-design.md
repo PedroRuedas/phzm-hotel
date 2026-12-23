@@ -223,8 +223,24 @@ do cartão (`cardPeriodEnd`), em datas civis no fuso do hotel (a hora em que o M
 - **base**: como no Pix, o maior entre agora e o vencimento (em atraso, conta de agora);
 - **calendário**: base + 1 mês (ou + 1 ano no anual), como no Pix;
 - **próxima recorrência**: a primeira data de cobrança do MP depois do dia seguinte ao da
-  aprovação (um dia de tolerância, ver abaixo); **ancorado** = essa data + 3 dias;
+  aprovação (um dia de tolerância, ver abaixo), calculada do `start_date` gravado; e o
+  `next_payment_date` do MP (gravado em `card_preapproval.next_payment_at`), quando **plausível**;
+  **ancorado** = a mais tarde das duas + 3 dias;
 - **fim** = o mais tarde entre calendário e ancorado, na hora do vencimento.
+
+**O MP é a fonte da data quando plausível 🟡.** Se o MP reancorar as recorrências no dia em que o
+Dono autoriza um `PENDING` (criado em 10/03 com `start_date` 10/03 14:10, autorizado em 15/03: o MP
+cobra em 15/03 e depois todo dia 15), a recorrência calculada do `start_date` (10/04) erra, e o
+vencimento cairia no dia da cobrança (15/04) todo mês. Por isso todo sync, varredura ou webhook que lê
+o preapproval (`syncCardSubscription`) grava o `next_payment_date` em `next_payment_at`, e o crédito
+de uma cobrança aprovada lê o preapproval uma vez (se falhar, segue com o valor gravado, ou sem ele).
+O dado do MP é plausível quando a data civil dele (no fuso do hotel) é estritamente maior que a da
+aprovação (um valor velho, ainda o da cobrança que está sendo paga, não conta) e no máximo a data de
+aprovação + 1 ciclo + 7 dias (`cardMpNextPlausible`). Ele só pode **aumentar** o fim, nunca diminuir,
+e o presente fica limitado: como a base é sempre a aprovação ou depois, o calendário já dá pelo menos
+aprovação + 1 ciclo, então o dado do MP soma no máximo 7 + 3 = **10 dias** além do calendário
+(limite exato: hotel em atraso e MP dizendo aprovação + 1 ciclo + 7). No caso acima o fim vai a
+18/04 (15/04 + 3) e a cobrança de 15/04 encontra o hotel `ACTIVE`.
 
 O dia da aprovação é o do relógio de quem credita (webhook, varredura), não o `debit_date` da
 cobrança: ele nunca vem antes da cobrança real, enquanto o `debit_date` de uma cobrança retentada ou
@@ -248,8 +264,8 @@ O que o hotel ganha, em cada caso:
 - **Em atraso** (cobrança recusada e aprovada depois do vencimento numa retentativa, cartão
   cadastrado no atraso com "agora + 10 min", cobrança que passa no dia da recorrência às 06:00 depois
   de uma recusa): conta de agora, como o Pix; os dias de atraso não voltam. Se a próxima recorrência
-  estiver perto, o fim vai a ela + 3 dias (até 7 dias além de um mês), para a cobrança seguinte não
-  cair no vencimento.
+  estiver perto, o fim vai a ela + 3 dias (até 7 dias além de um mês; até 10 se for a data do MP),
+  para a cobrança seguinte não cair no vencimento.
 - **MP processa na véspera local** (hotel em Manaus ou Rio Branco, cobrança logo depois da
   meia-noite de Brasília): conta como a cobrança do dia seguinte; a seguinte continua pelo menos 3
   dias antes do vencimento.
@@ -257,17 +273,22 @@ O que o hotel ganha, em cada caso:
 Garantias com teste de propriedade (`tests/unit/subscription-calendar.test.ts`, âncoras em todo dia,
 mensal e anual, três fusos, aprovação a qualquer hora do dia da recorrência e até 6 h antes da
 meia-noite local dele): nunca menos que um ciclo a partir da base; no máximo 7 dias além dele (3 de
-folga, até 3 de fim de mês e 1 de tolerância); a cobrança seguinte do MP pelo menos 3 dias antes do
-novo vencimento, contando as datas no calendário do hotel. Se o MP contar o dia da recorrência em
+folga, até 3 de fim de mês e 1 de tolerância) pela recorrência calculada, e no máximo 10 com a data
+do MP (também com teste de propriedade, com a data do MP antes, dentro e além da faixa plausível); a
+cobrança seguinte do MP pelo menos 3 dias antes do novo vencimento, contando as datas no calendário
+do hotel. Se o MP contar o dia da recorrência em
 outro fuso (Brasília ou UTC) e o `start_date` cair perto da meia-noite, o dia dele pode ser o
 seguinte ao do hotel 🟡: a folga cai para 2 dias, mas a cobrança seguinte, a qualquer hora, ainda
 vem antes do vencimento (também com teste). O Pix e a confirmação manual continuam pelo calendário.
 
-**"Próxima cobrança" no painel.** É a recorrência do MP seguinte à última cobrança aprovada (a mesma
-que a regra acima usa), ou o `start_date` antes da primeira; se essa data já passou (cobrança
-recusada e o MP tentando de novo), a primeira recorrência de hoje em diante (`cardNextChargeAt`).
-Não é o fim do período − 3 dias: com Pix antecipado (folga de ~18 dias) ou mês curto, o vencimento
-fica além da próxima cobrança.
+**"Próxima cobrança" no painel** (`cardNextChargeAt`), nesta ordem: o `next_payment_at` do MP, se
+a data civil dele é de hoje em diante e depois do dia seguinte ao da última cobrança aprovada (um
+valor velho, ainda o da cobrança já paga, não conta); senão a recorrência seguinte à última
+cobrança aprovada (a mesma que a regra acima usa), ou o `start_date` antes da primeira, se é de
+hoje em diante; se ela já passou sem aprovação (recusa ou `recycling`), "O Mercado Pago está
+tentando cobrar de novo." em vez de uma data do ciclo seguinte, até o dia da recorrência seguinte
+(nesse dia, ela). Não é o fim do período − 3 dias: com Pix antecipado (folga de ~18 dias) ou mês
+curto, o vencimento fica além da próxima cobrança.
 
 **Pix e confirmação manual com cartão 🟡.**
 - Com cartão `AUTHORIZED`, o botão "Gerar Pix" some e a página diz "Cobrança automática no cartão.
@@ -791,6 +812,8 @@ o valor novo não é usado pela própria migração.
     `card_amount_pending int` (anulável, só durante a troca de plano);
   - `start_date timestamptz` (o enviado ao MP, para a regra de reaproveitar e de cancelar o
     `PENDING` velho);
+  - `next_payment_at timestamptz` (anulável): o `next_payment_date` do MP na última leitura do
+    preapproval (§5.1, fim do período e "Próxima cobrança");
   - `init_point text` (só enquanto `PENDING`; apagado ao autorizar ou cancelar);
   - `created_at`, `authorized_at`, `cancelled_at` (timestamptz);
   - índice `(status)` para a varredura.
@@ -842,7 +865,8 @@ o valor novo não é usado pela própria migração.
 
 **Página "Assinatura"** (`subscription-panel.tsx`, mobile primeiro). `SubscriptionView` ganha
 `card: { available: boolean; status: CardSubscriptionStatus | null; amount; cycle; plan;
-nextChargeAt: Date | null; initPoint: string | null; canManage: boolean } | null`, filtrado por
+nextChargeAt: Date | null; nextChargeRetrying: boolean; initPoint: string | null; canManage: boolean }
+| null`, filtrado por
 papel 🟡:
 - Dono (`billing.manage`): tudo, com `initPoint` e ações;
 - Gerente: estado, valor e data, `initPoint` nulo e `canManage` falso;
@@ -854,8 +878,9 @@ Blocos:
   Mercado Pago" (abre o `init_point` na mesma aba);
 - `PENDING`: "Falta concluir no Mercado Pago." com "Continuar" (o `init_point` guardado) e
   "Desistir";
-- `AUTHORIZED`: "Cobrança automática ativa. Próxima cobrança em {data}: R$ {valor}." e "Cancelar
-  cobrança automática";
+- `AUTHORIZED`: "Cobrança automática ativa. Próxima cobrança em {data}: R$ {valor}." (ou, com
+  `nextChargeRetrying`, "Cobrança automática ativa. O Mercado Pago está tentando cobrar de novo.") e
+  "Cancelar cobrança automática";
 - `PAUSED`: "A cobrança no cartão está pausada no Mercado Pago." com link para o MP e o Pix;
 - histórico: o método `CARD_MP` aparece como "Cartão" (ou "Estornado"/"Contestado").
 - Actions novas em `assinatura/actions.ts`, todas `billing.manage`: `startCardSubscriptionAction`,
