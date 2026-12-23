@@ -320,6 +320,13 @@ export async function syncCardSubscription(
  * `start_date` velho: o MP cobra cedo e soma um período que o hotel já tem. A varredura cancelaria
  * esse `PENDING`, mas o Dono concluiu o checkout antes. Fica o alerta para o admin decidir o
  * estorno; nada é cancelado sozinho (o cartão foi autorizado pelo Dono).
+ *
+ * O webhook da cobrança pode chegar antes do webhook do preapproval: a linha ainda está `PENDING`
+ * e o vencimento já andou por causa do próprio cartão. Então, se o cartão já cobrou depois da
+ * criação do `PENDING` (só um preapproval é o vigente, e os outros foram encerrados quando ele
+ * nasceu), o que conta é o vencimento logo antes da primeira cobrança, o `period_start` dela.
+ * Hotel em atraso naquela hora (`period_start` = a própria aprovação): nada empurrou o vencimento
+ * além de agora, então o `start_date` não estava velho.
  */
 async function flagStaleStart(
   tx: TenantTx,
@@ -334,10 +341,19 @@ async function flagStaleStart(
     where: { tenantId },
     select: { currentPeriodEnd: true },
   });
-  const paidUntil = paidUntilFrom({
+  let paidUntil = paidUntilFrom({
     trialEndsAt: tenant.trialEndsAt,
     currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
   });
+  const firstCharge = await tx.subscriptionPayment.findFirst({
+    where: { tenantId, method: 'CARD_MP', status: 'APPROVED', approvedAt: { gte: row.createdAt } },
+    orderBy: [{ approvedAt: 'asc' }, { createdAt: 'asc' }],
+    select: { periodStart: true, approvedAt: true },
+  });
+  if (firstCharge?.periodStart && firstCharge.approvedAt) {
+    if (firstCharge.periodStart.getTime() <= firstCharge.approvedAt.getTime()) return;
+    paidUntil = firstCharge.periodStart;
+  }
   if (!pendingBaseChanged(row, paidUntil)) return;
   await alert(tx, tenantId, 'subscription.double_charge_possible', 'card_preapproval', row.id, {
     reason: 'card_start_stale',

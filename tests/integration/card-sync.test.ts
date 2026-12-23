@@ -242,6 +242,67 @@ describe('syncCardSubscription', () => {
     expect(await audits(h.tenantId, 'subscription.double_charge_possible')).toHaveLength(1);
   });
 
+  it('PENDING de hotel em atraso cobrado antes do webhook do preapproval → sem alarme falso', async () => {
+    const h = await hotel('stalefalse');
+    await owner.query(`update tenant set trial_ends_at = $2, status = 'PAST_DUE' where id = $1`, [
+      h.tenantId,
+      new Date(NOW.getTime() - 2 * DAY),
+    ]);
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps());
+    const row = (await cardRows(h.tenantId))[0]!;
+    // O MP cobra no start_date (agora + 10 min) e o webhook da cobrança chega primeiro: a linha
+    // local ainda está PENDING e o vencimento anda por causa do próprio cartão.
+    const chargedAt = new Date(NOW.getTime() + 10 * 60 * 1000);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps(chargedAt))).resolves.toBe(
+      'APPROVED',
+    );
+    expect((await cardRows(h.tenantId))[0]!.status).toBe('PENDING');
+
+    mp.fakeAuthorizePreapproval(row.preapproval_id);
+    const later = new Date(NOW.getTime() + 20 * 60 * 1000);
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps(later))).resolves.toBe(
+      'CHANGED',
+    );
+    expect((await cardRows(h.tenantId))[0]!.status).toBe('AUTHORIZED');
+    expect(await audits(h.tenantId, 'subscription.double_charge_possible')).toHaveLength(0);
+  });
+
+  it('Pix pago depois do PENDING e o cartão cobrado antes do webhook do preapproval → alerta', async () => {
+    const h = await hotel('stalepix');
+    await owner.query(`update tenant set trial_ends_at = $2, status = 'PAST_DUE' where id = $1`, [
+      h.tenantId,
+      new Date(NOW.getTime() - 2 * DAY),
+    ]);
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps());
+    const row = (await cardRows(h.tenantId))[0]!;
+    // O Dono paga um Pix antes de concluir o checkout; o MP cobra o cartão no start_date velho.
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(),
+    );
+    const { rows } = await owner.query<{ provider_payment_id: string }>(
+      `select provider_payment_id from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    mp.approve(rows[0]!.provider_payment_id);
+    await syncSubscriptionPayment(h.tenantId, pix.id, deps());
+    const chargedAt = new Date(NOW.getTime() + 10 * 60 * 1000);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await syncAuthorizedPayment(h.tenantId, ap.id, deps(chargedAt));
+
+    mp.fakeAuthorizePreapproval(row.preapproval_id);
+    await syncCardSubscription(
+      h.tenantId,
+      row.preapproval_id,
+      deps(new Date(NOW.getTime() + 20 * 60 * 1000)),
+    );
+    const double = await audits(h.tenantId, 'subscription.double_charge_possible');
+    expect(double.map((a) => a.metadata.reason)).toContain('card_start_stale');
+  });
+
   it('PENDING autorizado com o vencimento igual → sem double_charge_possible', async () => {
     const h = await hotel('fresh');
     await activate(h);
