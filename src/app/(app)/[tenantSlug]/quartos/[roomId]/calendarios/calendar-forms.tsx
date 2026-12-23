@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 
 import { FormAlert } from '@/components/form/form-alert';
 import { SelectField } from '@/components/form/select-field';
@@ -93,33 +93,62 @@ export function RemoveFeedForm({
   feedId: string;
   label: string;
 }) {
+  const [confirming, setConfirming] = useState(false);
+  const confirmationId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
   const { pending, formAlert, formProps } = useActionForm(
     removeIcalFeedAction.bind(null, tenantSlug),
+    { onSuccess: () => setConfirming(false) },
   );
   return (
-    <form
-      {...formProps}
-      aria-label={`Remover ${label}`}
-      className="flex flex-col gap-2"
-      onSubmit={(event) => {
-        if (!window.confirm(`Remover ${label}? As noites que ele bloqueia ficam livres.`)) {
-          event.preventDefault();
-          return;
-        }
-        formProps.onSubmit(event);
-      }}
-    >
+    <form {...formProps} aria-label={`Remover ${label}`} className="flex flex-col gap-2">
       {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="roomId" value={roomId} />
       <input type="hidden" name="feedId" value={feedId} />
-      <SubmitButton
-        pending={pending}
-        pendingLabel="Removendo…"
+      <Button
+        ref={trigger}
+        type="button"
         variant="outline"
+        aria-expanded={confirming}
+        aria-controls={confirmationId}
+        aria-label={`Remover ${label}`}
+        disabled={pending}
         className="w-full sm:w-fit"
+        onClick={() => setConfirming(!confirming)}
       >
         Remover
-      </SubmitButton>
+      </Button>
+      <div id={confirmationId} hidden={!confirming}>
+        {confirming ? (
+          <div className="flex flex-col gap-3">
+            <p id={`${confirmationId}-impact`} className="text-sm">
+              Remover {label} interrompe a importação e libera as noites bloqueadas por esse
+              calendário.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <SubmitButton
+                pending={pending}
+                pendingLabel="Removendo…"
+                variant="destructive"
+                aria-describedby={`${confirmationId}-impact`}
+              >
+                Confirmar remoção
+              </SubmitButton>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={pending}
+                onClick={() => {
+                  setConfirming(false);
+                  trigger.current?.focus();
+                }}
+              >
+                Cancelar
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
     </form>
   );
 }
