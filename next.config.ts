@@ -2,8 +2,21 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   async headers() {
+    const csp = (frameAncestors: string) =>
+      [
+        "default-src 'self'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "object-src 'none'",
+        `frame-ancestors ${frameAncestors}`,
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "style-src 'self' 'unsafe-inline'",
+        `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV !== 'production' ? " 'unsafe-eval'" : ''}`,
+        "connect-src 'self' https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.ingest.de.sentry.io",
+      ].join('; ');
     const securityHeaders = [
-      { key: 'X-Frame-Options', value: 'DENY' },
+      { key: 'Content-Security-Policy', value: csp("'none'") },
       { key: 'X-Content-Type-Options', value: 'nosniff' },
       { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
       { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
@@ -16,6 +29,14 @@ const nextConfig: NextConfig = {
     }
     return [
       { source: '/:path*', headers: securityHeaders },
+      {
+        source: '/((?!reservar/[^/]+/widget/?$).*)',
+        headers: [{ key: 'X-Frame-Options', value: 'DENY' }],
+      },
+      {
+        source: '/reservar/:tenantSlug/widget',
+        headers: [{ key: 'Content-Security-Policy', value: csp('*') }],
+      },
       { source: '/convite/:path*', headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }] },
       // O token do pré-check-in é a credencial do link: não vaza para outros sites.
       {

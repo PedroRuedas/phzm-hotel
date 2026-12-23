@@ -92,7 +92,7 @@ export function MapBoard({
             <Lock aria-hidden="true" strokeWidth={1.75} />
             Bloquear quarto
           </Button>
-          <Button asChild variant="outline">
+          <Button asChild variant="default">
             <Link href={`/${tenantSlug}/reservas/nova`}>
               <CalendarPlus aria-hidden="true" strokeWidth={1.75} />
               Nova reserva

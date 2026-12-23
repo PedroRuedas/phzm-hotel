@@ -13,8 +13,9 @@
  * Toda razão com denominador zero vale 0. Dinheiro em centavos inteiros (ADR e RevPAR
  * arredondados ao centavo). O período é [from, to): `to` é exclusivo.
  */
-import type { ReservationChannel } from '@/generated/prisma/enums';
+import type { PaymentMethod, ReservationChannel } from '@/generated/prisma/enums';
 import { addDays, diffDays, eachNight, type LocalDate, parseLocalDate } from '@/lib/dates';
+import { ALL_PAYMENT_METHODS } from '@/modules/reservations/payment-methods';
 
 export const MAX_PERIOD_DAYS = 366;
 
@@ -42,7 +43,13 @@ export interface KpiDataset {
   /** Consumos não estornados, pela data de lançamento no fuso do hotel. */
   extras: { date: LocalDate; amount: number }[];
   /** Pagamentos aprovados no período; estorno com `isRefund`. */
-  cash: { amount: number; isRefund: boolean }[];
+  cash: {
+    amount: number;
+    isRefund: boolean;
+    method: PaymentMethod;
+    date: LocalDate;
+    code: string;
+  }[];
   /**
    * Manutenção e externos de cada dia, para a barra diária. Opcional: sem ele, a barra usa
    * os quartos ativos inteiros e só as noites vendidas.
@@ -67,6 +74,8 @@ export interface Kpis {
   roomsRevenue: number;
   extrasRevenue: number;
   cashIn: number;
+  /** Caixa líquido por meio, com a quantidade de recebimentos (sem contar estornos). */
+  cashByMethod: { method: PaymentMethod; total: number; count: number }[];
   byChannel: ChannelKpi[];
   occupancyByDay: { date: LocalDate; pct: number }[];
 }
@@ -82,7 +91,14 @@ export function computeKpis(d: KpiDataset): Kpis {
   const sold = nights.filter((n) => n.sold);
   const roomsRevenue = nights.reduce((sum, n) => sum + n.amount, 0);
   const extrasRevenue = d.extras.reduce((sum, e) => (inPeriod(e.date) ? sum + e.amount : sum), 0);
-  const cashIn = d.cash.reduce((sum, c) => sum + (c.isRefund ? -c.amount : c.amount), 0);
+  const cashByMethod = ALL_PAYMENT_METHODS.map((method) => ({ method, total: 0, count: 0 }));
+  const byMethod = new Map(cashByMethod.map((row) => [row.method, row]));
+  for (const payment of d.cash) {
+    const row = byMethod.get(payment.method)!;
+    row.total += payment.isRefund ? -payment.amount : payment.amount;
+    if (!payment.isRefund) row.count += 1;
+  }
+  const cashIn = cashByMethod.reduce((sum, row) => sum + row.total, 0);
 
   // Canais na ordem em que aparecem; reservas (com noite vendida) contadas uma vez por canal.
   const channels = new Map<ReservationChannel, { ids: Set<string>; revenue: number }>();
@@ -118,6 +134,7 @@ export function computeKpis(d: KpiDataset): Kpis {
     roomsRevenue,
     extrasRevenue,
     cashIn,
+    cashByMethod,
     byChannel,
     occupancyByDay,
   };

@@ -1,23 +1,21 @@
 import { cache } from 'react';
 
-import {
-  defaultHotelFloors,
-  type FloorDefinition,
-  type GuestCount,
-  type OccupancyPrices,
-} from '@/brands/floor-plan';
+import { defaultHotelFloors, type FloorDefinition } from '@/brands/floor-plan';
 import { getHotelFloorPlan } from '@/brands/floor-plan-registry';
 import { addDays, diffDays, todayIn, toDbDate, type LocalDate } from '@/lib/dates';
+import { quoteStay } from '@/modules/rates/quote';
+import { getPricingContext } from '@/modules/rates/rates';
 import { isSlugFormat } from '@/modules/tenants/slug';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
-import { LAST_CHECK_IN, parsePublicDate, publicGuests, type PublicStay } from './stay';
+import { normalizePublicDates, publicGuests, type PublicStay } from './stay';
 
 export interface PublicStayQuery {
   checkIn?: string | undefined;
   checkOut?: string | undefined;
   guests?: number | undefined;
+  children?: number | undefined;
 }
 
 export interface PublicRoomCategory {
@@ -30,7 +28,7 @@ export interface PublicRoomCategory {
   description: string | null;
   amenities: readonly string[];
   maxGuests: number;
-  prices: OccupancyPrices;
+  prices: readonly (number | null)[];
   perNight: number | null;
   total: number | null;
   premium: boolean;
@@ -43,7 +41,7 @@ export interface PublicRoom {
   number: string;
   category: string;
   available: boolean;
-  prices: OccupancyPrices;
+  prices: readonly (number | null)[];
   perNight: number | null;
   total: number | null;
 }
@@ -66,12 +64,14 @@ export const getPublicHotelIdentity = cache(async (slug: string) => {
 });
 
 function normalizeStay(query: PublicStayQuery, today: LocalDate): PublicStay {
-  const start = parsePublicDate(query.checkIn);
-  const checkIn = start && start <= LAST_CHECK_IN ? start : today;
-  const end = parsePublicDate(query.checkOut);
-  const checkOut = end && end > checkIn ? end : addDays(checkIn, 1);
+  const { checkIn, checkOut } = normalizePublicDates(query, today, true);
   const guests = publicGuests(query.guests);
-  return { today, checkIn, checkOut, guests, nights: diffDays(checkIn, checkOut) };
+  const requestedChildren = query.children ?? 0;
+  const children =
+    Number.isInteger(requestedChildren) && requestedChildren >= 0 && requestedChildren < guests
+      ? requestedChildren
+      : 0;
+  return { today, checkIn, checkOut, guests, children, nights: diffDays(checkIn, checkOut) };
 }
 
 /** A relação de quartos ativos define quais categorias estão na vitrine. */
@@ -105,9 +105,12 @@ export async function getPublicHotelView(tenantSlug: string, query: PublicStayQu
         guestPicksUnit: true,
         description: true,
         maxOccupancy: true,
-        baseOccupancy: true,
-        basePrice: true,
-        extraAdultPrice: true,
+        ratePlans: {
+          where: { active: true, publicVisible: true },
+          orderBy: [{ createdAt: 'asc' }, { name: 'asc' }],
+          take: 1,
+          select: { id: true },
+        },
         rooms: {
           where: activeRooms,
           orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
@@ -134,16 +137,44 @@ export async function getPublicHotelView(tenantSlug: string, query: PublicStayQu
 
     const rooms: PublicRoom[] = [];
     const positions: { number: string; floor: string | null }[] = [];
-    const categories: PublicRoomCategory[] = data.map((type) => {
+    const categories: PublicRoomCategory[] = [];
+    for (const type of data) {
       const category = custom?.categories.find(({ name }) => name === type.name);
-      function priceFor(guests: GuestCount) {
-        if (guests > type.maxOccupancy) return null;
-        if (category) return category.prices[guests - 1] ?? null;
-        return type.basePrice + Math.max(0, guests - type.baseOccupancy) * type.extraAdultPrice;
-      }
-      const prices: OccupancyPrices = [priceFor(1), priceFor(2), priceFor(3)];
-      const perNight = priceFor(stay.guests);
-      const total = perNight === null ? null : perNight * stay.nights;
+      const plan = type.ratePlans[0];
+      const context = plan
+        ? await getPricingContext(tx, {
+            tenantId,
+            roomTypeId: type.id,
+            ratePlanId: plan.id,
+            checkIn: stay.checkIn,
+            checkOut: stay.checkOut,
+          })
+        : null;
+      // A tabela mostra a primeira diária por número de adultos, na mesma tarifa
+      // pública que a escolha do apartamento usa no carrinho.
+      const prices = Array.from({ length: Math.max(3, type.maxOccupancy) }, (_, i) => {
+        const adults = i + 1;
+        if (!context || adults > type.maxOccupancy) return null;
+        return quoteStay({
+          ...context,
+          checkIn: stay.checkIn,
+          checkOut: addDays(stay.checkIn, 1),
+          adults,
+          children: 0,
+        }).total;
+      });
+      const quote =
+        context && stay.guests <= type.maxOccupancy
+          ? quoteStay({
+              ...context,
+              checkIn: stay.checkIn,
+              checkOut: stay.checkOut,
+              adults: stay.guests - stay.children,
+              children: stay.children,
+            })
+          : null;
+      const perNight = quote?.nights[0]?.total ?? null;
+      const total = quote?.total ?? null;
 
       let availableCount = 0;
       for (const room of type.rooms) {
@@ -161,7 +192,7 @@ export async function getPublicHotelView(tenantSlug: string, query: PublicStayQu
         positions.push({ number: room.name, floor: room.floor });
       }
 
-      return {
+      categories.push({
         roomTypeId: type.id,
         name: type.name,
         guestPicksUnit: type.guestPicksUnit,
@@ -174,8 +205,8 @@ export async function getPublicHotelView(tenantSlug: string, query: PublicStayQu
         total,
         premium: category?.premium ?? false,
         availableCount,
-      };
-    });
+      });
+    }
 
     if (custom) {
       const order = new Map(custom.categories.map(({ name }, index) => [name, index]));

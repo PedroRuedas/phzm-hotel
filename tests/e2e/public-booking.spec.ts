@@ -1,3 +1,6 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
 import { expect, type Page, test } from '@playwright/test';
 import pg from 'pg';
 
@@ -226,7 +229,95 @@ test('desktop: com a marca do hotel-lider, a página pública usa o --primary da
       getComputedStyle(document.documentElement).getPropertyValue('--primary').trim(),
     );
     expect(primary).toBe(hotelLider.light.primary);
+    await page.goto(`/reservar/${SLUG}/widget`);
+    await expect(page.getByRole('img', { name: hotelLider.logo.alt })).toBeVisible();
+    expect(
+      await page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue('--primary').trim(),
+      ),
+    ).toBe(hotelLider.light.primary);
   } finally {
     await setTenantBrand(db, { tenantSlug: SLUG, brandKey: null });
+  }
+});
+
+test('widget externo abre a busca completa em outra aba e respeita os headers', async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  const widgetUrl = `${baseURL}/reservar/${SLUG}/widget`;
+  const widgetResponse = await page.request.get(widgetUrl);
+  expect(widgetResponse.status()).toBe(200);
+  expect(widgetResponse.headers()['content-security-policy']).toContain('frame-ancestors *');
+  expect(widgetResponse.headers()['x-frame-options']).toBeUndefined();
+  const bookingResponse = await page.request.get(`/reservar/${SLUG}`);
+  expect(bookingResponse.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
+  expect(bookingResponse.headers()['x-frame-options']).toBe('DENY');
+
+  // Uma página HTTP real em outra origem local também exercita as proteções do navegador.
+  const hotelSite = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html' });
+    response.end(`<iframe title="Reservas" src="${widgetUrl}" width="320" height="400"></iframe>`);
+  });
+  await new Promise<void>((resolve, reject) => {
+    hotelSite.once('error', reject);
+    hotelSite.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const { port } = hotelSite.address() as AddressInfo;
+    await page.goto(`http://127.0.0.1:${port}/`);
+    const frame = page.frameLocator('iframe');
+    await expect(frame.getByRole('link', { name: 'Equipe' })).toHaveCount(0);
+    await expect(frame.getByLabel('Entrada')).toHaveValue(today);
+    await expect(frame.getByLabel('Saída')).toHaveValue(addDays(today, 1));
+    const checkIn = addDays(today, 51);
+    await frame.getByLabel('Entrada').fill(checkIn);
+    await expect(frame.getByLabel('Saída')).toHaveValue(addDays(checkIn, 1));
+    await frame.getByLabel('Adultos').selectOption('1');
+    await frame.getByLabel('Crianças').selectOption('1');
+    const popupPromise = context.waitForEvent('page');
+    await frame.getByRole('button', { name: 'Ver disponibilidade e reservar' }).click();
+    const popup = await popupPromise;
+    await expect(popup).toHaveURL(
+      `${baseURL}/reservar/${SLUG}?checkIn=${checkIn}&checkOut=${addDays(checkIn, 1)}&adults=1&children=1`,
+    );
+    await expect(popup.getByRole('article', { name: 'Standard' })).toBeVisible();
+    await expect(popup.getByLabel('Adultos')).toHaveValue('1');
+    await expect(popup.getByLabel('Crianças')).toHaveValue('1');
+    await popup.close();
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      hotelSite.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
+test('widget responde 404 para hotéis ocultos e informa restrições sem formulário', async ({
+  page,
+}) => {
+  const path = `/reservar/${SLUG}/widget`;
+  expect((await page.goto('/reservar/hotel-inexistente/widget'))?.status()).toBe(404);
+  await expect(page.getByRole('heading', { name: 'Não encontramos esta página' })).toBeVisible();
+  await expect(page.getByRole('link')).toHaveCount(0);
+  try {
+    await db.query(`update tenant set status = 'RESTRICTED' where id = $1`, [tenantId]);
+    expect((await page.goto(path))?.status()).toBe(200);
+    await expect(page.getByRole('status')).toContainText('Reservas indisponíveis no momento');
+    await expect(page.getByRole('form')).toHaveCount(0);
+    await db.query(`update tenant set status = 'SUSPENDED' where id = $1`, [tenantId]);
+    expect((await page.goto(path))?.status()).toBe(404);
+    await db.query(`update tenant set status = 'TRIAL' where id = $1`, [tenantId]);
+    await db.query(
+      `update tenant_settings set public_booking_enabled = false where tenant_id = $1`,
+      [tenantId],
+    );
+    expect((await page.goto(path))?.status()).toBe(404);
+  } finally {
+    await db.query(`update tenant set status = 'TRIAL' where id = $1`, [tenantId]);
+    await db.query(
+      `update tenant_settings set public_booking_enabled = true where tenant_id = $1`,
+      [tenantId],
+    );
   }
 });

@@ -18,4 +18,27 @@ describe('logs da migração do release', () => {
       ].join('\n'),
     );
   });
+  it('oculta o endereço e as URLs sem apagar postgres dos nomes e mensagens', () => {
+    const url = 'postgresql://postgres:secret@postgres:5432/phzm';
+    const lines = [
+      'Datasource "db": PostgreSQL database "phzm", schema "public" at "postgres:5432"',
+      'user postgres',
+      'Error: cannot reach postgres:5432.',
+      'connect as postgres@postgres',
+      url,
+      'postgres://other:password@other-host:5433/other-db',
+      'postgres_backup:5432 other-postgres:5432 postgres:54321 @postgres.internal',
+    ];
+    expect(redactMigrationOutput(lines.join('\n'), url)).toBe(
+      [
+        'Datasource "db": PostgreSQL database "phzm", schema "public" at "[oculto]"',
+        'user postgres',
+        'Error: cannot reach [oculto].',
+        'connect as postgres@[oculto]',
+        'postgresql://[oculto]',
+        'postgresql://[oculto]',
+        'postgres_backup:5432 other-postgres:5432 postgres:54321 @postgres.internal',
+      ].join('\n'),
+    );
+  });
 });

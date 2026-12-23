@@ -17,6 +17,7 @@ export interface StayDates {
 /** A busca que o mapa mostra: datas e pessoas por quarto. */
 export interface MapStay extends StayDates {
   guests: number;
+  children?: number;
 }
 
 export type RoomChoiceReason =
@@ -73,7 +74,8 @@ export function chooseRoomFromSearch(args: {
   if (
     result.checkIn !== stay.checkIn ||
     result.checkOut !== stay.checkOut ||
-    publicGuests(result.adults + result.children) !== stay.guests
+    publicGuests(result.adults + result.children) !== stay.guests ||
+    (stay.children !== undefined && result.children !== stay.children)
   ) {
     return refuse(
       'other-search',
