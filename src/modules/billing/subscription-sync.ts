@@ -20,10 +20,10 @@ import { MpError, type MpPayment } from '@/modules/payments/mp/client';
 import type { OwnerQuery } from '@/server/db/owner';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
-import { CARD_LEAD_DAYS } from './card-rules';
+import { CARD_LEAD_DAYS, cardFrequency } from './card-rules';
 import { enqueueBillingNotification, paidKey } from './notifications';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
-import { subscriptionState } from './state';
+import { paidUntilFrom, subscriptionState } from './state';
 import { recordStatusChange } from './status-change';
 
 export type SubscriptionSyncDeps = {
@@ -88,33 +88,76 @@ function localMonthIndex(date: Date, timeZone: string): number {
   return wall.getUTCFullYear() * 12 + wall.getUTCMonth();
 }
 
+/** Dia civil no fuso indicado, como número de dias: compara datas sem a hora. */
+function localDayIndex(date: Date, timeZone: string): number {
+  const instant = date.getTime();
+  return Math.floor((instant + zoneOffsetMs(timeZone, instant)) / (24 * 60 * 60 * 1000));
+}
+
 /**
- * Fim do período pago por uma cobrança do cartão (spec 6B §5.1, `start_date`). O MP repete todo
- * mês (ou ano) o dia do `start_date` do preapproval, limitado ao tamanho do mês; o período tem de
- * acabar `CARD_LEAD_DAYS` dias depois da cobrança seguinte, para ela cair antes do vencimento.
- * Somar meses ao fim já ajustado não garante isso (31/01 → 28/02 → 28/03: a cobrança do dia 28
- * cai no próprio vencimento a partir de março), então o fim é ancorado no `start_date`:
- * entre "dia da recorrência + 3 dias" dos meses em volta de `naturalEnd` (o fim pelo calendário),
- * o mais próximo dele. Ancorado no `start_date`, o erro não acumula: 12 cobranças pagam 12 meses.
- * Contas no fuso do hotel, como `addCalendarMonths`.
+ * Fim do período pago por uma cobrança do cartão (spec 6B §5.1, `start_date`). O MP repete a cada
+ * `stepMonths` (1 no mensal, 12 no anual) o dia do `start_date` do preapproval, limitado ao
+ * tamanho do mês; o período tem de acabar `CARD_LEAD_DAYS` dias depois de uma cobrança, para a
+ * seguinte cair antes do vencimento. Somar meses ao fim já ajustado não garante isso (31/01 →
+ * 28/02 → 28/03: a cobrança do dia 28 cai no próprio vencimento a partir de março), então o fim
+ * é ancorado no `start_date`: o primeiro "dia da recorrência + 3 dias" que não fica antes de
+ * `naturalEnd − 3 dias` (dias civis), sendo `naturalEnd` o fim pelo calendário.
+ *
+ * Uma cobrança nunca paga menos que um ciclo menos a folga. Quando o início não está alinhado com
+ * a recorrência (um Pix pago no atraso, num dia qualquer, empurrou o vencimento), o fim vai até a
+ * recorrência seguinte: uma vez, até quase um ciclo a mais, e daí em diante alinhado de novo. O
+ * candidato mais próximo de `naturalEnd` daria 16 dias por uma mensalidade (cobra dia 28, Pix
+ * pago dia 15: de 15/05 a 31/05). Ancorado no `start_date`, o erro não acumula: 12 cobranças
+ * alinhadas pagam 12 meses. Contas no fuso do hotel, como `addCalendarMonths`.
  */
-export function cardAnchoredPeriodEnd(naturalEnd: Date, anchor: Date, timeZone: string): Date {
+export function cardAnchoredPeriodEnd(
+  naturalEnd: Date,
+  anchor: Date,
+  timeZone: string,
+  stepMonths = 1,
+): Date {
+  const floor = localDayIndex(addLocalDays(naturalEnd, -CARD_LEAD_DAYS, timeZone), timeZone);
   const months = localMonthIndex(naturalEnd, timeZone) - localMonthIndex(anchor, timeZone);
-  let best: Date | null = null;
-  let bestDistance = Infinity;
-  for (const n of [months - 1, months, months + 1]) {
+  // Do ciclo antes do mês de `naturalEnd` em diante: o do mês seguinte já passa do piso.
+  for (let k = Math.floor(months / stepMonths) - 1; ; k += 1) {
     const candidate = addLocalDays(
-      addCalendarMonths(anchor, n, timeZone),
+      addCalendarMonths(anchor, k * stepMonths, timeZone),
       CARD_LEAD_DAYS,
       timeZone,
     );
-    const distance = Math.abs(candidate.getTime() - naturalEnd.getTime());
-    if (distance < bestDistance || (distance === bestDistance && candidate > best!)) {
-      best = candidate;
-      bestDistance = distance;
-    }
+    if (localDayIndex(candidate, timeZone) >= floor) return candidate;
   }
-  return best!;
+}
+
+/**
+ * Início do ciclo que uma cobrança do cartão paga, para `cardAnchoredPeriodEnd`. Normalmente é o
+ * próprio `periodStart` (o vencimento, ou um Pix pago que o empurrou). Com o hotel atrasado
+ * (`periodStart` = agora, depois do vencimento), depende de quando a cobrança foi agendada:
+ * - nenhuma recorrência entre o vencimento e agora: é a renovação agendada antes do vencimento,
+ *   que o MP retentou (`recycling`) e passou depois. Paga o ciclo que começou no vencimento:
+ *   cobre os dias de atraso e termina 3 dias depois da recorrência seguinte, sem um mês de graça;
+ * - já houve recorrência depois do vencimento (preapproval criado no atraso com "agora + 10 min",
+ *   ou retomado meses depois): o ciclo começa agora.
+ */
+export function cardCycleStart(opts: {
+  periodStart: Date;
+  paidUntil: Date;
+  anchor: Date;
+  now: Date;
+  timeZone: string;
+  stepMonths: number;
+}): Date {
+  const { periodStart, paidUntil, anchor, now, timeZone, stepMonths } = opts;
+  if (paidUntil.getTime() >= periodStart.getTime()) return periodStart;
+  // A primeira recorrência do MP (o `start_date` e as repetições dele) depois do vencimento.
+  const months = localMonthIndex(paidUntil, timeZone) - localMonthIndex(anchor, timeZone);
+  let k = Math.max(0, Math.floor(months / stepMonths) - 1);
+  let next = addCalendarMonths(anchor, k * stepMonths, timeZone);
+  while (next.getTime() <= paidUntil.getTime()) {
+    k += 1;
+    next = addCalendarMonths(anchor, k * stepMonths, timeZone);
+  }
+  return next.getTime() <= now.getTime() ? periodStart : paidUntil;
 }
 
 /**
@@ -207,15 +250,31 @@ export async function creditSubscriptionPeriod(
     tenant.status === 'TRIAL'
       ? later(now, tenant.trialEndsAt)
       : later(now, subscription?.currentPeriodEnd ?? now);
-  const naturalEnd = addCalendarMonths(
-    periodStart,
-    billingCycle === 'YEARLY' ? 12 : 1,
-    tenant.timezone,
-  );
+  const cycleMonths = billingCycle === 'YEARLY' ? 12 : 1;
   // Cartão: o fim acompanha o dia em que o MP cobra. Pix e confirmação manual: pelo calendário.
-  const periodEnd = opts.cardAnchor
-    ? cardAnchoredPeriodEnd(naturalEnd, opts.cardAnchor, tenant.timezone)
-    : naturalEnd;
+  let periodEnd: Date;
+  if (opts.cardAnchor) {
+    const stepMonths = cardFrequency(billingCycle);
+    const cycleStart = cardCycleStart({
+      periodStart,
+      paidUntil: paidUntilFrom({
+        trialEndsAt: tenant.trialEndsAt,
+        currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
+      }),
+      anchor: opts.cardAnchor,
+      now,
+      timeZone: tenant.timezone,
+      stepMonths,
+    });
+    periodEnd = cardAnchoredPeriodEnd(
+      addCalendarMonths(cycleStart, cycleMonths, tenant.timezone),
+      opts.cardAnchor,
+      tenant.timezone,
+      stepMonths,
+    );
+  } else {
+    periodEnd = addCalendarMonths(periodStart, cycleMonths, tenant.timezone);
+  }
 
   await tx.subscriptionPayment.updateMany({
     where: { id: payment.id, tenantId },

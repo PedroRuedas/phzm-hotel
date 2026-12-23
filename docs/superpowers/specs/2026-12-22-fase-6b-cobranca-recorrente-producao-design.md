@@ -220,13 +220,23 @@ começa em `later(now, currentPeriodEnd)` (D7 da 6A). Nas cobranças seguintes o
 `start_date` (limitado ao tamanho do mês 🟡, a confirmar no sandbox). Para a folga continuar em 3
 dias todo mês, o fim do período pago por uma cobrança do cartão não é "início + 1 mês" (31/01 →
 28/02 → 28/03 faria a cobrança do dia 28 cair no próprio vencimento a partir de março): é ancorado
-no `start_date` (`cardAnchoredPeriodEnd`). Entre "dia da recorrência + 3 dias" dos meses em volta
-do fim pelo calendário, fica o mais próximo dele, no fuso do hotel. Vale para qualquer vencimento
-(29, 30, 31 e os dias 1 a 3, cujo `start_date` cai no mês anterior) e para o anual. Consequências:
-12 cobranças pagam 12 meses, sem erro acumulado; a primeira cobrança "agora + 10 min" de um hotel
-em atraso paga até 3 dias depois da próxima (1 mês e 3 dias); uma cobrança que passa depois do
-vencimento (`recycling` longo) cobre também os dias de atraso, porque o fim volta ao dia ancorado.
-O Pix e a confirmação manual continuam pelo calendário.
+no `start_date` (`cardAnchoredPeriodEnd`): o primeiro "dia da recorrência + 3 dias" (de mês em
+mês, ou de ano em ano no anual) que não fica antes de "fim pelo calendário − 3 dias", em dias
+civis no fuso do hotel. Regra do controlador: **uma cobrança do cartão nunca paga menos que um
+ciclo menos a folga de 3 dias.** Escolher o candidato mais próximo do fim pelo calendário não
+garante isso: cartão que cobra dia 28, cobrança de 28/03 recusada, Pix pago em atraso em 15/04 (até
+15/05); a cobrança de 28/04 começaria em 15/05 e o mais próximo de 15/06 é 31/05, 16 dias por uma
+mensalidade. Com o piso, vai a 01/07 (28/06 + 3): uma única vez até quase um ciclo a mais, e daí
+em diante o vencimento volta a cair 3 dias depois de uma cobrança. O "fim pelo calendário" conta
+do início do ciclo que a cobrança paga (`cardCycleStart`): normalmente o início do período; com o
+hotel em atraso, o vencimento, se nenhuma recorrência caiu entre ele e agora (a renovação agendada
+antes do vencimento que o MP retentou, `recycling`, e passou depois), ou agora, se já caiu
+(preapproval criado no atraso, cartão retomado meses depois). Vale para qualquer vencimento (29,
+30, 31 e os dias 1 a 3, cujo `start_date` cai no mês anterior) e para o anual. Consequências: 12
+cobranças alinhadas pagam 12 meses, sem erro acumulado; a primeira cobrança "agora + 10 min" de um
+hotel em atraso paga até 3 dias depois da próxima (1 mês e 3 dias); uma cobrança que passa depois
+do vencimento (`recycling` longo) cobre também os dias de atraso e termina 3 dias depois da
+recorrência seguinte (sem um mês de graça). O Pix e a confirmação manual continuam pelo calendário.
 
 **Pix e confirmação manual com cartão 🟡.**
 - Com cartão `AUTHORIZED`, o botão "Gerar Pix" some e a página diz "Cobrança automática no cartão.

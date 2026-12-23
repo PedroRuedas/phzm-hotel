@@ -722,6 +722,129 @@ describe('folga do cartão ao longo do ano (spec §5.1, start_date)', () => {
       expect(todayIn(TZ, end)).toBe(endAfterYear);
     },
   );
+
+  /**
+   * Cartão que cobra dia 28 (vencimento 31/03/2034): a cobrança de 28/03 sai com `outcome` e o
+   * hotel fica PAST_DUE (o billing.tick de 01/04).
+   */
+  async function cardRefusedOn28March(tag: string, outcome: 'rejected' | 'recycling') {
+    const dueAt = new Date('2034-03-31T15:00:00.000Z');
+    const h = await hotel(tag);
+    await owner.query(`update tenant set trial_ends_at = $2 where id = $1`, [h.tenantId, dueAt]);
+    const before = new Date(dueAt.getTime() - 10 * DAY);
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps(before));
+    const row = (await cardRows(h.tenantId))[0]!;
+    mp.fakeAuthorizePreapproval(row.preapproval_id);
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps(before));
+    const { rows } = await owner.query<{ start_date: Date }>(
+      `select start_date from card_preapproval where id = $1`,
+      [row.id],
+    );
+    const start = rows[0]!.start_date;
+    expect(todayIn(TZ, start)).toBe('2034-03-28');
+
+    const refused = mp.fakeChargePreapproval(row.preapproval_id, { outcome });
+    await syncAuthorizedPayment(h.tenantId, refused.id, deps(mpChargeDate(start, 0)));
+    await owner.query(`update tenant set status = 'PAST_DUE' where id = $1`, [h.tenantId]);
+    return { h, row, start };
+  }
+
+  /** A cobrança de 28/03 é recusada e o Dono paga um Pix em abril, no dia `pixDay`. */
+  async function pixPaidLate(tag: string, pixDay: number) {
+    const { h, row, start } = await cardRefusedOn28March(tag, 'rejected');
+    const pixAt = new Date(Date.UTC(2034, 3, pixDay, 15));
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(pixAt),
+    );
+    const { rows: pixRows } = await owner.query<{ provider_payment_id: string }>(
+      `select provider_payment_id from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    mp.approve(pixRows[0]!.provider_payment_id);
+    await expect(syncSubscriptionPayment(h.tenantId, pix.id, deps(pixAt))).resolves.toBe(
+      'APPROVED',
+    );
+    const paidUntil = (await subscriptionOf(h.tenantId)).current_period_end!;
+    expect(todayIn(TZ, paidUntil)).toBe(todayIn(TZ, addCalendarMonths(pixAt, 1, TZ)));
+    return { h, row, start, paidUntil };
+  }
+
+  /** Cobra e credita a cobrança `k` do cartão; devolve o vencimento novo. */
+  async function charge(h: Hotel, preapprovalId: string, start: Date, k: number) {
+    const ap = mp.fakeChargePreapproval(preapprovalId, { outcome: 'approved' });
+    await expect(
+      syncAuthorizedPayment(h.tenantId, ap.id, deps(mpChargeDate(start, k))),
+    ).resolves.toBe('APPROVED');
+    const sub = await subscriptionOf(h.tenantId);
+    expect(sub.status).toBe('ACTIVE');
+    return sub.current_period_end!;
+  }
+
+  /** Dias do vencimento até a cobrança do MP que o renova (a última antes dele). */
+  function alignment(start: Date, paidUntil: Date): number {
+    const due = todayIn(TZ, paidUntil);
+    let k = 0;
+    while (todayIn(TZ, mpChargeDate(start, k + 1)) < due) k += 1;
+    return diffDays(todayIn(TZ, mpChargeDate(start, k)), due);
+  }
+
+  it('Pix pago em atraso no dia 15 e a cobrança do dia 28: credita até 01/07, não 16 dias', async () => {
+    const { h, row, start, paidUntil } = await pixPaidLate('late15', 15);
+    expect(todayIn(TZ, paidUntil)).toBe('2034-05-15');
+
+    // Começa em 15/05: o calendário daria 15/06; 28/05 + 3 = 31/05 daria só 16 dias.
+    const end = await charge(h, row.preapproval_id, start, 1);
+    expect(todayIn(TZ, end)).toBe('2034-07-01');
+    expect(alignment(start, end)).toBe(3);
+  });
+
+  it('recycling que passa em 05/04, depois do vencimento de 31/03: vai a 01/05, como a recorrência', async () => {
+    const { h, row, start } = await cardRefusedOn28March('recyclate', 'recycling');
+    // O MP tenta de novo e passa em 05/04. A cobrança é a renovação de 31/03 (agendada para 28/03):
+    // cobre os dias de atraso e termina 3 dias depois da cobrança de 28/04, não em 31/05.
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await expect(
+      syncAuthorizedPayment(h.tenantId, ap.id, deps(new Date('2034-04-05T15:00:00.000Z'))),
+    ).resolves.toBe('APPROVED');
+    const late = (await subscriptionOf(h.tenantId)).current_period_end!;
+    expect(todayIn(TZ, late)).toBe('2034-05-01');
+    // A seguinte volta ao normal: 28/04 paga até 31/05.
+    const next = await charge(h, row.preapproval_id, start, 1);
+    expect(todayIn(TZ, next)).toBe('2034-05-31');
+  });
+
+  it.each([1, 10, 15, 20, 27])(
+    'Pix pago em atraso no dia %i de abril e 3 cobranças: cada uma paga ao menos 27 dias',
+    async (pixDay) => {
+      const { h, row, start, paidUntil } = await pixPaidLate(`late${pixDay}`, pixDay);
+      let due = paidUntil;
+      const credited: number[] = [];
+      const aligned: number[] = [];
+      for (let k = 1; k <= 3; k += 1) {
+        const chargedAt = mpChargeDate(start, k);
+        // O cartão nunca cobra no vencimento ou depois dele.
+        expect(diffDays(todayIn(TZ, chargedAt), todayIn(TZ, due))).toBeGreaterThanOrEqual(2);
+        const next = await charge(h, row.preapproval_id, start, k);
+        credited.push(diffDays(todayIn(TZ, due), todayIn(TZ, next)));
+        aligned.push(alignment(start, next));
+        due = next;
+      }
+      expect(
+        credited.every((days) => days >= 27),
+        `dias: ${credited.join(', ')}`,
+      ).toBe(true);
+      // Depois da primeira cobrança o vencimento fica 2 a 4 dias depois de uma cobrança do MP;
+      // as seguintes pagam um mês cada (não perdem nem ganham dias).
+      expect(
+        aligned.every((gap) => gap >= 2 && gap <= 4),
+        `folgas: ${aligned.join(', ')}`,
+      ).toBe(true);
+      expect(credited.slice(1).every((days) => days >= 28 && days <= 31)).toBe(true);
+    },
+  );
 });
 
 describe('syncCardPaymentReversal', () => {
