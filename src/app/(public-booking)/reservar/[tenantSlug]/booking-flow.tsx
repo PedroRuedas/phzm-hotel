@@ -41,6 +41,7 @@ import { formatBRL } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import { CONSENT_VERSION } from '@/modules/booking/consent';
 import type { SearchPlan, SearchResult, SearchRoomType } from '@/modules/booking/public-search';
+import { LAST_CHECK_IN, LAST_CHECK_OUT, normalizePublicDates } from '@/modules/public-hotel/stay';
 import { MAX_PUBLIC_STAYS } from '@/modules/reservations/limits';
 import { type DepositPolicy, depositFor } from '@/modules/settings/deposit';
 
@@ -85,11 +86,8 @@ function initialQuery(
   today: LocalDate,
   initial: Partial<Record<keyof Query, string | undefined>>,
 ): Query {
-  const checkIn = initial.checkIn && DATE.test(initial.checkIn) ? initial.checkIn : '';
-  const checkOut = initial.checkOut && DATE.test(initial.checkOut) ? initial.checkOut : '';
   return {
-    checkIn: checkIn && checkIn >= today ? checkIn : '',
-    checkOut,
+    ...normalizePublicDates(initial, today),
     ...normalizeGuestSelection(initial),
   };
 }
@@ -164,7 +162,7 @@ export function BookingFlow({
     });
   }
 
-  // Datas vindas da URL (botão "Reservar" do site do hotel): já abre com os quartos.
+  // Datas da URL ou da noite padrão: já abre com os quartos.
   useEffect(() => {
     if (autoSearched.current) return;
     autoSearched.current = true;
@@ -378,6 +376,7 @@ function SearchForm({
           type="date"
           required
           min={today}
+          max={LAST_CHECK_IN}
           value={query.checkIn}
           onChange={(e) => setCheckIn(e.target.value)}
           error={fieldErrors.checkIn}
@@ -389,6 +388,7 @@ function SearchForm({
           type="date"
           required
           min={minCheckOut}
+          max={LAST_CHECK_OUT}
           value={query.checkOut}
           onChange={(e) => {
             const value = e.target.value;

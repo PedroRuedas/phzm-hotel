@@ -26,8 +26,9 @@ export interface LocatedRoom {
   note?: string;
 }
 
-export function roomStatus({ available, perNight }: PublicRoom) {
-  return !available ? 'Indisponível' : perNight === null ? 'Capacidade excedida' : 'Disponível';
+export function roomStatus({ available, perNight, prices }: PublicRoom) {
+  if (!available || prices.every((price) => price === null)) return 'Indisponível';
+  return perNight === null ? 'Capacidade excedida' : 'Disponível';
 }
 
 export function RoomDetailPanel({
@@ -106,7 +107,7 @@ export function RoomDetailPanel({
           ))}
         </ul>
       )}
-      <RateTable prices={room.prices} guests={stay.guests} />
+      <RateTable prices={room.prices} guests={stay.children === 0 ? stay.guests : 0} />
       <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-3">
         <span className="text-muted-foreground">
           Total · {stay.nights} {stay.nights === 1 ? 'noite' : 'noites'}

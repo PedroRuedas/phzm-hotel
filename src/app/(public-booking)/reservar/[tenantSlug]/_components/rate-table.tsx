@@ -1,7 +1,12 @@
-import { GUEST_COUNTS, type OccupancyPrices } from '@/brands/floor-plan';
 import { formatBRL } from '@/lib/money';
 
-export function RateTable({ prices, guests }: { prices: OccupancyPrices; guests: number }) {
+export function RateTable({
+  prices,
+  guests,
+}: {
+  prices: readonly (number | null)[];
+  guests: number;
+}) {
   return (
     <table className="w-full border-collapse text-sm tabular-nums">
       <thead>
@@ -10,13 +15,13 @@ export function RateTable({ prices, guests }: { prices: OccupancyPrices; guests:
             Ocupação
           </th>
           <th scope="col" className="px-3 pb-2 text-right font-medium">
-            Por diária
+            1ª diária
           </th>
         </tr>
       </thead>
       <tbody>
-        {GUEST_COUNTS.map((count) => {
-          const price = prices[count - 1];
+        {prices.map((price, index) => {
+          const count = index + 1;
           return (
             <tr
               key={count}
@@ -27,7 +32,7 @@ export function RateTable({ prices, guests }: { prices: OccupancyPrices; guests:
               }
             >
               <th scope="row" className="px-3 py-2 text-left font-[inherit]">
-                {count} {count === 1 ? 'pessoa' : 'pessoas'}
+                {count} {count === 1 ? 'adulto' : 'adultos'}
                 {count === guests && <span className="sr-only">, ocupação selecionada</span>}
               </th>
               <td className="px-3 py-2 text-right">{price == null ? '—' : formatBRL(price)}</td>
