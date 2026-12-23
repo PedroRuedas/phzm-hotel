@@ -557,7 +557,8 @@ async function creditCardPayment(
       createdAt: created.created_at,
     },
     now,
-    // O MP repete o dia do `start_date`: o fim do período fica 3 dias depois da próxima cobrança.
+    // O MP repete o dia do `start_date`: o fim do período fica ao menos 3 dias depois da próxima
+    // cobrança (`cardPeriodEnd`).
     { cardAnchor: row.startDate },
   );
 

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { todayIn } from '@/lib/dates';
+import { todayIn, zoneOffsetMs } from '@/lib/dates';
+import { CARD_LEAD_DAYS } from '@/modules/billing/card-rules';
 import {
   addCalendarMonths,
-  cardAnchoredPeriodEnd,
-  cardCycleStart,
+  cardNextRecurrence,
+  cardPeriodEnd,
 } from '@/modules/billing/subscription-sync';
 
 describe('addCalendarMonths', () => {
@@ -48,138 +49,348 @@ describe('addCalendarMonths', () => {
   });
 });
 
-describe('cardAnchoredPeriodEnd', () => {
-  const SP = 'America/Sao_Paulo';
-  const DAY = 24 * 60 * 60 * 1000;
+// ---------------------------------------------------------------------------
+// Cartão: fim do período de uma cobrança aprovada (spec 6B §5.1, `cardPeriodEnd`)
+// ---------------------------------------------------------------------------
 
-  it('vencimento 31/01 (cobra dia 28): fevereiro e março terminam 3 dias depois da cobrança', () => {
-    const anchor = new Date('2035-01-28T15:00:00.000Z');
-    // Teste até 31/01: o calendário daria 28/02; o MP cobra 28/02, então vai a 03/03.
-    const feb = cardAnchoredPeriodEnd(
-      addCalendarMonths(new Date('2035-01-31T15:00:00.000Z'), 1, SP),
-      anchor,
-      SP,
+const SP = 'America/Sao_Paulo';
+const ZONES = [SP, 'America/Manaus', 'America/Rio_Branco'] as const;
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Data civil `YYYY-MM-DD` de um instante no fuso. */
+const civil = (zone: string, d: Date): string =>
+  new Date(d.getTime() + zoneOffsetMs(zone, d.getTime())).toISOString().slice(0, 10);
+
+/** Dias entre duas datas civis. */
+function days(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY);
+}
+
+function civilAddDays(date: string, n: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
+}
+
+/** Soma meses a uma data civil, limitando o dia ao tamanho do mês (o oráculo do MP). */
+function civilAddMonths(date: string, months: number): string {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  const lastDay = new Date(Date.UTC(y, m - 1 + months + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + months, Math.min(d, lastDay))).toISOString().slice(0, 10);
+}
+
+/** O instante da data civil `date` às `hh:mm` locais no fuso. */
+function at(zone: string, date: string, hh: number, mm = 0): Date {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  const wall = Date.UTC(y, m - 1, d, hh, mm);
+  const first = wall - zoneOffsetMs(zone, wall);
+  return new Date(wall - zoneOffsetMs(zone, first));
+}
+
+/** Hora local `hh:mm` de um instante. */
+function localTime(zone: string, d: Date): string {
+  return new Date(d.getTime() + zoneOffsetMs(zone, d.getTime())).toISOString().slice(11, 16);
+}
+
+/** Oráculo: a recorrência `k` do MP em data civil (o `start_date` + k ciclos, dia limitado). */
+const recurrence = (anchorDate: string, k: number, step: number) =>
+  civilAddMonths(anchorDate, k * step);
+
+/** Oráculo: a primeira recorrência com data civil estritamente depois de `after`. */
+function oracleNext(anchorDate: string, after: string, step: number): string {
+  for (let k = 0; ; k += 1) {
+    const r = recurrence(anchorDate, k, step);
+    if (r > after) return r;
+  }
+}
+
+/** PRNG determinístico (mulberry32): os casos são os mesmos em toda execução. */
+function rng(seed: number) {
+  let a = seed >>> 0;
+  const next = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return { next, int: (lo: number, hi: number) => lo + Math.floor(next() * (hi - lo + 1)) };
+}
+
+type Case = {
+  zone: string;
+  step: 1 | 12;
+  anchor: Date;
+  approvedAt: Date;
+  base: Date;
+  label: string;
+};
+
+/** Confere P1, P2 e P3 para um caso e devolve o fim. */
+function checkCase(c: Case): Date {
+  const { zone, step, anchor, approvedAt, base, label } = c;
+  const end = cardPeriodEnd({ base, approvedAt, anchor, timeZone: zone, cycleMonths: step });
+  const natural = addCalendarMonths(base, step, zone);
+  const naturalDate = civilAddMonths(civil(zone, base), step);
+  expect(civil(zone, natural), label).toBe(naturalDate);
+  const endDate = civil(zone, end);
+  const next = oracleNext(civil(zone, anchor), civil(zone, approvedAt), step);
+  // A implementação acha a mesma recorrência que o oráculo.
+  expect(civil(zone, cardNextRecurrence(anchor, approvedAt, zone, step)), label).toBe(next);
+  // P1: nunca menos que um ciclo a partir da base.
+  expect(end.getTime(), label).toBeGreaterThanOrEqual(natural.getTime());
+  expect(endDate >= naturalDate, label).toBe(true);
+  // P2: presente máximo de CARD_LEAD_DAYS + 3 dias.
+  expect(days(naturalDate, endDate), label).toBeLessThanOrEqual(CARD_LEAD_DAYS + 3);
+  // P3: a próxima recorrência cai pelo menos CARD_LEAD_DAYS dias antes do fim.
+  expect(days(next, endDate), label).toBeGreaterThanOrEqual(CARD_LEAD_DAYS);
+  // O fim fica na hora local do vencimento natural.
+  expect(localTime(zone, end), label).toBe(localTime(zone, natural));
+  return end;
+}
+
+describe('cardNextRecurrence', () => {
+  it('dia 31: limitado ao tamanho do mês, sempre contado do start_date', () => {
+    const anchor = at(SP, '2035-01-31', 12);
+    expect(civil(SP, cardNextRecurrence(anchor, at(SP, '2035-01-31', 23, 59), SP, 1))).toBe(
+      '2035-02-28',
     );
-    expect(feb).toEqual(new Date('2035-03-03T15:00:00.000Z'));
-    // De 03/03, o calendário daria 03/04; o MP cobra 28/03, então volta a 31/03.
-    expect(cardAnchoredPeriodEnd(addCalendarMonths(feb, 1, SP), anchor, SP)).toEqual(
-      new Date('2035-03-31T15:00:00.000Z'),
+    expect(civil(SP, cardNextRecurrence(anchor, at(SP, '2035-02-28', 0, 1), SP, 1))).toBe(
+      '2035-03-31',
+    );
+    expect(civil(SP, cardNextRecurrence(anchor, at(SP, '2036-02-28', 9), SP, 1))).toBe(
+      '2036-02-29',
     );
   });
 
-  it('dia da recorrência 31 em mês de 30 dias: limitado ao fim do mês, mais 3 dias', () => {
-    const anchor = new Date('2035-03-31T15:00:00.000Z');
-    expect(cardAnchoredPeriodEnd(new Date('2035-05-03T15:00:00.000Z'), anchor, SP)).toEqual(
-      new Date('2035-05-03T15:00:00.000Z'),
-    );
-    expect(cardAnchoredPeriodEnd(new Date('2035-06-03T15:00:00.000Z'), anchor, SP)).toEqual(
-      new Date('2035-06-03T15:00:00.000Z'),
-    );
-  });
-
-  it('primeira cobrança logo (atraso): o período vai até 3 dias depois da próxima', () => {
-    const now = new Date('2035-05-10T15:00:00.000Z');
-    const anchor = new Date(now.getTime() + 10 * 60 * 1000);
-    expect(cardAnchoredPeriodEnd(addCalendarMonths(now, 1, SP), anchor, SP)).toEqual(
-      new Date(addCalendarMonths(anchor, 1, SP).getTime() + 3 * DAY),
+  it('antes do start_date, a primeira recorrência é o próprio start_date', () => {
+    const anchor = at(SP, '2035-06-27', 12);
+    expect(cardNextRecurrence(anchor, at(SP, '2035-06-10', 12), SP, 1)).toEqual(anchor);
+    // No mesmo dia civil, mesmo antes da hora do start_date: a seguinte.
+    expect(civil(SP, cardNextRecurrence(anchor, at(SP, '2035-06-27', 6), SP, 1))).toBe(
+      '2035-07-27',
     );
   });
 
-  it('anual: 3 dias depois da cobrança do ano seguinte', () => {
-    const anchor = new Date('2035-01-28T15:00:00.000Z');
-    expect(cardAnchoredPeriodEnd(new Date('2036-01-31T15:00:00.000Z'), anchor, SP, 12)).toEqual(
-      new Date('2036-01-31T15:00:00.000Z'),
+  it('anual: 29/02 vira 28/02 nos anos sem dia 29', () => {
+    const anchor = at(SP, '2036-02-29', 12);
+    expect(civil(SP, cardNextRecurrence(anchor, at(SP, '2036-02-29', 12), SP, 12))).toBe(
+      '2037-02-28',
     );
-  });
-
-  it('Pix pago em atraso (dia 15) e a cobrança do dia 28: nunca menos que 1 mês − 3 dias', () => {
-    // Cobra dia 28 (vencimento 31/03); o Pix de 15/04 pagou até 15/05. A cobrança de 28/04 começa
-    // em 15/05: o calendário daria 15/06; 31/05 daria só 16 dias, então vai a 28/06 + 3 = 01/07.
-    const anchor = new Date('2035-03-28T15:00:00.000Z');
-    expect(cardAnchoredPeriodEnd(new Date('2035-06-15T15:00:00.000Z'), anchor, SP)).toEqual(
-      new Date('2035-07-01T15:00:00.000Z'),
+    expect(civil(SP, cardNextRecurrence(anchor, at(SP, '2039-03-01', 12), SP, 12))).toBe(
+      '2040-02-29',
     );
-    // Pix de 02/04 (até 02/05): 28/05 + 3 = 31/05 já dá 29 dias, então fica nele.
-    expect(cardAnchoredPeriodEnd(new Date('2035-06-02T15:00:00.000Z'), anchor, SP)).toEqual(
-      new Date('2035-05-31T15:00:00.000Z'),
-    );
-  });
-
-  it('nunca menos que 1 mês − 3 dias, para qualquer início e dia de recorrência', () => {
-    for (const anchorDay of [1, 15, 27, 28, 29, 30, 31]) {
-      const anchor = new Date(Date.UTC(2035, 0, anchorDay, 15));
-      for (let offset = 0; offset < 70; offset += 1) {
-        const start = new Date(Date.UTC(2035, 1, 1, 15) + offset * DAY);
-        const natural = addCalendarMonths(start, 1, SP);
-        const end = cardAnchoredPeriodEnd(natural, anchor, SP);
-        const floor = todayIn(SP, new Date(natural.getTime() - 3 * DAY));
-        expect(todayIn(SP, end) >= floor, `${anchorDay} ${start.toISOString()}`).toBe(true);
-        // E no máximo um ciclo a mais: o primeiro dia de cobrança + 3 depois do piso.
-        expect(end.getTime() - natural.getTime()).toBeLessThan(32 * DAY);
-      }
-    }
-  });
-
-  it('anual com Pix pago em atraso: nunca menos que 1 ano − 3 dias, no dia da cobrança anual', () => {
-    const anchor = new Date('2035-03-28T15:00:00.000Z');
-    // Pix anual de 15/04/2035 até 15/04/2036; a cobrança anual de 28/03/2036 começa em 15/04/2036.
-    expect(cardAnchoredPeriodEnd(new Date('2037-04-15T15:00:00.000Z'), anchor, SP, 12)).toEqual(
-      new Date('2038-03-31T15:00:00.000Z'),
-    );
-  });
-
-  it('mantém a hora local através do horário de verão', () => {
-    const NY = 'America/New_York';
-    // 12h em Nova York: 17h UTC no inverno, 16h UTC no verão (a partir de 11/03/2035).
-    const anchor = new Date('2035-02-26T17:00:00.000Z');
-    const end = cardAnchoredPeriodEnd(new Date('2035-04-01T16:00:00.000Z'), anchor, NY);
-    expect(end).toEqual(new Date('2035-03-29T16:00:00.000Z'));
-    expect(todayIn(NY, end)).toBe('2035-03-29');
   });
 });
 
-describe('cardCycleStart', () => {
-  const SP = 'America/Sao_Paulo';
-  const at = (iso: string) => new Date(`${iso}T15:00:00.000Z`);
-  // Cobra dia 28; vencimento 31/03.
-  const base = {
-    anchor: at('2035-03-28'),
-    paidUntil: at('2035-03-31'),
-    timeZone: SP,
-    stepMonths: 1,
-  };
-
-  it('em dia ou adiantado (Pix pago): o próprio início do período', () => {
-    expect(
-      cardCycleStart({ ...base, periodStart: at('2035-03-31'), now: at('2035-03-28') }),
-    ).toEqual(at('2035-03-31'));
-    const pix = { ...base, paidUntil: at('2035-05-15') };
-    expect(
-      cardCycleStart({ ...pix, periodStart: at('2035-05-15'), now: at('2035-04-28') }),
-    ).toEqual(at('2035-05-15'));
+describe('cardPeriodEnd: cenários', () => {
+  it('(a) cobrança no dia da recorrência às 09:00Z, start_date às 15:00Z, hotel em atraso: R_next + 3', () => {
+    // Cobra dia 28 (start_date 28/03 15:00Z); 28/03 recusada, vencimento 31/03 passou. A cobrança
+    // de 28/04 passa às 09:00Z (06:00 no hotel): credita de agora até 28/05 + 3 = 31/05.
+    const end = cardPeriodEnd({
+      base: new Date('2035-04-28T09:00:00.000Z'),
+      approvedAt: new Date('2035-04-28T09:00:00.000Z'),
+      anchor: new Date('2035-03-28T15:00:00.000Z'),
+      timeZone: SP,
+      cycleMonths: 1,
+    });
+    expect(end).toEqual(new Date('2035-05-31T09:00:00.000Z'));
   });
 
-  it('recycling que passa depois do vencimento, antes da próxima recorrência: o vencimento', () => {
-    expect(
-      cardCycleStart({ ...base, periodStart: at('2035-04-05'), now: at('2035-04-05') }),
-    ).toEqual(at('2035-03-31'));
+  it('(b) anual com Pix anual pago no atraso: exatamente 1 ano, nunca 2', () => {
+    // Âncora 28/03/2035; Pix anual de 05/04/2035 pagou até 05/04/2036; a cobrança de 28/03/2036.
+    const end = cardPeriodEnd({
+      base: at(SP, '2036-04-05', 12),
+      approvedAt: at(SP, '2036-03-28', 12),
+      anchor: at(SP, '2035-03-28', 12),
+      timeZone: SP,
+      cycleMonths: 12,
+    });
+    expect(civil(SP, end)).toBe('2037-04-05');
   });
 
-  it('preapproval criado no atraso (agora + 10 min): agora', () => {
-    const now = new Date('2035-04-10T15:10:00.000Z');
-    expect(
-      cardCycleStart({
-        ...base,
-        anchor: now,
-        periodStart: now,
-        now,
-      }),
-    ).toEqual(now);
+  it('(c) Pix pago no dia 15 e a cobrança do dia 28: um mês por cobrança, folga estável', () => {
+    const anchor = at(SP, '2035-03-28', 12);
+    let due = at(SP, '2035-05-15', 12);
+    const gaps: number[] = [];
+    for (let k = 1; k <= 3; k += 1) {
+      const chargedAt = at(SP, recurrence('2035-03-28', k, 1), 12);
+      const end = cardPeriodEnd({
+        base: due,
+        approvedAt: chargedAt,
+        anchor,
+        timeZone: SP,
+        cycleMonths: 1,
+      });
+      expect(civil(SP, end)).toBe(civilAddMonths(civil(SP, due), 1));
+      gaps.push(days(recurrence('2035-03-28', k + 1, 1), civil(SP, end)));
+      due = end;
+    }
+    expect(gaps).toEqual([18, 17, 18]);
   });
 
-  it('cartão retomado meses depois do vencimento: agora', () => {
-    expect(
-      cardCycleStart({ ...base, periodStart: at('2035-07-28'), now: at('2035-07-28') }),
-    ).toEqual(at('2035-07-28'));
+  it('(d) vencimento 31/01 e cobrança no dia 28 por 12 meses: folga entre 3 e 6', () => {
+    const anchor = at(SP, '2035-01-28', 12);
+    let due = at(SP, '2035-01-31', 12);
+    const ends: string[] = [];
+    for (let k = 0; k < 12; k += 1) {
+      const end = cardPeriodEnd({
+        base: due,
+        approvedAt: at(SP, recurrence('2035-01-28', k, 1), 12),
+        anchor,
+        timeZone: SP,
+        cycleMonths: 1,
+      });
+      const gap = days(recurrence('2035-01-28', k + 1, 1), civil(SP, end));
+      expect(gap >= 3 && gap <= 6, `${k}: ${gap}`).toBe(true);
+      ends.push(civil(SP, end));
+      due = end;
+    }
+    // Fevereiro limita 31 a 28: a cobrança de janeiro vai a 03/03 (28/02 + 3), e daí em diante o
+    // vencimento fica no dia 03. Doze cobranças pagam um ano e 3 dias.
+    expect(ends[0]).toBe('2035-03-03');
+    expect(ends[11]).toBe('2036-02-03');
   });
+
+  it('primeira cobrança "agora + 10 min" de um hotel em atraso: R_next + 3', () => {
+    const now = new Date('2035-05-10T15:00:00.000Z');
+    const anchor = new Date(now.getTime() + 10 * 60 * 1000);
+    const end = cardPeriodEnd({
+      base: anchor,
+      approvedAt: anchor,
+      anchor,
+      timeZone: SP,
+      cycleMonths: 1,
+    });
+    expect(civil(SP, end)).toBe('2035-06-13');
+  });
+});
+
+describe('cardPeriodEnd: propriedades', () => {
+  const HOURS: [number, number][] = [
+    [0, 5],
+    [6, 0],
+    [12, 0],
+    [23, 55],
+  ];
+
+  it('P1–P3: âncora em todo dia 1..31, mensal e anual, com e sem atraso, Pix antecipado, 3 fusos', () => {
+    const r = rng(6_2026);
+    let count = 0;
+    for (const zone of ZONES) {
+      for (const step of [1, 12] as const) {
+        for (let anchorDay = 1; anchorDay <= 31; anchorDay += 1) {
+          // Meses de 31 dias em anos bissextos e não: o dia existe no start_date.
+          const year = r.int(2035, 2040);
+          const month = [1, 3, 5, 7, 8, 10, 12][r.int(0, 6)]!;
+          const anchorDate = `${year}-${String(month).padStart(2, '0')}-${String(anchorDay).padStart(2, '0')}`;
+          const [ah, am] = HOURS[r.int(0, 3)]!;
+          const anchor = at(zone, anchorDate, ah, am);
+          for (let i = 0; i < 6; i += 1) {
+            // Aprovação: no dia de uma recorrência (qualquer hora, inclusive 09:00Z) ou num dia
+            // qualquer depois do start_date.
+            const onRecurrence = i % 2 === 0;
+            const approvedDate = onRecurrence
+              ? recurrence(anchorDate, r.int(0, step === 1 ? 14 : 3), step)
+              : civilAddDays(anchorDate, r.int(0, step === 1 ? 450 : 1500));
+            const approvedAt =
+              i === 2
+                ? new Date(`${approvedDate}T09:00:00.000Z`)
+                : at(zone, approvedDate, r.int(0, 23), r.int(0, 59));
+            // Base: em atraso (agora), alinhada (vencimento 3 dias depois da recorrência) ou com
+            // Pix antecipado (vencimento à frente da recorrência, até um ciclo e pouco).
+            const kind = r.int(0, 2);
+            const [bh, bm] = HOURS[r.int(0, 3)]!;
+            const base =
+              kind === 0
+                ? approvedAt
+                : kind === 1
+                  ? at(zone, civilAddDays(approvedDate, CARD_LEAD_DAYS), bh, bm)
+                  : at(zone, civilAddDays(approvedDate, r.int(0, step === 1 ? 40 : 400)), bh, bm);
+            checkCase({
+              zone,
+              step,
+              anchor,
+              approvedAt,
+              base: base.getTime() >= approvedAt.getTime() ? base : approvedAt,
+              label: `${zone} ${step} âncora ${anchor.toISOString()} aprovada ${approvedAt.toISOString()} base ${base.toISOString()}`,
+            });
+            count += 1;
+          }
+        }
+      }
+    }
+    expect(count).toBe(3 * 2 * 31 * 6);
+  }, 60_000);
+
+  it('P4: cobranças seguidas no dia da recorrência, vencimento em todo dia: crédito e folga estáveis', () => {
+    const r = rng(4_2026);
+    const dues: string[] = [];
+    for (const prefix of ['2035-01', '2036-01', '2035-04']) {
+      const last = prefix.endsWith('04') ? 30 : 31;
+      for (let d = 1; d <= last; d += 1) dues.push(`${prefix}-${String(d).padStart(2, '0')}`);
+    }
+    for (let d = 1; d <= 29; d += 1) dues.push(`2036-02-${String(d).padStart(2, '0')}`);
+    for (let d = 1; d <= 28; d += 1) dues.push(`2035-02-${String(d).padStart(2, '0')}`);
+
+    dues.forEach((dueDate, i) => {
+      const zone = ZONES[i % ZONES.length]!;
+      for (const step of [1, 12] as const) {
+        const [h, m] = HOURS[r.int(0, 3)]!;
+        let due = at(zone, dueDate, h, m);
+        // `cardStartDate`: o start_date é o vencimento − 3 dias.
+        const anchor = new Date(due.getTime() - CARD_LEAD_DAYS * DAY);
+        const anchorDate = civil(zone, anchor);
+        const charges = step === 1 ? 14 : 4;
+        for (let k = 0; k < charges; k += 1) {
+          const chargedDate = recurrence(anchorDate, k, step);
+          const approvedAt =
+            k % 3 === 0
+              ? new Date(`${chargedDate}T09:00:00.000Z`)
+              : at(zone, chargedDate, r.int(0, 23), r.int(0, 59));
+          const label = `${zone} ${step} vencimento ${dueDate} cobrança ${k}`;
+          // Sem atraso: a cobrança cai antes do vencimento.
+          expect(chargedDate < civil(zone, due), label).toBe(true);
+          const end = checkCase({ zone, step, anchor, approvedAt, base: due, label });
+          const credited = days(civil(zone, due), civil(zone, end));
+          if (step === 1) {
+            expect(credited >= 28 && credited <= 34, `${label}: ${credited}`).toBe(true);
+          } else {
+            expect(credited >= 365 && credited <= 372, `${label}: ${credited}`).toBe(true);
+          }
+          const gap = days(recurrence(anchorDate, k + 1, step), civil(zone, end));
+          expect(gap >= 3 && gap <= 6, `${label}: folga ${gap}`).toBe(true);
+          due = end;
+        }
+      }
+    });
+  }, 60_000);
+
+  it('P5: recusada no dia da recorrência e aprovada dias depois (atraso): credita de agora', () => {
+    const r = rng(5_2026);
+    for (const zone of ZONES) {
+      for (const step of [1, 12] as const) {
+        for (let anchorDay = 1; anchorDay <= 31; anchorDay += 2) {
+          const anchorDate = `2035-${step === 1 ? '01' : '03'}-${String(anchorDay).padStart(2, '0')}`;
+          const anchor = at(zone, anchorDate, 12);
+          const k = r.int(0, step === 1 ? 13 : 2);
+          const refusedDate = recurrence(anchorDate, k, step);
+          const nextDate = recurrence(anchorDate, k + 1, step);
+          // Vencimento 3 dias depois da recusa; aprovada depois do vencimento e antes da próxima.
+          const due = at(zone, civilAddDays(refusedDate, CARD_LEAD_DAYS), 12);
+          const after = r.int(CARD_LEAD_DAYS + 1, days(refusedDate, nextDate) - 1);
+          const approvedAt = at(zone, civilAddDays(refusedDate, after), r.int(0, 23), r.int(0, 59));
+          const base = approvedAt.getTime() > due.getTime() ? approvedAt : due;
+          expect(base, `${zone} ${anchorDate}`).toEqual(approvedAt);
+          const end = checkCase({
+            zone,
+            step,
+            anchor,
+            approvedAt,
+            base,
+            label: `${zone} ${step} recusada ${refusedDate} aprovada ${approvedAt.toISOString()}`,
+          });
+          expect(civil(zone, end) >= civilAddMonths(civil(zone, approvedAt), step)).toBe(true);
+        }
+      }
+    }
+  }, 60_000);
 });

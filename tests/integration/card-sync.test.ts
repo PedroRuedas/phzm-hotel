@@ -736,14 +736,17 @@ describe('folga do cartão ao longo do ano (spec §5.1, start_date)', () => {
   }
 
   // Meio-dia no fuso do hotel (15h UTC): o dia civil é o mesmo em UTC e no hotel.
+  // Fim depois de 12 cobranças: quando fevereiro limita o dia (31, 30, 29), a cobrança desse mês
+  // vai a 3 dias depois da recorrência seguinte (28/02 + 3) e o vencimento passa a esse dia; o
+  // hotel ganha até 3 dias uma vez, nunca mais que isso, e a folga não cresce.
   it.each([
-    ['31/01', '2034-01-31T15:00:00.000Z', '2035-01-31'],
-    ['30/04', '2034-04-30T15:00:00.000Z', '2035-04-30'],
-    ['29/01', '2034-01-29T15:00:00.000Z', '2035-01-29'],
+    ['31/01', '2034-01-31T15:00:00.000Z', '2035-02-03'],
+    ['30/04', '2034-04-30T15:00:00.000Z', '2035-05-02'],
+    ['29/01', '2034-01-29T15:00:00.000Z', '2035-02-01'],
     ['01/03', '2034-03-01T15:00:00.000Z', '2035-03-01'],
     ['03/03', '2034-03-03T15:00:00.000Z', '2035-03-03'],
   ])(
-    'vencimento %s: 12 cobranças mensais, a folga fica entre 2 e 4 dias',
+    'vencimento %s: 12 cobranças mensais, a folga fica entre 3 e 6 dias',
     async (_label, due, endAfterYear) => {
       const dueAt = new Date(due);
       const h = await hotel(`gap${dueAt.getUTCDate()}${dueAt.getUTCMonth()}`);
@@ -775,10 +778,9 @@ describe('folga do cartão ao longo do ano (spec §5.1, start_date)', () => {
         paidUntil = sub.current_period_end!;
       }
       expect(
-        gaps.every((gap) => gap >= 2 && gap <= 4),
+        gaps.every((gap) => gap >= 3 && gap <= 6),
         `folgas: ${gaps.join(', ')}`,
       ).toBe(true);
-      // 12 cobranças pagam 12 meses: o hotel não ganha nem perde dias no ano.
       const end = (await subscriptionOf(h.tenantId)).current_period_end!;
       expect(todayIn(TZ, end)).toBe(endAfterYear);
     },
@@ -788,12 +790,16 @@ describe('folga do cartão ao longo do ano (spec §5.1, start_date)', () => {
    * Cartão que cobra dia 28 (vencimento 31/03/2034): a cobrança de 28/03 sai com `outcome` e o
    * hotel fica PAST_DUE (o billing.tick de 01/04).
    */
-  async function cardRefusedOn28March(tag: string, outcome: 'rejected' | 'recycling') {
+  async function cardRefusedOn28March(
+    tag: string,
+    outcome: 'rejected' | 'recycling',
+    input: { plan: 'POUSADA'; cycle: 'MONTHLY' | 'YEARLY'; payerEmail: string } = POUSADA_MENSAL,
+  ) {
     const dueAt = new Date('2034-03-31T15:00:00.000Z');
     const h = await hotel(tag);
     await owner.query(`update tenant set trial_ends_at = $2 where id = $1`, [h.tenantId, dueAt]);
     const before = new Date(dueAt.getTime() - 10 * DAY);
-    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps(before));
+    await startCardSubscription(h.headers, h.slug, input, deps(before));
     const row = (await cardRows(h.tenantId))[0]!;
     mp.fakeAuthorizePreapproval(row.preapproval_id);
     await syncCardSubscription(h.tenantId, row.preapproval_id, deps(before));
@@ -852,33 +858,85 @@ describe('folga do cartão ao longo do ano (spec §5.1, start_date)', () => {
     return diffDays(todayIn(TZ, mpChargeDate(start, k)), due);
   }
 
-  it('Pix pago em atraso no dia 15 e a cobrança do dia 28: credita até 01/07, não 16 dias', async () => {
+  it('(c) Pix pago em atraso no dia 15 e a cobrança do dia 28: credita 1 mês, até 15/06', async () => {
     const { h, row, start, paidUntil } = await pixPaidLate('late15', 15);
     expect(todayIn(TZ, paidUntil)).toBe('2034-05-15');
 
-    // Começa em 15/05: o calendário daria 15/06; 28/05 + 3 = 31/05 daria só 16 dias.
+    // Começa em 15/05: o calendário dá 15/06, depois de 28/05 + 3 = 31/05. A regra antiga ia a
+    // 01/07 (realinhava na recorrência seguinte, quase um mês de presente); a nova paga um ciclo e
+    // a próxima cobrança (28/05) cai 18 dias antes do vencimento.
     const end = await charge(h, row.preapproval_id, start, 1);
-    expect(todayIn(TZ, end)).toBe('2034-07-01');
-    expect(alignment(start, end)).toBe(3);
+    expect(todayIn(TZ, end)).toBe('2034-06-15');
+    expect(alignment(start, end)).toBe(18);
   });
 
-  it('recycling que passa em 05/04, depois do vencimento de 31/03: vai a 01/05, como a recorrência', async () => {
+  it('recycling que passa em 05/04, depois do vencimento de 31/03: credita de agora, até 05/05', async () => {
     const { h, row, start } = await cardRefusedOn28March('recyclate', 'recycling');
-    // O MP tenta de novo e passa em 05/04. A cobrança é a renovação de 31/03 (agendada para 28/03):
-    // cobre os dias de atraso e termina 3 dias depois da cobrança de 28/04, não em 31/05.
+    // O MP tenta de novo e passa em 05/04, com o hotel em atraso: como o Pix, conta de agora
+    // (05/04 → 05/05), depois de 28/04 + 3 = 01/05. A regra antiga cobria os dias de atraso e
+    // terminava em 01/05; a nova não devolve os dias de atraso, mas paga um ciclo inteiro.
     const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
     await expect(
       syncAuthorizedPayment(h.tenantId, ap.id, deps(new Date('2034-04-05T15:00:00.000Z'))),
     ).resolves.toBe('APPROVED');
     const late = (await subscriptionOf(h.tenantId)).current_period_end!;
-    expect(todayIn(TZ, late)).toBe('2034-05-01');
-    // A seguinte volta ao normal: 28/04 paga até 31/05.
+    expect(todayIn(TZ, late)).toBe('2034-05-05');
+    // A seguinte (28/04) paga mais um mês: 05/06 (antes ia a 31/05).
     const next = await charge(h, row.preapproval_id, start, 1);
-    expect(todayIn(TZ, next)).toBe('2034-05-31');
+    expect(todayIn(TZ, next)).toBe('2034-06-05');
+    expect(alignment(start, next)).toBe(8);
+  });
+
+  it('(a) cobrança no dia da recorrência às 09:00Z (start_date às 15:00Z) depois de recusa e atraso: até R_next + 3', async () => {
+    const { h, row } = await cardRefusedOn28March('rec0900', 'rejected');
+    // 28/03 recusada; o hotel segue em atraso. A cobrança de 28/04 passa às 09:00Z (06:00 no
+    // hotel), antes da hora do start_date. A regra antiga a tomava pela renovação de 31/03 e ia só a
+    // 01/05 (3 dias); a nova conta de agora e vai a 28/05 + 3 = 31/05.
+    const chargedAt = new Date('2034-04-28T09:00:00.000Z');
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps(chargedAt))).resolves.toBe(
+      'APPROVED',
+    );
+    const sub = await subscriptionOf(h.tenantId);
+    expect(sub.status).toBe('ACTIVE');
+    expect(sub.current_period_end).toEqual(new Date('2034-05-31T09:00:00.000Z'));
+  });
+
+  it('(b) anual com Pix anual pago no atraso: a cobrança anual seguinte credita 1 ano, nunca 2', async () => {
+    const POUSADA_ANUAL = { plan: 'POUSADA', cycle: 'YEARLY', payerEmail: 'dono@mp.com' } as const;
+    const { h, row, start } = await cardRefusedOn28March('annualpix', 'rejected', POUSADA_ANUAL);
+    // Pix anual pago em 05/04/2034: até 05/04/2035.
+    const pixAt = new Date('2034-04-05T15:00:00.000Z');
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'YEARLY' },
+      deps(pixAt),
+    );
+    const { rows: pixRows } = await owner.query<{ provider_payment_id: string }>(
+      `select provider_payment_id from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    mp.approve(pixRows[0]!.provider_payment_id);
+    await expect(syncSubscriptionPayment(h.tenantId, pix.id, deps(pixAt))).resolves.toBe(
+      'APPROVED',
+    );
+    expect(todayIn(TZ, (await subscriptionOf(h.tenantId)).current_period_end!)).toBe('2035-04-05');
+
+    // A cobrança anual de 28/03/2035: de 05/04/2035 a 05/04/2036. A regra antiga ia a 31/03/2037.
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    const chargedAt = mpChargeDate(start, 12);
+    expect(todayIn(TZ, chargedAt)).toBe('2035-03-28');
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps(chargedAt))).resolves.toBe(
+      'APPROVED',
+    );
+    const sub = await subscriptionOf(h.tenantId);
+    expect(sub.status).toBe('ACTIVE');
+    expect(todayIn(TZ, sub.current_period_end!)).toBe('2036-04-05');
   });
 
   it.each([1, 10, 15, 20, 27])(
-    'Pix pago em atraso no dia %i de abril e 3 cobranças: cada uma paga ao menos 27 dias',
+    '(c) Pix pago em atraso no dia %i de abril e 3 cobranças: cada uma paga 1 mês, folga estável',
     async (pixDay) => {
       const { h, row, start, paidUntil } = await pixPaidLate(`late${pixDay}`, pixDay);
       let due = paidUntil;
@@ -893,17 +951,18 @@ describe('folga do cartão ao longo do ano (spec §5.1, start_date)', () => {
         aligned.push(alignment(start, next));
         due = next;
       }
+      // Cada cobrança paga um mês pelo calendário (a regra antiga dava quase dois na primeira, para
+      // realinhar). A folga até o vencimento fica no mínimo em 3 dias e não cresce: varia só com o
+      // tamanho do mês.
       expect(
-        credited.every((days) => days >= 27),
+        credited.every((days) => days >= 28 && days <= 31),
         `dias: ${credited.join(', ')}`,
       ).toBe(true);
-      // Depois da primeira cobrança o vencimento fica 2 a 4 dias depois de uma cobrança do MP;
-      // as seguintes pagam um mês cada (não perdem nem ganham dias).
       expect(
-        aligned.every((gap) => gap >= 2 && gap <= 4),
+        aligned.every((gap) => gap >= 3),
         `folgas: ${aligned.join(', ')}`,
       ).toBe(true);
-      expect(credited.slice(1).every((days) => days >= 28 && days <= 31)).toBe(true);
+      expect(Math.max(...aligned) - Math.min(...aligned)).toBeLessThanOrEqual(3);
     },
   );
 });

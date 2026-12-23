@@ -217,26 +217,40 @@ data já passou. Motivo: `subscriptionState` conta o dia do vencimento como dia 
 3 dias antes, o cartão passa (ou falha e o MP retenta) antes de o hotel virar `PAST_DUE`, e o Pix e
 o e-mail de atraso não aparecem a cada renovação. O hotel não perde dias: o período de cada cobrança
 começa em `later(now, currentPeriodEnd)` (D7 da 6A). Nas cobranças seguintes o MP repete o dia do
-`start_date` (limitado ao tamanho do mês 🟡, a confirmar no sandbox). Para a folga continuar em 3
-dias todo mês, o fim do período pago por uma cobrança do cartão não é "início + 1 mês" (31/01 →
-28/02 → 28/03 faria a cobrança do dia 28 cair no próprio vencimento a partir de março): é ancorado
-no `start_date` (`cardAnchoredPeriodEnd`): o primeiro "dia da recorrência + 3 dias" (de mês em
-mês, ou de ano em ano no anual) que não fica antes de "fim pelo calendário − 3 dias", em dias
-civis no fuso do hotel. Regra do controlador: **uma cobrança do cartão nunca paga menos que um
-ciclo menos a folga de 3 dias.** Escolher o candidato mais próximo do fim pelo calendário não
-garante isso: cartão que cobra dia 28, cobrança de 28/03 recusada, Pix pago em atraso em 15/04 (até
-15/05); a cobrança de 28/04 começaria em 15/05 e o mais próximo de 15/06 é 31/05, 16 dias por uma
-mensalidade. Com o piso, vai a 01/07 (28/06 + 3): uma única vez até quase um ciclo a mais, e daí
-em diante o vencimento volta a cair 3 dias depois de uma cobrança. O "fim pelo calendário" conta
-do início do ciclo que a cobrança paga (`cardCycleStart`): normalmente o início do período; com o
-hotel em atraso, o vencimento, se nenhuma recorrência caiu entre ele e agora (a renovação agendada
-antes do vencimento que o MP retentou, `recycling`, e passou depois), ou agora, se já caiu
-(preapproval criado no atraso, cartão retomado meses depois). Vale para qualquer vencimento (29,
-30, 31 e os dias 1 a 3, cujo `start_date` cai no mês anterior) e para o anual. Consequências: 12
-cobranças alinhadas pagam 12 meses, sem erro acumulado; a primeira cobrança "agora + 10 min" de um
-hotel em atraso paga até 3 dias depois da próxima (1 mês e 3 dias); uma cobrança que passa depois
-do vencimento (`recycling` longo) cobre também os dias de atraso e termina 3 dias depois da
-recorrência seguinte (sem um mês de graça). O Pix e a confirmação manual continuam pelo calendário.
+`start_date` (limitado ao tamanho do mês 🟡, a confirmar no sandbox: 31/01 → 28/02 → 31/03, sempre
+contado do `start_date`). Regra do controlador para o fim do período pago por uma cobrança aprovada
+do cartão (`cardPeriodEnd`), em datas civis no fuso do hotel (a hora em que o MP processa não conta):
+- **base**: como no Pix, o maior entre agora e o vencimento (em atraso, conta de agora);
+- **calendário**: base + 1 mês (ou + 1 ano no anual), como no Pix;
+- **próxima recorrência**: a primeira data de cobrança do MP depois do dia em que a cobrança foi
+  aprovada; **ancorado** = essa data + 3 dias;
+- **fim** = o mais tarde entre calendário e ancorado, na hora do vencimento.
+
+O dia da aprovação é o do relógio de quem credita (webhook, varredura), não o `debit_date` da
+cobrança: ele nunca vem antes da cobrança real, enquanto o `debit_date` de uma cobrança retentada ou
+processada perto da meia-noite pode cair um dia antes e apontar a recorrência que está sendo paga.
+
+O que o hotel ganha, em cada caso:
+- **Em dia, cobrança no dia da recorrência**: um mês (ou um ano). A cobrança seguinte cai de 3 a 6
+  dias antes do vencimento, para sempre; a folga não cresce.
+- **Fevereiro encurta o dia** (vencimento 31/01, cobra dia 28): o calendário daria 28/02, que é o
+  próprio dia da cobrança seguinte; o fim vai a 03/03 (28/02 + 3). O hotel ganha até 3 dias uma vez
+  e o vencimento passa a ser dia 03. Nunca ganha mais que 6 dias além do calendário.
+- **Pix pago antes da cobrança** (vencimento à frente da recorrência, por exemplo Pix pago dia 15 e
+  cartão que cobra dia 28): cada cobrança paga um mês pelo calendário (15/05 → 15/06). A cobrança
+  seguinte cai bem antes do vencimento (folga de ~18 dias, estável).
+- **Anual com Pix anual pago no atraso** (cobra 28/03, Pix de 05/04 pagou até 05/04 do ano seguinte):
+  a cobrança anual de 28/03 paga exatamente um ano (até 05/04 do outro ano), nunca dois.
+- **Em atraso** (cobrança recusada e aprovada depois do vencimento numa retentativa, cartão
+  cadastrado no atraso com "agora + 10 min", cobrança que passa no dia da recorrência às 06:00 depois
+  de uma recusa): conta de agora, como o Pix; os dias de atraso não voltam. Se a próxima recorrência
+  estiver perto, o fim vai a ela + 3 dias (até 6 dias além de um mês), para a cobrança seguinte não
+  cair no vencimento.
+
+Garantias com teste de propriedade (`tests/unit/subscription-calendar.test.ts`, âncoras em todo dia,
+mensal e anual, três fusos): nunca menos que um ciclo a partir da base; no máximo 6 dias além dele; a
+próxima cobrança do MP sempre pelo menos 3 dias antes do novo vencimento. O Pix e a confirmação
+manual continuam pelo calendário.
 
 **Pix e confirmação manual com cartão 🟡.**
 - Com cartão `AUTHORIZED`, o botão "Gerar Pix" some e a página diz "Cobrança automática no cartão.
