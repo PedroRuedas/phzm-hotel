@@ -20,6 +20,7 @@ import {
   createSubscriptionCharge,
   InvalidBillingDocumentError,
   OwnerNotFoundError,
+  PixBlockedByCardError,
   PlatformPaymentsUnavailableError,
   saveBillingDocument,
   SubscriptionChargeFailedError,
@@ -60,6 +61,7 @@ function translate(error: unknown, at: number): ActionFailure {
     error instanceof OwnerNotFoundError ||
     error instanceof InvalidBillingDocumentError ||
     error instanceof PlatformPaymentsUnavailableError ||
+    error instanceof PixBlockedByCardError ||
     error instanceof SubscriptionChargeFailedError ||
     error instanceof RoomLimitError
   ) {

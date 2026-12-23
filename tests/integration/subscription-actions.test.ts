@@ -456,6 +456,40 @@ describe('cartão na página Assinatura', () => {
     });
   });
 
+  it('Gerar Pix com cartão AUTHORIZED e hotel em dia é recusado no servidor (aba velha)', async () => {
+    const h = await hotel('card-pix-server');
+    requestHeaders = h.ownerHeaders;
+    expect(await saveBillingDocumentAction(h.slug, null, documentForm(CNPJ))).toMatchObject({
+      ok: true,
+    });
+    await insertCard(h.tenantId, 'AUTHORIZED');
+
+    // TRIAL: o botão está escondido, mas uma aba velha ainda chama a action.
+    expect(
+      await createSubscriptionChargeAction(h.slug, { plan: 'POUSADA', billingCycle: 'MONTHLY' }),
+    ).toEqual({
+      ok: false,
+      at: expect.any(Number),
+      error:
+        'A cobrança automática no cartão já está ativa: não é preciso gerar Pix. Para pagar por Pix, cancele antes a cobrança no cartão.',
+    });
+    await setTenantStatus(h.tenantId, 'ACTIVE', new Date(Date.now() + 8 * DAY));
+    expect(
+      await createSubscriptionChargeAction(h.slug, { plan: 'POUSADA', billingCycle: 'MONTHLY' }),
+    ).toMatchObject({ ok: false });
+    expect(mp.callsTo('createPix')).toHaveLength(0);
+    const { rows } = await owner.query(`select 1 from subscription_payment where tenant_id = $1`, [
+      h.tenantId,
+    ]);
+    expect(rows).toHaveLength(0);
+
+    // Em atraso o Pix volta (com o aviso de não pagar duas vezes).
+    await setTenantStatus(h.tenantId, 'PAST_DUE', new Date(Date.now() - 2 * DAY));
+    expect(
+      await createSubscriptionChargeAction(h.slug, { plan: 'POUSADA', billingCycle: 'MONTHLY' }),
+    ).toMatchObject({ ok: true });
+  });
+
   it('depois de uma cobrança no cartão, a próxima é o fim do período menos 3 dias', async () => {
     const h = await hotel('card-next');
     await insertCard(h.tenantId, 'AUTHORIZED', new Date(Date.now() - 2 * DAY));

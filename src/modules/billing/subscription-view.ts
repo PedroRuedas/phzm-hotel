@@ -17,6 +17,7 @@ import { requireMembership } from '@/server/auth/session';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
+import { pixBlockedByCard } from './card-rules';
 import { syncCardSubscription } from './card-sync';
 import { chargeAmount, PLANS, smallestPlanFor, type BillingCycle, type PlanKey } from './plans';
 import { cardAvailable, getPlatformMp } from './platform-mp';
@@ -304,7 +305,7 @@ export async function getSubscriptionView(
     history,
     paidUntil: paidUntil.toISOString(),
     card,
-    pixHidden: cardAuthorized && (tenant.status === 'TRIAL' || tenant.status === 'ACTIVE'),
+    pixHidden: pixBlockedByCard(cardRow?.status, tenant.status),
     pixCardWarning: cardAuthorized && LATE_STATUSES.has(tenant.status),
     loginEmail,
   };

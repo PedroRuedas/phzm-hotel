@@ -7,6 +7,7 @@ import {
   cardStartDate,
   pendingBaseChanged,
 } from '@/modules/billing/card-subscription';
+import { pixBlockedByCard } from '@/modules/billing/card-rules';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -112,5 +113,18 @@ describe('cardReason e cardFrequency', () => {
   it('mensal a cada 1 mês, anual a cada 12', () => {
     expect(cardFrequency('MONTHLY')).toBe(1);
     expect(cardFrequency('YEARLY')).toBe(12);
+  });
+});
+
+describe('pixBlockedByCard', () => {
+  it('só com o cartão AUTHORIZED e o hotel em dia', () => {
+    expect(pixBlockedByCard('AUTHORIZED', 'TRIAL')).toBe(true);
+    expect(pixBlockedByCard('AUTHORIZED', 'ACTIVE')).toBe(true);
+    for (const late of ['PAST_DUE', 'RESTRICTED', 'SUSPENDED'] as const) {
+      expect(pixBlockedByCard('AUTHORIZED', late)).toBe(false);
+    }
+    for (const card of ['PENDING', 'PAUSED', 'CANCELLED', null, undefined] as const) {
+      expect(pixBlockedByCard(card, 'ACTIVE')).toBe(false);
+    }
   });
 });

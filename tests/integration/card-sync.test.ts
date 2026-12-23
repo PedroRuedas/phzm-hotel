@@ -679,18 +679,33 @@ describe('syncCardPaymentReversal', () => {
 });
 
 describe('cobrança em dobro', () => {
-  it('Pix aprovado com cartão AUTHORIZED depois de uma cobrança recycling → double_charge_possible', async () => {
-    const h = await hotel('double');
-    const row = await activate(h);
-    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'recycling' });
-    await syncAuthorizedPayment(h.tenantId, ap.id, deps());
-
+  /**
+   * Com o cartão AUTHORIZED e o hotel em dia o Pix é recusado: ele nasce num atraso e o status
+   * volta ao de antes (o que a aprovação compara é o status na hora de aprovar).
+   */
+  async function pixGeneratedWhileLate(h: Hotel) {
+    const before = (await subscriptionOf(h.tenantId)).status;
+    await owner.query(`update tenant set status = 'PAST_DUE' where id = $1`, [h.tenantId]);
     const pix = await createSubscriptionCharge(
       h.headers,
       h.slug,
       { plan: 'POUSADA', billingCycle: 'MONTHLY' },
       deps(),
     );
+    await owner.query(`update tenant set status = $2::tenant_status where id = $1`, [
+      h.tenantId,
+      before,
+    ]);
+    return pix;
+  }
+
+  it('Pix aprovado com cartão AUTHORIZED depois de uma cobrança recycling → double_charge_possible', async () => {
+    const h = await hotel('double');
+    const row = await activate(h);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'recycling' });
+    await syncAuthorizedPayment(h.tenantId, ap.id, deps());
+
+    const pix = await pixGeneratedWhileLate(h);
     const { rows } = await owner.query<{ provider_payment_id: string }>(
       `select provider_payment_id from subscription_payment where id = $1`,
       [pix.id],
@@ -713,12 +728,7 @@ describe('cobrança em dobro', () => {
     const ok = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
     await syncAuthorizedPayment(h.tenantId, ok.id, deps());
 
-    const pix = await createSubscriptionCharge(
-      h.headers,
-      h.slug,
-      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
-      deps(),
-    );
+    const pix = await pixGeneratedWhileLate(h);
     const { rows } = await owner.query<{ provider_payment_id: string }>(
       `select provider_payment_id from subscription_payment where id = $1`,
       [pix.id],

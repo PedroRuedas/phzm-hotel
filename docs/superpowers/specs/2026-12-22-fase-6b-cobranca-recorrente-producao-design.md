@@ -223,7 +223,9 @@ continua uns 3 dias antes do fim do período.
 - Com cartão `AUTHORIZED`, o botão "Gerar Pix" some e a página diz "Cobrança automática no cartão.
   Próxima cobrança em {data}." Em `PAST_DUE` ou pior, o Pix volta como saída, com o aviso "O cartão
   ainda pode ser cobrado pelo Mercado Pago. Se pagar por Pix, cancele a cobrança automática para não
-  pagar duas vezes."
+  pagar duas vezes." A regra é uma só (`pixBlockedByCard`, em `card-rules.ts`): a página a usa para
+  esconder o botão e `createSubscriptionCharge` para recusar no servidor com `PixBlockedByCardError`
+  (uma aba velha ainda chama a action), antes de criar qualquer linha ou chamar o MP.
 - Ativar o cartão com um Pix `PENDING` aberto cancela esse Pix (como D13 da 6A).
 - Uma cobrança do cartão aprovada também encerra o Pix `PENDING` do hotel (gerado no atraso, por
   exemplo durante o `recycling`): `cancelPending(…, 'card_paid')` na transação do crédito e o

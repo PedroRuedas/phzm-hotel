@@ -3,6 +3,8 @@
  * ou não um `PENDING`, descrição e frequência. Sem banco, sem MP e sem sessão: a ativação
  * (`card-subscription.ts`) e a varredura do worker (`billing.card-sweep`) usam as mesmas.
  */
+import type { CardSubscriptionStatus, TenantStatus } from '@/generated/prisma/enums';
+
 import { PLANS, type BillingCycle, type PlanKey } from './plans';
 
 const MIN = 60 * 1000;
@@ -56,4 +58,16 @@ export function cardReason(plan: PlanKey, cycle: BillingCycle): string {
 /** Meses entre as cobranças: o anual é um preapproval de 12 em 12 meses. */
 export function cardFrequency(cycle: BillingCycle): 1 | 12 {
   return cycle === 'YEARLY' ? 12 : 1;
+}
+
+/**
+ * Cartão `AUTHORIZED` e hotel em dia (`TRIAL`/`ACTIVE`): o MP cobra sozinho, então não há Pix. A
+ * página esconde o "Gerar Pix" e `createSubscriptionCharge` recusa (uma aba velha ainda chama a
+ * action). Em atraso o Pix volta, com o aviso de não pagar duas vezes.
+ */
+export function pixBlockedByCard(
+  cardStatus: CardSubscriptionStatus | null | undefined,
+  tenantStatus: TenantStatus,
+): boolean {
+  return cardStatus === 'AUTHORIZED' && (tenantStatus === 'TRIAL' || tenantStatus === 'ACTIVE');
 }
