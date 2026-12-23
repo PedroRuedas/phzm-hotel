@@ -501,6 +501,28 @@ describe('changeCardPlan', () => {
     expect(mp.preapprovals.get(h.preapprovalId)?.amountCents).toBe(19900);
   });
 
+  it('falha do MP com pendente do desconto de fundador → o pendente anterior volta', async () => {
+    const h = await activeHotel('tfounder');
+    // O admin ligou o fundador e o MP falhou: 9950 ficou pendente, o MP cobra 19900.
+    await owner.query(`update subscription set founder_discount = true where tenant_id = $1`, [
+      h.tenantId,
+    ]);
+    await owner.query(
+      `update card_preapproval set card_amount_pending = 9950 where preapproval_id = $1`,
+      [h.preapprovalId],
+    );
+    mp.failNext('UNAVAILABLE');
+    await expect(
+      changeCardPlan(h.headers, h.slug, { plan: 'HOTEL' }, deps()),
+    ).rejects.toBeInstanceOf(CardPlanChangeError);
+    // A divergência continua visível: o pendente do fundador não some.
+    expect((await cardRows(h.tenantId))[0]).toMatchObject({
+      card_plan: 'POUSADA',
+      card_amount: 19900,
+      card_amount_pending: 9950,
+    });
+  });
+
   it('com PAUSED pede para reativar no Mercado Pago', async () => {
     const h = await activeHotel('pausa');
     await mp.updatePreapproval(FAKE_PLATFORM_TOKEN, h.preapprovalId, { status: 'paused' });

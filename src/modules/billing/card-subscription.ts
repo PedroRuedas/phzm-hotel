@@ -476,6 +476,7 @@ export async function changeCardPlan(
             cardPlan: true,
             cardCycle: true,
             cardAmount: true,
+            cardAmountPending: true,
           },
         },
       },
@@ -512,10 +513,12 @@ export async function changeCardPlan(
         code: mpCode(error),
       }),
     );
+    // Volta ao pendente de antes (por exemplo, o do desconto de fundador que também falhou no
+    // MP), não a `null`: apagá-lo esconderia que o MP ainda cobra o valor antigo.
     await withTenant(tenantId, (tx) =>
       tx.cardPreapproval.updateMany({
         where: { id: card.id, tenantId, cardAmountPending: amount },
-        data: { cardAmountPending: null },
+        data: { cardAmountPending: card.cardAmountPending },
       }),
     );
     throw new CardPlanChangeError(CARD_PLAN_CHANGE_FAILED);
