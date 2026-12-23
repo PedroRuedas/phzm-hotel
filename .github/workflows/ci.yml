@@ -109,3 +109,35 @@ jobs:
 
       - name: Build do alvo worker
         run: docker build --target worker --tag phzm-hotel:worker .
+
+      - name: Smoke test do worker
+        run: |
+          docker run --rm phzm-hotel:worker sh -ec '
+            test "$(id -un)" = node
+            test "$(stat -c %U:%G /app)" = node:node
+            node --check dist/worker.js
+            node --check scripts/release.mjs
+          '
+
+      - name: Smoke test do web
+        run: |
+          docker run --rm phzm-hotel:web sh -ec '
+            test "$(id -un)" = node
+            test "$(stat -c %U:%G /app)" = node:node
+          '
+          container=$(docker run --rm -d -p 127.0.0.1:3000:3000 \
+            -e DATABASE_URL=postgresql://phzm_web:ci@127.0.0.1:1/phzm \
+            -e BETTER_AUTH_SECRET=ci-secret-ci-secret-ci-secret-0123456789 \
+            -e BETTER_AUTH_URL=http://localhost:3000 \
+            -e APP_URL=http://localhost:3000 \
+            phzm-hotel:web)
+          trap 'docker logs "$container" || true; docker rm -f "$container" || true' EXIT
+          for attempt in $(seq 1 30); do
+            status=$(curl -s --max-time 5 -o /tmp/phzm-health.json -w '%{http_code}' http://127.0.0.1:3000/api/health || true)
+            if [ "$status" = 503 ]; then
+              jq -e '.ok == false and .db == "down"' /tmp/phzm-health.json
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
