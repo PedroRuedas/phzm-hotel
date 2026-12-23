@@ -231,6 +231,13 @@ describe('visão da página Assinatura', () => {
     );
   });
 
+  it('Limpeza recebe ForbiddenError também quando o hotel está SUSPENDED', async () => {
+    const h = await hotel('hk-suspended');
+    const headers = await h.headersOf('housekeeping');
+    await owner.query("update tenant set status = 'SUSPENDED' where id = $1", [h.tenantId]);
+    await expect(getSubscriptionView(headers, h.slug)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
   it('Gerente e Recepção veem só o status, sem planos, histórico nem cobrança', async () => {
     const h = await hotel('ro');
     for (const role of ['manager', 'front_desk'] as const) {

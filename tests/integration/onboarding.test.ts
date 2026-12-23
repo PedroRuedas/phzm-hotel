@@ -7,7 +7,7 @@ let requestHeaders = new Headers();
 vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
 
 import { dismissOnboardingAction } from '@/app/(app)/[tenantSlug]/(hoje)/actions';
-import { getOnboarding } from '@/modules/onboarding/checklist';
+import { dismissOnboarding, getOnboarding } from '@/modules/onboarding/checklist';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import type { Role } from '@/server/auth/permissions';
@@ -159,14 +159,17 @@ describe('Primeiros passos', () => {
        values (gen_random_uuid(), $1, $2, 'BOOKING', 'x', 'h', 'hash', 'u')`,
       [h.tenantId, room.id],
     );
-    const o = await getOnboarding(h.ownerHeaders, h.slug);
-    expect(o.items.find((i) => i.key === 'calendars')).toMatchObject({
-      done: true,
-      href: `/${h.slug}/quartos/${room.id}/calendarios`,
-    });
-    expect(o.requiredDone).toBe(1); // só "quartos"
-    // A limpeza padrão dos testes não conhece ical_feed: remove o feed aqui.
-    await owner.query(`delete from ical_feed where tenant_id = $1`, [h.tenantId]);
+    try {
+      const o = await getOnboarding(h.ownerHeaders, h.slug);
+      expect(o.items.find((i) => i.key === 'calendars')).toMatchObject({
+        done: true,
+        href: `/${h.slug}/quartos/${room.id}/calendarios`,
+      });
+      expect(o.requiredDone).toBe(1); // só "quartos"
+    } finally {
+      // A limpeza padrão dos testes não conhece ical_feed.
+      await owner.query(`delete from ical_feed where tenant_id = $1`, [h.tenantId]);
+    }
   });
 
   it('com os 4 obrigatórios feitos, some', async () => {
@@ -181,6 +184,20 @@ describe('Primeiros passos', () => {
     const o = await getOnboarding(h.ownerHeaders, h.slug);
     expect(o.requiredDone).toBe(4);
     expect(o.visible).toBe(false);
+  });
+
+  it('Gerente vê os primeiros passos e esconde o cartão para todo o hotel', async () => {
+    const h = await hotel('manager');
+    const manager = await h.headersOf('manager');
+    expect((await getOnboarding(manager, h.slug)).visible).toBe(true);
+    await dismissOnboarding(manager, h.slug);
+    expect((await getOnboarding(manager, h.slug)).visible).toBe(false);
+    expect((await getOnboarding(h.ownerHeaders, h.slug)).visible).toBe(false);
+    const { rows } = await owner.query(
+      'select onboarding_dismissed_at from subscription where tenant_id = $1',
+      [h.tenantId],
+    );
+    expect(rows[0]?.onboarding_dismissed_at).toBeInstanceOf(Date);
   });
 
   it('"Esconder" grava e some; a Recepção não vê e a action recusa', async () => {
