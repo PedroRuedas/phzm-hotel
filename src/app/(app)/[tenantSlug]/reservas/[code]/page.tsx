@@ -135,6 +135,11 @@ export default async function ReservationFolioPage({
             </span>
           </div>
         </div>
+        {canWrite ? (
+          <Button asChild variant="outline" className="w-fit">
+            <Link href={`/${tenantSlug}/reservas/${folio.code}/recibo`}>Imprimir recibo</Link>
+          </Button>
+        ) : null}
       </header>
 
       <div

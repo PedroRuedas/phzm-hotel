@@ -177,21 +177,50 @@ export function mpRefundableByPayment(
     order by p.created_at desc, p.id desc`;
 }
 
+function refundableOrphansQuery(tenantId: string) {
+  const ceiling = refundCeilingQuery(Prisma.sql`
+    counted.tenant_id = p.tenant_id and counted.reservation_id = p.reservation_id`);
+  return mpRefundableQuery(tenantId, Prisma.sql`p.orphan and (${ceiling}) > 0`);
+}
+
 export async function countRefundableOrphans(
   headers: Headers,
   tenantSlug: string,
 ): Promise<number> {
-  // Leitura: o painel suspenso fica só para consulta (D4).
   const { tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve', {
     allowWhenSuspended: true,
   });
-  const ceiling = refundCeilingQuery(Prisma.sql`
-    counted.tenant_id = p.tenant_id and counted.reservation_id = p.reservation_id`);
-  const filter = Prisma.sql`p.orphan and (${ceiling}) > 0`;
   return withTenant(tenantId, async (tx) => {
     const [row] = await tx.$queryRaw<{ count: number }[]>`
-      select count(*)::int from (${mpRefundableQuery(tenantId, filter)}) pix`;
+      select count(*)::int from (${refundableOrphansQuery(tenantId)}) pix`;
     return row?.count ?? 0;
+  });
+}
+
+export async function listRefundableOrphans(headers: Headers, tenantSlug: string) {
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve', {
+    allowWhenSuspended: true,
+  });
+  return withTenant(tenantId, async (tx) => {
+    const timezone = await tx.tenant.findUniqueOrThrow({
+      where: { id: tenantId },
+      select: { timezone: true },
+    });
+    const items = await tx.$queryRaw<
+      {
+        paymentId: string;
+        code: string;
+        amount: number;
+        date: Date;
+      }[]
+    >`
+      select p.id as "paymentId", r.code, p.amount,
+             coalesce(p.approved_at, p.created_at) as date
+      from (${refundableOrphansQuery(tenantId)}) pix
+      join payment p on p.id = pix."paymentId" and p.tenant_id = ${tenantId}::uuid
+      join reservation r on r.id = p.reservation_id and r.tenant_id = p.tenant_id
+      order by date desc, p.id desc`;
+    return { items, timezone: timezone.timezone };
   });
 }
 
