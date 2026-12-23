@@ -22,11 +22,12 @@ import { withTenant, type TenantTx } from '@/server/db/tenant';
 
 import { cardCancelledKey, cardFailedKey, enqueueBillingNotification } from './notifications';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
+import { chargeAmount, PLANS } from './plans';
 import { creditSubscriptionPeriod, type SubscriptionSyncDeps } from './subscription-sync';
 
 export type CardSyncOutcome = 'CHANGED' | 'UNCHANGED' | 'IGNORED';
 export type AuthorizedPaymentOutcome = 'APPROVED' | 'ALREADY' | 'FAILED' | 'NOOP' | 'IGNORED';
-export type ReversalOutcome = 'REVERSED' | 'NOOP' | 'IGNORED';
+export type ReversalOutcome = 'REVERSED' | 'RESOLVED' | 'NOOP' | 'IGNORED';
 
 const STATUS_MAP: Record<MpPreapprovalStatus, CardSubscriptionStatus> = {
   pending: 'PENDING',
@@ -82,6 +83,32 @@ async function alert(
   });
 }
 
+/** Um alerta por linha e chave: a varredura passa a cada 30 min e não pode repetir o mesmo. */
+async function alertOnce(
+  tx: TenantTx,
+  tenantId: string,
+  action: string,
+  entity: 'card_preapproval' | 'subscription_payment',
+  entityId: string,
+  key: { path: string; value: string | number },
+  metadata: Record<string, unknown>,
+): Promise<void> {
+  const seen = await tx.auditLog.findFirst({
+    where: { action, entityId, metadata: { path: [key.path], equals: key.value } },
+    select: { id: true },
+  });
+  if (!seen) await alert(tx, tenantId, action, entity, entityId, metadata);
+}
+
+/**
+ * O plano do ciclo que cobra `amount` com o desconto de fundador atual, ou `null`. Os valores são
+ * distintos por plano dentro de um ciclo, então há no máximo um.
+ */
+function planForAmount(cycle: BillingCycle, founder: boolean, amount: number): PlanKey | null {
+  const keys = Object.keys(PLANS) as PlanKey[];
+  return keys.find((p) => chargeAmount(p, cycle, founder) === amount) ?? null;
+}
+
 async function lockTenant(tx: TenantTx, tenantId: string): Promise<void> {
   await tx.$queryRaw`select id from tenant where id = ${tenantId}::uuid for update`;
 }
@@ -92,9 +119,10 @@ async function lockTenant(tx: TenantTx, tenantId: string): Promise<void> {
 
 /**
  * Reconsulta o preapproval e grava o status se mudou (`card_status_changed {from, to}`). Ao
- * autorizar ou cancelar apaga o `init_point`. Cancelado no MP sem ação nossa → `card_cancelled
- * {by: 'provider'}` e `CARD_CANCELLED`. Valor do MP ≠ `card_amount`: confirma o
- * `card_amount_pending` igual, senão alerta `card_amount_drift`. Nunca troca o plano.
+ * autorizar ou cancelar apaga o `init_point`. Um cartão AUTHORIZED ou PAUSED cancelado no MP sem
+ * ação nossa → `card_cancelled {by: 'provider'}` e `CARD_CANCELLED`. Valor do MP ≠ `card_amount`:
+ * o `card_amount_pending` igual confirma plano e valor juntos (`card_amount_changed {by: 'sync'}`);
+ * senão alerta `card_amount_drift`. Fora do pendente, nunca troca o plano.
  */
 export async function syncCardSubscription(
   tenantId: string,
@@ -120,10 +148,17 @@ export async function syncCardSubscription(
   if (!remote) return 'IGNORED';
 
   if (remote.externalReference !== `sub:${tenantId}`) {
+    // Um alerta por linha e status do MP: a varredura repete a cada 30 min.
     await withTenant(tenantId, (tx) =>
-      alert(tx, tenantId, 'subscription.card_foreign_preapproval', 'card_preapproval', local.id, {
-        providerStatus: remote.status,
-      }),
+      alertOnce(
+        tx,
+        tenantId,
+        'subscription.card_foreign_preapproval',
+        'card_preapproval',
+        local.id,
+        { path: 'providerStatus', value: remote.status },
+        { providerStatus: remote.status },
+      ),
     );
     return 'IGNORED';
   }
@@ -151,6 +186,8 @@ export async function syncCardSubscription(
       select: {
         id: true,
         status: true,
+        cardPlan: true,
+        cardCycle: true,
         cardAmount: true,
         cardAmountPending: true,
         authorizedAt: true,
@@ -178,8 +215,9 @@ export async function syncCardSubscription(
         entityId: row.id,
         metadata: { from: row.status, to },
       });
-      if (to === 'CANCELLED') {
-        // A linha não estava CANCELLED: o cancelamento não foi nosso.
+      if (to === 'CANCELLED' && (row.status === 'AUTHORIZED' || row.status === 'PAUSED')) {
+        // A linha não estava CANCELLED: o cancelamento não foi nosso. Um PENDING que o MP encerrou
+        // nunca cobrou: só a mudança de status, sem e-mail de "cobrança cancelada".
         await recordAudit(tx, {
           actorUserId: null,
           action: 'subscription.card_cancelled',
@@ -199,34 +237,73 @@ export async function syncCardSubscription(
     }
 
     if (remote.amountCents !== row.cardAmount) {
-      if (row.cardAmountPending === remote.amountCents) {
-        // A troca de plano chegou ao MP e caiu antes de gravar: o valor do MP é o pendente.
+      // A troca de plano (ou do desconto de fundador) chegou ao MP e caiu antes de gravar: o valor
+      // do MP é o pendente. Plano e valor mudam juntos, como no passo 3 do `changeCardPlan`.
+      const confirmedPlan =
+        row.cardAmountPending === remote.amountCents
+          ? await pendingPlan(tx, tenantId, row.cardPlan, row.cardCycle, remote.amountCents)
+          : null;
+      if (confirmedPlan) {
         await tx.cardPreapproval.update({
           where: { id: row.id },
-          data: { cardAmount: remote.amountCents, cardAmountPending: null },
+          data: {
+            cardPlan: confirmedPlan,
+            cardAmount: remote.amountCents,
+            cardAmountPending: null,
+          },
+        });
+        await recordAudit(tx, {
+          actorUserId: null,
+          action: 'subscription.card_amount_changed',
+          entity: 'card_preapproval',
+          entityId: row.id,
+          metadata: {
+            from: row.cardAmount,
+            to: remote.amountCents,
+            plan: confirmedPlan,
+            by: 'sync',
+          },
         });
         changed = true;
       } else {
-        // Um alerta por valor divergente: a varredura passa a cada 30 min.
-        const seen = await tx.auditLog.findFirst({
-          where: {
-            action: 'subscription.card_amount_drift',
-            entityId: row.id,
-            metadata: { path: ['received'], equals: remote.amountCents },
-          },
-          select: { id: true },
-        });
-        if (!seen) {
-          await alert(tx, tenantId, 'subscription.card_amount_drift', 'card_preapproval', row.id, {
+        // Sem pendente, ou um pendente que nenhum plano do ciclo explica: nunca troca sozinho.
+        await alertOnce(
+          tx,
+          tenantId,
+          'subscription.card_amount_drift',
+          'card_preapproval',
+          row.id,
+          { path: 'received', value: remote.amountCents },
+          {
             expected: row.cardAmount,
             received: remote.amountCents,
             pending: row.cardAmountPending,
-          });
-        }
+          },
+        );
       }
     }
     return changed ? 'CHANGED' : 'UNCHANGED';
   });
+}
+
+/**
+ * O plano que o pendente confirma: o atual, se só o desconto de fundador mudou o valor; senão o
+ * plano do mesmo ciclo que cobra esse valor; `null` se nenhum bate.
+ */
+async function pendingPlan(
+  tx: TenantTx,
+  tenantId: string,
+  plan: PlanKey,
+  cycle: BillingCycle,
+  amount: number,
+): Promise<PlanKey | null> {
+  const subscription = await tx.subscription.findUnique({
+    where: { tenantId },
+    select: { founderDiscount: true },
+  });
+  const founder = subscription?.founderDiscount ?? false;
+  if (chargeAmount(plan, cycle, founder) === amount) return plan;
+  return planForAmount(cycle, founder, amount);
 }
 
 // ---------------------------------------------------------------------------
@@ -403,7 +480,9 @@ export async function syncAuthorizedPayment(
 
 /**
  * O `payment` de uma linha `CARD_MP` foi estornado, contestado ou está em mediação: grava
- * `reversed_at` e `reversal_status` e alerta. O período não é recalculado: o admin decide.
+ * `reversed_at` e `reversal_status` e alerta. O período não é recalculado: o admin decide. Uma
+ * mediação que terminou a favor da plataforma (o payment volta a `approved`) limpa as duas colunas
+ * e alerta `card_payment_reversal_resolved`.
  */
 export async function syncCardPaymentReversal(
   tenantId: string,
@@ -432,6 +511,24 @@ export async function syncCardPaymentReversal(
     platform.client.getPayment(platform.accessToken, providerPaymentId),
   );
   if (!remote) return 'IGNORED';
+  if (remote.status === 'approved') {
+    return withTenant(tenantId, async (tx): Promise<ReversalOutcome> => {
+      const { count } = await tx.subscriptionPayment.updateMany({
+        where: { id: subscriptionPaymentId, tenantId, reversalStatus: 'in_mediation' },
+        data: { reversalStatus: null, reversedAt: null },
+      });
+      if (count === 0) return 'NOOP';
+      await alert(
+        tx,
+        tenantId,
+        'subscription.card_payment_reversal_resolved',
+        'subscription_payment',
+        subscriptionPaymentId,
+        { previous: 'in_mediation', status: remote.status },
+      );
+      return 'RESOLVED';
+    });
+  }
   if (!REVERSAL_STATUSES.has(remote.status)) return 'NOOP';
   const status = remote.status;
 

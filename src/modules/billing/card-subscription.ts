@@ -450,7 +450,23 @@ export async function cancelCardSubscriptionCore(
       where: { id: current.id, tenantId, status: { not: 'CANCELLED' } },
       data: { status: 'CANCELLED', cancelledAt: clock(), initPoint: null },
     });
-    if (count === 0) return 'NOOP' as const;
+    if (count === 0) {
+      // Fechada entre a leitura e aqui. Se foi o sync (o webhook do nosso cancelamento chegou
+      // antes), ele gravou `by: 'provider'`: o cancelamento foi deste ator e o audit dele fica.
+      // Se foi outro Dono/admin, o audit dele já existe e este é só um NOOP.
+      const ours = await tx.auditLog.findFirst({
+        where: {
+          action: 'subscription.card_cancelled',
+          entityId: current.id,
+          OR: [
+            { metadata: { path: ['by'], equals: 'owner' } },
+            { metadata: { path: ['by'], equals: 'admin' } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (ours) return 'NOOP' as const;
+    }
     await recordAudit(tx, {
       actorUserId,
       action: 'subscription.card_cancelled',
