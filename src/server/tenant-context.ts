@@ -4,6 +4,7 @@ import { cache } from 'react';
 import { getBrand } from '@/brands/registry';
 import type { HotelBrand } from '@/brands/types';
 import type { TenantStatus } from '@/generated/prisma/enums';
+import { hasCardOnFile } from '@/modules/billing/card-rules';
 import { guardPage } from '@/server/auth/page-guard';
 import type { Role } from '@/server/auth/permissions';
 import { listMyTenants, requireMembership } from '@/server/auth/session';
@@ -23,7 +24,7 @@ export interface TenantContext {
     trialEndsAt: Date;
     /** Fim do período pago; nulo enquanto nunca pagou. */
     currentPeriodEnd: Date | null;
-    /** Cobrança automática no cartão autorizada (a faixa de atraso fala do cartão). */
+    /** Cartão `AUTHORIZED` ou `PAUSED` (`hasCardOnFile`): a faixa de atraso fala do cartão. */
     hasCard: boolean;
     timezone: string;
   };
@@ -61,7 +62,7 @@ export const getTenantContext = cache(async (slug: string): Promise<TenantContex
           ? {
               ...row,
               currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
-              hasCard: subscription?.cardPreapproval?.status === 'AUTHORIZED',
+              hasCard: hasCardOnFile(subscription?.cardPreapproval?.status),
             }
           : null;
       }),

@@ -72,3 +72,11 @@ export function pixBlockedByCard(
 ): boolean {
   return cardStatus === 'AUTHORIZED' && (tenantStatus === 'TRIAL' || tenantStatus === 'ACTIVE');
 }
+
+/**
+ * Hotel com cartão cadastrado (`AUTHORIZED` ou `PAUSED`): em atraso, a faixa do painel e o e-mail
+ * dizem que a cobrança do cartão não passou (spec §5.5). Os dois usam esta regra para não divergir.
+ */
+export function hasCardOnFile(cardStatus: CardSubscriptionStatus | null | undefined): boolean {
+  return cardStatus === 'AUTHORIZED' || cardStatus === 'PAUSED';
+}

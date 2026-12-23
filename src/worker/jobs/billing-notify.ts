@@ -9,6 +9,7 @@ import {
 } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
 import { buildBillingEmail } from '@/modules/billing/billing-emails';
+import { hasCardOnFile } from '@/modules/billing/card-rules';
 import type { BillingNotificationData } from '@/modules/billing/notifications';
 import { paidUntilFrom, subscriptionState } from '@/modules/billing/state';
 import { currentTermsVersion, upcomingTermsVersion } from '@/modules/billing/terms';
@@ -234,7 +235,7 @@ async function loadContext(tx: TenantTx, row: ReservedRow, now: Date): Promise<C
     hotelName: tenant.name,
     slug: tenant.slug,
     timezone: tenant.timezone,
-    hasCard: card === 'AUTHORIZED' || card === 'PAUSED',
+    hasCard: hasCardOnFile(card),
     data,
   };
 }

@@ -7,7 +7,7 @@ import {
   cardStartDate,
   pendingBaseChanged,
 } from '@/modules/billing/card-subscription';
-import { pixBlockedByCard } from '@/modules/billing/card-rules';
+import { hasCardOnFile, pixBlockedByCard } from '@/modules/billing/card-rules';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -125,6 +125,16 @@ describe('pixBlockedByCard', () => {
     }
     for (const card of ['PENDING', 'PAUSED', 'CANCELLED', null, undefined] as const) {
       expect(pixBlockedByCard(card, 'ACTIVE')).toBe(false);
+    }
+  });
+});
+
+describe('hasCardOnFile', () => {
+  it('AUTHORIZED ou PAUSED: a faixa e o e-mail de atraso falam do cartão', () => {
+    expect(hasCardOnFile('AUTHORIZED')).toBe(true);
+    expect(hasCardOnFile('PAUSED')).toBe(true);
+    for (const card of ['PENDING', 'CANCELLED', null, undefined] as const) {
+      expect(hasCardOnFile(card)).toBe(false);
     }
   });
 });
