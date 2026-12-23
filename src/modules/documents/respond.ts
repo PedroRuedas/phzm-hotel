@@ -1,12 +1,14 @@
 /**
- * Tradução dos erros das rotas de documento em respostas HTTP (painel e, na Task 9a, o
- * pré-check-in). Nenhuma recusa leva dado no corpo. Storage fora do ar vai ao Sentry como um
- * erro novo só com o código (§7.4): nunca a chave, o caminho nem a mensagem original.
+ * Tradução dos erros das rotas de documento em respostas HTTP (painel e pré-check-in). Nenhuma
+ * recusa leva dado no corpo. Storage fora do ar vai ao Sentry como um erro novo só com o código
+ * (§7.4): nunca a chave, o caminho nem a mensagem original. Limite estourado: 429 com
+ * `Retry-After`.
  */
 import * as Sentry from '@sentry/nextjs';
 
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@/server/auth/errors';
 import { CrossOriginError } from '@/server/http/same-origin';
+import { RateLimitedError } from '@/server/security/rate-limit';
 import { StorageError } from '@/server/storage/storage';
 
 import { DOCUMENT_ERRORS, DocumentError } from './documents';
@@ -42,6 +44,16 @@ export function documentErrorResponse(error: unknown): Response {
   }
   if (error instanceof CrossOriginError || error instanceof ForbiddenError) {
     return jsonResponse({ ok: false, error: 'Sem permissão.' }, 403);
+  }
+  if (error instanceof RateLimitedError) {
+    return new Response(JSON.stringify({ ok: false, error: error.message }), {
+      status: 429,
+      headers: {
+        ...NO_STORE,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Retry-After': String(error.retryAfterSeconds),
+      },
+    });
   }
   if (error instanceof NotFoundError) {
     return jsonResponse({ ok: false, error: DOCUMENT_ERRORS.NOT_FOUND.message }, 404);

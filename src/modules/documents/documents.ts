@@ -33,6 +33,10 @@ import { ACCEPTED_MIMES, type AcceptedMime, detectFileType } from './file-type';
 export const DOCUMENTS_CONSENT_VERSION = '2026-12-22';
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_ACTIVE_PER_GUEST = 6;
+/** Pré-check-in: teto de documentos ativos por hóspede do formulário (slot). */
+export const MAX_ACTIVE_PER_SLOT = 3;
+/** Pré-check-in: teto da soma dos documentos ativos (60 MB). */
+export const MAX_PRECHECKIN_BYTES = 60 * 1024 * 1024;
 
 export const GUEST_DOCUMENT_KINDS = Object.values(GuestDocumentKind) as [
   GuestDocumentKind,
@@ -47,7 +51,12 @@ export type DocumentErrorCode =
   | 'NOT_FOUND'
   | 'ANONYMIZED'
   | 'STORAGE'
-  | 'NOT_CONFIGURED';
+  | 'NOT_CONFIGURED'
+  | 'COMPANION_CONSENT'
+  | 'SLOT'
+  | 'SLOT_LIMIT'
+  | 'PRECHECKIN_TOTAL'
+  | 'OFF';
 
 export const DOCUMENT_ERRORS: Record<DocumentErrorCode, { status: number; message: string }> = {
   TOO_LARGE: { status: 413, message: 'Arquivo grande demais. O limite é 10 MB.' },
@@ -70,6 +79,24 @@ export const DOCUMENT_ERRORS: Record<DocumentErrorCode, { status: number; messag
     message: 'Não deu para guardar o arquivo agora. Tente de novo em instantes.',
   },
   NOT_CONFIGURED: { status: 503, message: 'Documentos não disponíveis neste servidor.' },
+  // Só no pré-check-in (link do hóspede).
+  COMPANION_CONSENT: {
+    status: 400,
+    message: 'Confirme que este acompanhante autorizou o envio da foto do documento.',
+  },
+  SLOT: {
+    status: 400,
+    message: 'A reserva não tem lugar para mais este hóspede. Fale com a recepção.',
+  },
+  SLOT_LIMIT: {
+    status: 409,
+    message: `Este hóspede já tem ${MAX_ACTIVE_PER_SLOT} fotos. Troque uma das que já enviou.`,
+  },
+  PRECHECKIN_TOTAL: {
+    status: 409,
+    message: 'As fotos desta ficha passaram do limite de 60 MB. Envie fotos menores.',
+  },
+  OFF: { status: 403, message: 'Este hotel não recebe fotos de documento pelo link.' },
 };
 
 /** Recusa do fluxo de documentos, com o status HTTP e o texto para a tela. */
@@ -106,7 +133,7 @@ export interface DocumentDeps {
 
 const CODE = /^[A-Z0-9]{6}$/;
 
-function storageOf(deps: DocumentDeps): ObjectStorage {
+export function storageOf(deps: DocumentDeps): ObjectStorage {
   const storage = deps.storage === undefined ? getStorage() : deps.storage;
   if (!storage) throw new DocumentError('NOT_CONFIGURED');
   return storage;
@@ -125,6 +152,18 @@ function isAcceptedMime(value: string): value is AcceptedMime {
 /** `image/jpeg; charset=x` → `image/jpeg`. */
 function baseMime(contentType: string): string {
   return contentType.split(';')[0]!.trim().toLowerCase();
+}
+
+/**
+ * Passo 1 do upload (painel e pré-check-in), fora de transação: até `MAX_DOCUMENT_BYTES` e o
+ * tipo pelos primeiros bytes, que precisa bater com o `Content-Type` declarado.
+ */
+export function checkFile(bytes: Uint8Array, contentType: string): AcceptedMime {
+  if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new DocumentError('TOO_LARGE');
+  const mime = detectFileType(bytes);
+  const declared = baseMime(contentType);
+  if (!mime || !isAcceptedMime(declared) || declared !== mime) throw new DocumentError('TYPE');
+  return mime;
 }
 
 async function reservationIdByCode(tx: TenantTx, tenantId: string, code: string): Promise<string> {
@@ -191,13 +230,9 @@ export async function uploadDeskDocument(
   const { guestId, kind } = parsed.data;
   const code = canonicalCode(input.code);
 
-  // 1. Fora de transação: tamanho e tipo pelos primeiros bytes, que precisa bater com o
-  //    Content-Type declarado.
+  // 1. Fora de transação: tamanho e tipo pelos primeiros bytes.
   const { bytes } = input;
-  if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new DocumentError('TOO_LARGE');
-  const mime = detectFileType(bytes);
-  const declared = baseMime(input.contentType);
-  if (!mime || !isAcceptedMime(declared) || declared !== mime) throw new DocumentError('TYPE');
+  const mime = checkFile(bytes, input.contentType);
 
   // 2. Transação curta: hóspede da reserva, não anonimizado, abaixo do limite.
   const reservationId = await withTenant(tenantId, async (tx) => {

@@ -11,7 +11,7 @@
  * - Enviado uma vez, fecha (`PrecheckinClosedError`): correções são no balcão.
  * - Limite por IP (10 em 10 min) e por token (5 em 10 min). Audit sem dados pessoais.
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { ZodError, z } from 'zod';
 
@@ -20,17 +20,31 @@ import type { HotelBrand } from '@/brands/types';
 import { publicUrl } from '@/config/public-url';
 import { addDays, fromDbDate, startOfDayIn, type LocalDate } from '@/lib/dates';
 import { normalizeBrPhone } from '@/lib/phone';
+import type { GuestDocumentKind } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
+import {
+  DOCUMENTS_CONSENT_VERSION,
+  DocumentError,
+  MAX_ACTIVE_PER_SLOT,
+  MAX_PRECHECKIN_BYTES,
+  checkFile,
+  storageOf,
+  type DocumentDeps,
+} from '@/modules/documents/documents';
 import { InvalidTransitionError, lockReservation, mapped } from '@/modules/reservations/shared';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { db } from '@/server/db/client';
-import { withTenant } from '@/server/db/tenant';
+import { withTenant, type TenantTx } from '@/server/db/tenant';
 import { RateLimitedError, consumeRateLimit } from '@/server/security/rate-limit';
+import { sealBytes } from '@/server/security/secrets';
+import { getStorage } from '@/server/storage/get-storage';
+import { objectKey } from '@/server/storage/object-key';
 
 import { GuestAnonymizedError, writeFicha } from './ficha';
 import { completeFichaSchemaFor } from './ficha-rules';
 import { loadFnrhDomains, type FnrhDomains } from './fnrh-domains';
+import { guestCapacity, reservationGuests } from './reservation-guests';
 
 /** Versão do texto de consentimento mostrado na página pública (muda quando o texto muda). */
 export const PRECHECKIN_CONSENT_VERSION = '2026-12-16';
@@ -92,6 +106,76 @@ function expiryFor(timezone: string, lastCheckOut: LocalDate): Date {
   return startOfDayIn(timezone, addDays(lastCheckOut, 2));
 }
 
+export interface IssuedPrecheckinToken {
+  /** O token em claro: só existe no link (o banco guarda o hash). */
+  token: string;
+  preCheckinId: string;
+  expiresAt: Date;
+  /** Já havia link: o anterior deixou de valer. */
+  rotated: boolean;
+}
+
+/**
+ * Núcleo sem sessão da emissão do link (a recepção e, na Frente 2, o lembrete automático).
+ * Trava a reserva, confere se ainda faz sentido pedir a ficha e troca o hash mantendo o id do
+ * `pre_checkin`, com `issued_at = now`. Na mesma transação, os documentos ainda soltos daquele
+ * pré-check-in (subidos com o link anterior e não ligados a um hóspede) viram `ORPHAN`: um
+ * arquivo subido por um link vazado nunca chega ao hóspede (spec 5B §5.1.2).
+ */
+export async function issuePrecheckinToken(
+  tx: TenantTx,
+  tenantId: string,
+  reservationId: string,
+  now: Date,
+  generateToken: () => string = () => randomBytes(32).toString('base64url'),
+): Promise<IssuedPrecheckinToken> {
+  const { status } = await lockReservation(tx, tenantId, reservationId);
+  if (CLOSED_STATUSES.has(status)) {
+    throw new InvalidTransitionError(
+      status,
+      null,
+      'O pré-check-in só vale para reservas que ainda vão chegar ou estão hospedadas.',
+    );
+  }
+  const r = await tx.reservation.findUniqueOrThrow({
+    where: { tenantId_id: { tenantId, id: reservationId } },
+    select: {
+      guest: { select: { anonymizedAt: true } },
+      tenant: { select: { timezone: true } },
+      stays: { orderBy: { checkOut: 'desc' }, take: 1, select: { checkOut: true } },
+      preCheckins: { select: { id: true, submittedAt: true } },
+    },
+  });
+  if (r.guest.anonymizedAt) throw new GuestAnonymizedError();
+  // Já enviado: link novo não serve para nada (correções são na recepção).
+  if (r.preCheckins[0]?.submittedAt) {
+    throw new PrecheckinClosedError(PRECHECKIN_ALREADY_SUBMITTED);
+  }
+  const last = r.stays[0];
+  if (!last) throw new NotFoundError();
+  const expiresAt = expiryFor(r.tenant.timezone, fromDbDate(last.checkOut));
+  if (expiresAt <= now) {
+    throw new InvalidTransitionError(status, null, 'A estadia desta reserva já terminou.');
+  }
+
+  const token = generateToken();
+  const tokenHash = precheckinTokenHash(token);
+  const rotated = r.preCheckins.length > 0;
+  const { id: preCheckinId } = await tx.preCheckin.upsert({
+    where: { reservationId },
+    create: { tenantId, reservationId, tokenHash, expiresAt, issuedAt: now },
+    update: { tokenHash, expiresAt, issuedAt: now },
+    select: { id: true },
+  });
+  if (rotated) {
+    await tx.guestDocument.updateMany({
+      where: { tenantId, preCheckinId, guestId: null, deletedAt: null },
+      data: { deletedAt: now, deleteReason: 'ORPHAN' },
+    });
+  }
+  return { token, preCheckinId, expiresAt, rotated };
+}
+
 /**
  * Emite (ou troca) o link de pré-check-in da reserva. Reemitir troca o token; o envio já
  * recebido continua recebido.
@@ -108,47 +192,25 @@ export async function issuePrecheckinLink(
 
   return mapped(() =>
     withTenant(tenantId, async (tx) => {
-      const { status, code } = await lockReservation(tx, tenantId, reservationId);
-      if (CLOSED_STATUSES.has(status)) {
-        throw new InvalidTransitionError(
-          status,
-          null,
-          'O pré-check-in só vale para reservas que ainda vão chegar ou estão hospedadas.',
-        );
-      }
+      const { token, rotated } = await issuePrecheckinToken(
+        tx,
+        tenantId,
+        reservationId,
+        now,
+        deps.generateToken,
+      );
       const r = await tx.reservation.findUniqueOrThrow({
         where: { tenantId_id: { tenantId, id: reservationId } },
         select: {
-          guest: { select: { phone: true, anonymizedAt: true } },
-          tenant: { select: { name: true, timezone: true, brandKey: true } },
-          stays: { orderBy: { checkOut: 'desc' }, take: 1, select: { checkOut: true } },
-          preCheckins: { select: { id: true, submittedAt: true } },
+          code: true,
+          guest: { select: { phone: true } },
+          tenant: { select: { name: true, brandKey: true } },
         },
-      });
-      if (r.guest.anonymizedAt) throw new GuestAnonymizedError();
-      // Já enviado: link novo não serve para nada (correções são na recepção).
-      if (r.preCheckins[0]?.submittedAt) {
-        throw new PrecheckinClosedError(PRECHECKIN_ALREADY_SUBMITTED);
-      }
-      const last = r.stays[0];
-      if (!last) throw new NotFoundError();
-      const expiresAt = expiryFor(r.tenant.timezone, fromDbDate(last.checkOut));
-      if (expiresAt <= now) {
-        throw new InvalidTransitionError(status, null, 'A estadia desta reserva já terminou.');
-      }
-
-      const token = (deps.generateToken ?? (() => randomBytes(32).toString('base64url')))();
-      const tokenHash = precheckinTokenHash(token);
-      const rotated = r.preCheckins.length > 0;
-      await tx.preCheckin.upsert({
-        where: { reservationId },
-        create: { tenantId, reservationId, tokenHash, expiresAt },
-        update: { tokenHash, expiresAt },
       });
       const brand = r.tenant.brandKey ? getBrand(r.tenant.brandKey) : null;
       const link = buildPrecheckinLink(token, {
         hotelName: brand?.displayName ?? r.tenant.name,
-        code,
+        code: r.code,
         phone: r.guest.phone,
       });
       await recordAudit(tx, {
@@ -193,6 +255,24 @@ export interface PrecheckinView {
   firstName: string;
   /** As opções oficiais da FNRH para os selects do formulário. */
   domains: FnrhDomains;
+  /** Quantas pessoas a reserva comporta (`adults + children`, contando o principal). */
+  capacity: number;
+  /** Quantos hóspedes a recepção já cadastrou (só a contagem: nada dos acompanhantes). */
+  registeredCount: number;
+  /** Fotos de documento no formulário; `OFF` sempre que o servidor não tem storage. */
+  documentsMode: PrecheckinDocumentsMode;
+}
+
+export type PrecheckinDocumentsMode = 'OFF' | 'OPTIONAL' | 'REQUIRED';
+
+/** O modo configurado pelo hotel, ou `OFF` quando o servidor não tem storage (§5.1.7). */
+async function documentsModeOf(tx: TenantTx, tenantId: string): Promise<PrecheckinDocumentsMode> {
+  if (getStorage() === null) return 'OFF';
+  const settings = await tx.tenantSettings.findUnique({
+    where: { tenantId },
+    select: { precheckinDocuments: true },
+  });
+  return settings?.precheckinDocuments ?? 'OPTIONAL';
 }
 
 /** Link válido → a reserva; desconhecido, vencido ou de hóspede anonimizado → `null`. */
@@ -233,6 +313,9 @@ export async function findPrecheckin(
       submitted: found.submitted_at !== null,
       firstName: r.guest.name.trim().split(/\s+/)[0] ?? '',
       domains: await loadFnrhDomains(tx),
+      capacity: await guestCapacity(tx, tenantId, found.reservation_id),
+      registeredCount: (await reservationGuests(tx, tenantId, found.reservation_id)).length,
+      documentsMode: await documentsModeOf(tx, tenantId),
     };
   });
 }
@@ -309,4 +392,180 @@ export async function submitPrecheckin(
     });
     return { fields };
   });
+}
+
+const UPLOAD_LIMIT_PER_TOKEN = 20;
+const UPLOAD_LIMIT_PER_IP = 30;
+
+export interface UploadPrecheckinDocumentInput {
+  token: string;
+  /** Índice do hóspede no formulário (0 = principal). */
+  slot: number;
+  kind: GuestDocumentKind;
+  consent: true;
+  /** A caixa "Este acompanhante autorizou o envio" do slot (obrigatória do slot 1 em diante). */
+  companionAuthorized?: boolean;
+  contentType: string;
+  bytes: Uint8Array;
+  ip: string;
+}
+
+interface UploadTarget {
+  preCheckinId: string;
+  reservationId: string;
+  /** O documento do mesmo `(slot, kind)` que o novo substitui (vira `ORPHAN`). */
+  replacedIds: string[];
+}
+
+/**
+ * Checagens do upload do pré-check-in, antes do `put` e de novo sob `lockReservation`: o link
+ * ainda é o atual e não foi enviado, a reserva vale, o hotel recebe fotos, o slot cabe na
+ * reserva e os tetos (3 ativos por slot, 60 MB somados) comportam o arquivo. O documento do
+ * mesmo `(slot, kind)` é substituído, então não conta nos tetos.
+ */
+async function checkPrecheckinUpload(
+  tx: TenantTx,
+  found: Lookup,
+  tokenHash: string,
+  input: { slot: number; kind: GuestDocumentKind; sizeBytes: number },
+  lock: boolean,
+): Promise<UploadTarget> {
+  const tenantId = found.tenant_id;
+  const reservationId = found.reservation_id;
+  // Ordem das travas: reserva e depois a linha do pré-check-in (a mesma da emissão do link).
+  if (lock) await lockReservation(tx, tenantId, reservationId);
+  const rows = lock
+    ? await tx.$queryRaw<{ id: string; token_hash: string; submitted_at: Date | null }[]>`
+        select id, token_hash, submitted_at from pre_checkin
+         where tenant_id = ${tenantId}::uuid and reservation_id = ${reservationId}::uuid
+           for update`
+    : await tx.$queryRaw<{ id: string; token_hash: string; submitted_at: Date | null }[]>`
+        select id, token_hash, submitted_at from pre_checkin
+         where tenant_id = ${tenantId}::uuid and reservation_id = ${reservationId}::uuid`;
+  const row = rows[0];
+  // Link trocado ou já enviado: o mesmo 404 do link desconhecido.
+  if (!row || row.token_hash !== tokenHash || row.submitted_at) throw new NotFoundError();
+  const reservation = await tx.reservation.findFirst({
+    where: { tenantId, id: reservationId },
+    select: { status: true, guest: { select: { anonymizedAt: true } } },
+  });
+  if (!reservation || reservation.guest.anonymizedAt || CLOSED_STATUSES.has(reservation.status)) {
+    throw new NotFoundError();
+  }
+  if ((await documentsModeOf(tx, tenantId)) === 'OFF') throw new DocumentError('OFF');
+  if (input.slot >= (await guestCapacity(tx, tenantId, reservationId))) {
+    throw new DocumentError('SLOT');
+  }
+
+  const active = await tx.guestDocument.findMany({
+    where: { tenantId, preCheckinId: row.id, guestId: null, deletedAt: null },
+    select: { id: true, slot: true, kind: true, sizeBytes: true },
+  });
+  const replaced = active.filter((d) => d.slot === input.slot && d.kind === input.kind);
+  const kept = active.filter((d) => !replaced.includes(d));
+  if (kept.filter((d) => d.slot === input.slot).length >= MAX_ACTIVE_PER_SLOT) {
+    throw new DocumentError('SLOT_LIMIT');
+  }
+  const total = kept.reduce((sum, d) => sum + d.sizeBytes, 0);
+  if (total + input.sizeBytes > MAX_PRECHECKIN_BYTES) throw new DocumentError('PRECHECKIN_TOTAL');
+  return { preCheckinId: row.id, reservationId, replacedIds: replaced.map((d) => d.id) };
+}
+
+/**
+ * O hóspede anexa a foto de um documento pelo link (spec 5B §5.1.3), antes de enviar a ficha:
+ * a linha fica solta (`guestId` null) com `preCheckinId`, `slot` e os 16 primeiros caracteres
+ * do hash do token; o envio da ficha liga os do token atual aos hóspedes. Limites primeiro
+ * (tentativa recusada também conta); link desconhecido, vencido ou já enviado dão o mesmo 404.
+ * Mesma sequência do painel: tipo fora de transação → checagens → cifra e `put` fora de
+ * transação → `lockReservation`, checagens de novo e a linha (o anterior do mesmo
+ * `(slot, kind)` vira `ORPHAN`). Audit sem ator e só com ids, slot, tipo, mime e tamanho.
+ */
+export async function uploadPrecheckinDocument(
+  input: UploadPrecheckinDocumentInput,
+  deps: DocumentDeps = {},
+): Promise<{ documentId: string }> {
+  const now = (deps.now ?? (() => new Date()))();
+  const tokenHash = precheckinTokenHash(input.token);
+  const tokenPrefix = tokenHash.slice(0, 16);
+  await limit(`precheckin:upload:ip:${input.ip}`, UPLOAD_LIMIT_PER_IP, now);
+  await limit(`precheckin:upload:token:${tokenPrefix}`, UPLOAD_LIMIT_PER_TOKEN, now);
+
+  if (!TOKEN.test(input.token)) throw new NotFoundError();
+  const found = await lookup(tokenHash, now);
+  if (!found) throw new NotFoundError();
+  const tenantId = found.tenant_id;
+
+  const storage = storageOf(deps);
+  if (input.consent !== true) throw new DocumentError('CONSENT');
+  if (!Number.isInteger(input.slot) || input.slot < 0) throw new DocumentError('SLOT');
+  if (input.slot >= 1 && input.companionAuthorized !== true) {
+    throw new DocumentError('COMPANION_CONSENT');
+  }
+  const { kind, bytes } = input;
+
+  // 1. Fora de transação: tamanho e tipo pelos primeiros bytes.
+  const mime = checkFile(bytes, input.contentType);
+  const target = { slot: input.slot, kind, sizeBytes: bytes.byteLength };
+
+  // 2. Transação curta: link atual, reserva válida, slot e tetos.
+  await withTenant(tenantId, (tx) => checkPrecheckinUpload(tx, found, tokenHash, target, false));
+
+  // 3. Fora de transação: cifra e guarda. Se falhar, nada é gravado.
+  const documentId = randomUUID();
+  const key = objectKey(tenantId, documentId);
+  try {
+    await storage.put(key, sealBytes(bytes, `${tenantId}:${documentId}`));
+  } catch (error) {
+    throw new DocumentError('STORAGE', { cause: error, tenantId });
+  }
+
+  // 4. Com a trava da reserva: repete as checagens, substitui o do mesmo (slot, kind) e grava.
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  try {
+    await withTenant(tenantId, async (tx) => {
+      const { preCheckinId, reservationId, replacedIds } = await checkPrecheckinUpload(
+        tx,
+        found,
+        tokenHash,
+        target,
+        true,
+      );
+      if (replacedIds.length > 0) {
+        await tx.guestDocument.updateMany({
+          where: { tenantId, id: { in: replacedIds }, deletedAt: null },
+          data: { deletedAt: now, deleteReason: 'ORPHAN' },
+        });
+      }
+      await tx.guestDocument.create({
+        data: {
+          id: documentId,
+          tenantId,
+          guestId: null,
+          reservationId,
+          preCheckinId,
+          slot: input.slot,
+          uploadTokenPrefix: tokenPrefix,
+          kind,
+          storageKey: key,
+          mime,
+          sizeBytes: bytes.byteLength,
+          sha256,
+          consentVersion: DOCUMENTS_CONSENT_VERSION,
+          uploadedByUserId: null,
+          createdAt: now,
+        },
+      });
+      await recordAudit(tx, {
+        actorUserId: null,
+        action: 'guest.document_uploaded',
+        entity: 'guest_document',
+        entityId: documentId,
+        metadata: { documentId, slot: input.slot, kind, mime, sizeBytes: bytes.byteLength },
+      });
+    });
+  } catch (error) {
+    await storage.delete(key).catch(() => undefined);
+    throw error;
+  }
+  return { documentId };
 }
