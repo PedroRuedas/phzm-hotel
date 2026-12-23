@@ -165,7 +165,7 @@ const CHARGE_SELECT = {
 } as const;
 
 /** Encerra um `PENDING` local (o Pix no MP é cancelado fora da transação, por quem chama). */
-async function cancelPending(
+export async function cancelPending(
   tx: TenantTx,
   tenantId: string,
   paymentId: string,

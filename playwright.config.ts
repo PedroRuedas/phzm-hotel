@@ -50,6 +50,8 @@ export default defineConfig({
       MP_CLIENT_SECRET: '',
       MP_WEBHOOK_SECRET: '',
       MP_TEST_ACCESS_TOKEN: '',
+      // Cartão recorrente com o fake do processo (que autoriza o preapproval no primeiro get).
+      MP_PLATFORM_CARD_ENABLED: '1',
       PAYMENTS_ENCRYPTION_KEY: E2E_PAYMENTS_KEY,
       // O ical.spec serve o .ics de um servidor http local (vale porque o APP_URL é local).
       ICAL_ALLOW_INSECURE: '1',

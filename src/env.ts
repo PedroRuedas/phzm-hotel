@@ -26,6 +26,9 @@ const envObject = z.object({
   MP_TEST_ACCESS_TOKEN: z.string().min(1).optional(),
   // 32 bytes em base64 (AES-256-GCM dos tokens do MP e do CPF). Gere: openssl rand -base64 32
   PAYMENTS_ENCRYPTION_KEY: z.string().min(1).optional(),
+  // Fase 6B: '1' libera a ativação nova do cartão recorrente (preapproval da plataforma). Lida
+  // direto do ambiente em `cardAvailable` (platform-mp.ts); aqui só documenta e valida o formato.
+  MP_PLATFORM_CARD_ENABLED: z.enum(['0', '1']).optional(),
   // Fase 4 (iCal): '1' libera http e loopback no download de calendários. Só E2E e dev.
   ICAL_ALLOW_INSECURE: z.string().min(1).optional(),
   // Fase 6B (Sentry): ambiente (`production` na VM) e commit da imagem. O Sentry lê direto do
