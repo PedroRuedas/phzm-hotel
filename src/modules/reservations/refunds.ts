@@ -711,7 +711,7 @@ export async function refundCredit(
   rawInput: RefundCreditInput,
   options: RefundOptions = {},
 ): Promise<{ paymentId: string }> {
-  // Passa no suspenso: o hóspede hospedado precisa sair e acertar a conta (D4).
+  // Passa no suspenso para devolver crédito durante a estadia ou após a saída.
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'refunds.approve', {
     allowWhenSuspended: true,
   });
@@ -720,7 +720,7 @@ export async function refundCredit(
   const { paymentId, refundPaymentIds } = await mapped(() =>
     withTenant(tenantId, async (tx) => {
       const reservation = await lockReservation(tx, tenantId, input.reservationId);
-      await assertCanSettleReservation(tx, tenantId, reservation.status);
+      await assertCanSettleReservation(tx, tenantId, reservation.status, { allowCheckedOut: true });
       if (reservation.status !== 'CHECKED_IN' && reservation.status !== 'CHECKED_OUT') {
         throw new InvalidTransitionError(
           reservation.status,

@@ -10,7 +10,7 @@ import { syncFeedNow, syncIcalFeed, syncTenantFeeds } from '@/modules/ical/sync'
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
-import { ForbiddenError } from '@/server/auth/errors';
+import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 import { db } from '@/server/db/client';
 import type { OwnerQuery } from '@/server/db/owner';
 import { RateLimitedError } from '@/server/security/rate-limit';
@@ -387,6 +387,20 @@ describe('syncFeedNow e syncTenantFeeds', () => {
     });
     await expect(
       syncFeedNow(h.headers, h.slug, { feedId: h.feedId }, h.deps),
+    ).rejects.toBeInstanceOf(RateLimitedError);
+  });
+
+  it('a tentativa de outro hotel não consome a cota do dono do calendário', async () => {
+    const a = await setup();
+    const b = await setup();
+    await expect(
+      syncFeedNow(b.headers, b.slug, { feedId: a.feedId }, b.deps),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      syncFeedNow(a.headers, a.slug, { feedId: a.feedId }, a.deps),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      syncFeedNow(a.headers, a.slug, { feedId: a.feedId }, a.deps),
     ).rejects.toBeInstanceOf(RateLimitedError);
   });
 

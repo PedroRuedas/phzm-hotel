@@ -283,7 +283,7 @@ export async function syncFeedNow(
   const parsed = feedInput.safeParse(rawInput);
   if (!parsed.success) throw new NotFoundError();
   const { feedId } = parsed.data;
-  await enforceLimit(`ical:sync:${feedId}`, SYNC_NOW_LIMIT, SYNC_NOW_WINDOW_SECONDS);
+  await enforceLimit(`ical:sync:${tenantId}:${feedId}`, SYNC_NOW_LIMIT, SYNC_NOW_WINDOW_SECONDS);
   const result = await syncIcalFeed(tenantId, feedId, deps);
   if (result.error === 'NOT_FOUND') throw new NotFoundError();
   return result;
