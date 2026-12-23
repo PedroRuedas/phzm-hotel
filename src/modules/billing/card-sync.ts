@@ -1,0 +1,466 @@
+/**
+ * Sincronização do cartão recorrente (Fase 6B, spec §5.1 "Sincronizar"): estado do preapproval,
+ * crédito das cobranças aprovadas e estorno/contestação. Sem sessão: só o webhook da plataforma,
+ * a varredura do worker e as actions (que autenticam) chamam. Sempre o token da plataforma.
+ *
+ * Como `syncSubscriptionPayment`: o MP é consultado FORA de transação e o resultado é gravado numa
+ * transação curta. `NOT_FOUND` do MP → `'IGNORED'`, sem mudar estado nem enfileirar e-mail.
+ * Nenhum dado do cartão nem e-mail passa por aqui; alertas só com ids.
+ */
+import { randomUUID } from 'node:crypto';
+
+import type { BillingCycle, CardSubscriptionStatus, PlanKey } from '@/generated/prisma/enums';
+import { recordAudit } from '@/modules/audit/audit';
+import {
+  MpError,
+  type AuthorizedPayment,
+  type MpPayment,
+  type MpPreapprovalStatus,
+  type Preapproval,
+} from '@/modules/payments/mp/client';
+import { withTenant, type TenantTx } from '@/server/db/tenant';
+
+import { cardCancelledKey, cardFailedKey, enqueueBillingNotification } from './notifications';
+import { getPlatformMp, type PlatformMp } from './platform-mp';
+import { creditSubscriptionPeriod, type SubscriptionSyncDeps } from './subscription-sync';
+
+export type CardSyncOutcome = 'CHANGED' | 'UNCHANGED' | 'IGNORED';
+export type AuthorizedPaymentOutcome = 'APPROVED' | 'ALREADY' | 'FAILED' | 'NOOP' | 'IGNORED';
+export type ReversalOutcome = 'REVERSED' | 'NOOP' | 'IGNORED';
+
+const STATUS_MAP: Record<MpPreapprovalStatus, CardSubscriptionStatus> = {
+  pending: 'PENDING',
+  authorized: 'AUTHORIZED',
+  paused: 'PAUSED',
+  cancelled: 'CANCELLED',
+};
+
+export function mapPreapprovalStatus(s: MpPreapprovalStatus): CardSubscriptionStatus {
+  return STATUS_MAP[s];
+}
+
+const REVERSAL_STATUSES = new Set<MpPayment['status']>([
+  'refunded',
+  'charged_back',
+  'in_mediation',
+]);
+
+function resolvePlatform(deps: SubscriptionSyncDeps): PlatformMp | null {
+  return deps.platform === undefined ? getPlatformMp() : deps.platform;
+}
+
+function mpCode(error: unknown): string {
+  return error instanceof MpError ? error.code : 'UNEXPECTED';
+}
+
+/** Chamada ao MP que devolve `null` em `NOT_FOUND` e relança o resto (quem chama tenta de novo). */
+async function orNotFound<T>(call: () => Promise<T>): Promise<T | null> {
+  try {
+    return await call();
+  } catch (error) {
+    if (error instanceof MpError && error.code === 'NOT_FOUND') return null;
+    throw error;
+  }
+}
+
+/** Alerta no padrão atual: `metadata.alert` + `console.error` só com ids. */
+async function alert(
+  tx: TenantTx,
+  tenantId: string,
+  action: string,
+  entity: 'card_preapproval' | 'subscription_payment',
+  entityId: string,
+  metadata: Record<string, unknown>,
+): Promise<void> {
+  console.error(JSON.stringify({ event: action, tenantId, entity, entityId }));
+  await recordAudit(tx, {
+    actorUserId: null,
+    action,
+    entity,
+    entityId,
+    metadata: { alert: true, ...metadata },
+  });
+}
+
+async function lockTenant(tx: TenantTx, tenantId: string): Promise<void> {
+  await tx.$queryRaw`select id from tenant where id = ${tenantId}::uuid for update`;
+}
+
+// ---------------------------------------------------------------------------
+// Preapproval
+// ---------------------------------------------------------------------------
+
+/**
+ * Reconsulta o preapproval e grava o status se mudou (`card_status_changed {from, to}`). Ao
+ * autorizar ou cancelar apaga o `init_point`. Cancelado no MP sem ação nossa → `card_cancelled
+ * {by: 'provider'}` e `CARD_CANCELLED`. Valor do MP ≠ `card_amount`: confirma o
+ * `card_amount_pending` igual, senão alerta `card_amount_drift`. Nunca troca o plano.
+ */
+export async function syncCardSubscription(
+  tenantId: string,
+  preapprovalId: string,
+  deps: SubscriptionSyncDeps = {},
+): Promise<CardSyncOutcome> {
+  const platform = resolvePlatform(deps);
+  if (!platform) return 'IGNORED';
+  const clock = deps.now ?? (() => new Date());
+
+  const local = await withTenant(tenantId, (tx) =>
+    tx.cardPreapproval.findFirst({
+      where: { tenantId, preapprovalId },
+      select: { id: true, status: true },
+    }),
+  );
+  if (!local) return 'IGNORED';
+
+  // HTTP fora de transação.
+  const remote: Preapproval | null = await orNotFound(() =>
+    platform.client.getPreapproval(platform.accessToken, preapprovalId),
+  );
+  if (!remote) return 'IGNORED';
+
+  if (remote.externalReference !== `sub:${tenantId}`) {
+    await withTenant(tenantId, (tx) =>
+      alert(tx, tenantId, 'subscription.card_foreign_preapproval', 'card_preapproval', local.id, {
+        providerStatus: remote.status,
+      }),
+    );
+    return 'IGNORED';
+  }
+
+  const to = mapPreapprovalStatus(remote.status);
+  if (local.status === 'CANCELLED' && to !== 'CANCELLED') {
+    // Cancelado aqui e o cancelamento no MP falhou: insiste no MP, nunca reabre a linha. Uma
+    // cobrança que passar mesmo assim é creditada com `card_late_payment`.
+    try {
+      await platform.client.updatePreapproval(platform.accessToken, preapprovalId, {
+        status: 'cancelled',
+      });
+    } catch (error) {
+      console.error(
+        JSON.stringify({ event: 'subscription.card_cancel_failed', tenantId, code: mpCode(error) }),
+      );
+    }
+    return 'UNCHANGED';
+  }
+
+  return withTenant(tenantId, async (tx): Promise<CardSyncOutcome> => {
+    await lockTenant(tx, tenantId);
+    const row = await tx.cardPreapproval.findFirst({
+      where: { id: local.id, tenantId },
+      select: {
+        id: true,
+        status: true,
+        cardAmount: true,
+        cardAmountPending: true,
+        authorizedAt: true,
+      },
+    });
+    if (!row) return 'IGNORED';
+    if (row.status === 'CANCELLED' && to !== 'CANCELLED') return 'UNCHANGED';
+    const now = clock();
+    let changed = false;
+
+    if (to !== row.status) {
+      await tx.cardPreapproval.update({
+        where: { id: row.id },
+        data: {
+          status: to,
+          ...(to === 'AUTHORIZED' || to === 'CANCELLED' ? { initPoint: null } : {}),
+          ...(to === 'AUTHORIZED' && !row.authorizedAt ? { authorizedAt: now } : {}),
+          ...(to === 'CANCELLED' ? { cancelledAt: now } : {}),
+        },
+      });
+      await recordAudit(tx, {
+        actorUserId: null,
+        action: 'subscription.card_status_changed',
+        entity: 'card_preapproval',
+        entityId: row.id,
+        metadata: { from: row.status, to },
+      });
+      if (to === 'CANCELLED') {
+        // A linha não estava CANCELLED: o cancelamento não foi nosso.
+        await recordAudit(tx, {
+          actorUserId: null,
+          action: 'subscription.card_cancelled',
+          entity: 'card_preapproval',
+          entityId: row.id,
+          metadata: { by: 'provider' },
+        });
+        await enqueueBillingNotification(
+          tx,
+          tenantId,
+          'CARD_CANCELLED',
+          cardCancelledKey(preapprovalId),
+          {},
+        );
+      }
+      changed = true;
+    }
+
+    if (remote.amountCents !== row.cardAmount) {
+      if (row.cardAmountPending === remote.amountCents) {
+        // A troca de plano chegou ao MP e caiu antes de gravar: o valor do MP é o pendente.
+        await tx.cardPreapproval.update({
+          where: { id: row.id },
+          data: { cardAmount: remote.amountCents, cardAmountPending: null },
+        });
+        changed = true;
+      } else {
+        // Um alerta por valor divergente: a varredura passa a cada 30 min.
+        const seen = await tx.auditLog.findFirst({
+          where: {
+            action: 'subscription.card_amount_drift',
+            entityId: row.id,
+            metadata: { path: ['received'], equals: remote.amountCents },
+          },
+          select: { id: true },
+        });
+        if (!seen) {
+          await alert(tx, tenantId, 'subscription.card_amount_drift', 'card_preapproval', row.id, {
+            expected: row.cardAmount,
+            received: remote.amountCents,
+            pending: row.cardAmountPending,
+          });
+        }
+      }
+    }
+    return changed ? 'CHANGED' : 'UNCHANGED';
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Cobranças (authorized_payments)
+// ---------------------------------------------------------------------------
+
+/**
+ * Reconsulta uma cobrança do preapproval e aplica (spec §5.1, 7 passos). Aprovada → linha
+ * `CARD_MP` `APPROVED` e `creditSubscriptionPeriod`, uma vez só por cobrança
+ * (`provider_authorized_payment_id` único, hotel travado). Recusada ou `recycling` →
+ * `CARD_PAYMENT_FAILED` e audit. `scheduled`/`cancelled` → nada.
+ */
+export async function syncAuthorizedPayment(
+  tenantId: string,
+  authorizedPaymentId: string,
+  deps: SubscriptionSyncDeps = {},
+): Promise<AuthorizedPaymentOutcome> {
+  const platform = resolvePlatform(deps);
+  if (!platform) return 'IGNORED';
+  const clock = deps.now ?? (() => new Date());
+
+  // 1. A cobrança e o preapproval dela, que tem de ser deste hotel (vigente ou antigo).
+  const ap: AuthorizedPayment | null = await orNotFound(() =>
+    platform.client.getAuthorizedPayment(platform.accessToken, authorizedPaymentId),
+  );
+  if (!ap) return 'IGNORED';
+  const card = await withTenant(tenantId, (tx) =>
+    tx.cardPreapproval.findFirst({
+      where: { tenantId, preapprovalId: ap.preapprovalId },
+      select: { id: true },
+    }),
+  );
+  if (!card) return 'IGNORED';
+
+  // 2. Processada: só o `payment` aprovado conta.
+  let outcome: 'approved' | 'failed' | 'other';
+  let payment: MpPayment | null = null;
+  if (ap.status === 'recycling') {
+    outcome = 'failed';
+  } else if (ap.status === 'processed' && ap.paymentId) {
+    const paymentId = ap.paymentId;
+    payment = await orNotFound(() => platform.client.getPayment(platform.accessToken, paymentId));
+    if (!payment) return 'IGNORED';
+    outcome =
+      payment.status === 'approved'
+        ? 'approved'
+        : payment.status === 'rejected'
+          ? 'failed'
+          : 'other';
+  } else {
+    // 7. `scheduled`, `cancelled` ou processada sem pagamento: nada a fazer.
+    outcome = 'other';
+  }
+
+  if (outcome === 'failed') {
+    // 6. Não estende nada; um e-mail e um audit por cobrança.
+    return withTenant(tenantId, async (tx) => {
+      const queued = await enqueueBillingNotification(
+        tx,
+        tenantId,
+        'CARD_PAYMENT_FAILED',
+        cardFailedKey(ap.id),
+        { amount: ap.amountCents },
+      );
+      if (!queued) return 'NOOP' as const;
+      await recordAudit(tx, {
+        actorUserId: null,
+        action: 'subscription.card_payment_failed',
+        entity: 'card_preapproval',
+        entityId: card.id,
+        metadata: { authorizedPaymentId: ap.id, providerStatus: payment?.status ?? ap.status },
+      });
+      return 'FAILED' as const;
+    });
+  }
+
+  if (outcome === 'other' || !payment) {
+    const existing = await withTenant(tenantId, (tx) =>
+      tx.subscriptionPayment.findFirst({
+        where: { tenantId, providerAuthorizedPaymentId: ap.id },
+        select: { id: true },
+      }),
+    );
+    return existing ? 'ALREADY' : 'NOOP';
+  }
+
+  // 3. Aprovada: credita uma vez, com o hotel travado.
+  const approved = payment;
+  return withTenant(tenantId, async (tx): Promise<AuthorizedPaymentOutcome> => {
+    await lockTenant(tx, tenantId);
+    const existing = await tx.subscriptionPayment.findFirst({
+      where: { tenantId, providerAuthorizedPaymentId: ap.id },
+      select: { id: true },
+    });
+    if (existing) return 'ALREADY';
+
+    const row = await tx.cardPreapproval.findFirst({
+      where: { id: card.id, tenantId },
+      select: { id: true, status: true, cardPlan: true, cardCycle: true, cardAmount: true },
+    });
+    if (!row) return 'IGNORED';
+    const subscription = await tx.subscription.findUnique({
+      where: { tenantId },
+      select: { cardPreapprovalId: true },
+    });
+    const now = clock();
+    const amount = approved.amountCents;
+
+    // Plano e ciclo do preapproval lidos agora: a troca de plano vale a partir desta cobrança.
+    const inserted = await tx.$queryRaw<{ id: string; created_at: Date }[]>`
+      insert into subscription_payment
+        (id, tenant_id, plan, billing_cycle, amount, method, status, provider_payment_id,
+         provider_authorized_payment_id, approved_at)
+      values (${randomUUID()}::uuid, ${tenantId}::uuid, ${row.cardPlan}::plan_key,
+              ${row.cardCycle}::billing_cycle, ${amount}, 'CARD_MP', 'APPROVED',
+              ${approved.id}, ${ap.id}, ${now})
+      on conflict (provider_authorized_payment_id) do nothing
+      returning id::text as id, created_at`;
+    const created = inserted[0];
+    if (!created) return 'ALREADY';
+
+    const { planApplied } = await creditSubscriptionPeriod(
+      tx,
+      tenantId,
+      {
+        id: created.id,
+        plan: row.cardPlan as PlanKey,
+        billingCycle: row.cardCycle as BillingCycle,
+        amount,
+        createdAt: created.created_at,
+      },
+      now,
+    );
+
+    // 4. O dinheiro entrou: credita mesmo com valor diferente, e avisa.
+    if (amount !== row.cardAmount) {
+      await alert(
+        tx,
+        tenantId,
+        'subscription.card_amount_mismatch',
+        'subscription_payment',
+        created.id,
+        {
+          expected: row.cardAmount,
+          received: amount,
+        },
+      );
+    }
+    // 5. Cobrança de preapproval que não é o vigente (substituído ou cancelado).
+    if (subscription?.cardPreapprovalId !== row.id || row.status === 'CANCELLED') {
+      await alert(
+        tx,
+        tenantId,
+        'subscription.card_late_payment',
+        'subscription_payment',
+        created.id,
+        {
+          cardPreapprovalId: row.id,
+          cardStatus: row.status,
+          plan: row.cardPlan,
+          billingCycle: row.cardCycle,
+          amount,
+          planApplied,
+        },
+      );
+    }
+    return 'APPROVED';
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Estorno e contestação
+// ---------------------------------------------------------------------------
+
+/**
+ * O `payment` de uma linha `CARD_MP` foi estornado, contestado ou está em mediação: grava
+ * `reversed_at` e `reversal_status` e alerta. O período não é recalculado: o admin decide.
+ */
+export async function syncCardPaymentReversal(
+  tenantId: string,
+  subscriptionPaymentId: string,
+  deps: SubscriptionSyncDeps = {},
+): Promise<ReversalOutcome> {
+  const platform = resolvePlatform(deps);
+  if (!platform) return 'IGNORED';
+  const clock = deps.now ?? (() => new Date());
+
+  const local = await withTenant(tenantId, (tx) =>
+    tx.subscriptionPayment.findFirst({
+      where: {
+        id: subscriptionPaymentId,
+        tenantId,
+        method: 'CARD_MP',
+        providerPaymentId: { not: null },
+      },
+      select: { providerPaymentId: true },
+    }),
+  );
+  if (!local?.providerPaymentId) return 'IGNORED';
+  const providerPaymentId = local.providerPaymentId;
+
+  const remote = await orNotFound(() =>
+    platform.client.getPayment(platform.accessToken, providerPaymentId),
+  );
+  if (!remote) return 'IGNORED';
+  if (!REVERSAL_STATUSES.has(remote.status)) return 'NOOP';
+  const status = remote.status;
+
+  return withTenant(tenantId, async (tx): Promise<ReversalOutcome> => {
+    const row = await tx.subscriptionPayment.findFirst({
+      where: { id: subscriptionPaymentId, tenantId },
+      select: { id: true, reversedAt: true, reversalStatus: true },
+    });
+    if (!row) return 'IGNORED';
+    const { count } = await tx.subscriptionPayment.updateMany({
+      where: {
+        id: row.id,
+        tenantId,
+        OR: [{ reversalStatus: null }, { reversalStatus: { not: status } }],
+      },
+      data: { reversalStatus: status, reversedAt: row.reversedAt ?? clock() },
+    });
+    if (count === 0) return 'NOOP';
+    await alert(
+      tx,
+      tenantId,
+      'subscription.card_payment_reversed',
+      'subscription_payment',
+      row.id,
+      {
+        status,
+        previous: row.reversalStatus,
+      },
+    );
+    return 'REVERSED';
+  });
+}

@@ -166,7 +166,9 @@ export async function approveSubscriptionPayment(
   paymentId: string,
   now: Date,
 ): Promise<'APPROVED' | 'ALREADY'> {
-  await tx.$queryRaw`select id from tenant where id = ${tenantId}::uuid for update`;
+  const locked = await tx.$queryRaw<{ status: TenantStatus }[]>`
+    select status::text as status from tenant where id = ${tenantId}::uuid for update`;
+  const statusBefore = locked[0]?.status;
   const rows = await tx.$queryRaw<
     {
       status: SubscriptionPaymentStatus;
@@ -225,7 +227,57 @@ export async function approveSubscriptionPayment(
       },
     });
   }
+  await flagPossibleDoubleCharge(tx, tenantId, paymentId, statusBefore);
   return 'APPROVED';
+}
+
+const OVERDUE: ReadonlySet<TenantStatus> = new Set(['PAST_DUE', 'RESTRICTED', 'SUSPENDED']);
+
+/**
+ * Pix ou confirmação manual aprovado com o cartão `AUTHORIZED` (spec 6B §5.1): se o hotel estava
+ * em atraso, ou se a última notícia do cartão é uma cobrança recusada/em `recycling` (audit
+ * `subscription.card_payment_failed` mais novo que a última linha `CARD_MP` aprovada), o MP ainda
+ * pode cobrar o cartão. Fica o alerta `subscription.double_charge_possible` para o admin decidir o
+ * estorno. Sem chamar o MP: estamos dentro da transação.
+ */
+async function flagPossibleDoubleCharge(
+  tx: TenantTx,
+  tenantId: string,
+  paymentId: string,
+  statusBefore: TenantStatus | undefined,
+): Promise<void> {
+  const subscription = await tx.subscription.findUnique({
+    where: { tenantId },
+    select: { cardPreapproval: { select: { id: true, status: true } } },
+  });
+  const card = subscription?.cardPreapproval;
+  if (card?.status !== 'AUTHORIZED') return;
+
+  let reason: 'overdue' | 'card_failed' | null = null;
+  if (statusBefore && OVERDUE.has(statusBefore)) {
+    reason = 'overdue';
+  } else {
+    const lastCard = await tx.subscriptionPayment.findFirst({
+      where: { tenantId, method: 'CARD_MP', status: 'APPROVED' },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    });
+    const failed = await tx.auditLog.findFirst({
+      where: {
+        action: 'subscription.card_payment_failed',
+        entityId: card.id,
+        ...(lastCard ? { createdAt: { gt: lastCard.createdAt } } : {}),
+      },
+      select: { id: true },
+    });
+    if (failed) reason = 'card_failed';
+  }
+  if (!reason) return;
+  await alert(tx, 'subscription.double_charge_possible', paymentId, {
+    reason,
+    tenantStatus: statusBefore ?? null,
+    cardPreapprovalId: card.id,
+  });
 }
 
 async function alert(

@@ -1,0 +1,568 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+
+import pg from 'pg';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+// Antes do primeiro `sealSecret`: o documento é cifrado com esta chave.
+process.env.PAYMENTS_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+
+import {
+  cancelCardSubscriptionCore,
+  changeCardPlan,
+  startCardSubscription,
+} from '@/modules/billing/card-subscription';
+import {
+  syncAuthorizedPayment,
+  syncCardPaymentReversal,
+  syncCardSubscription,
+} from '@/modules/billing/card-sync';
+import { FAKE_PLATFORM_TOKEN, type PlatformMp } from '@/modules/billing/platform-mp';
+import { createSubscriptionCharge, saveBillingDocument } from '@/modules/billing/subscription';
+import { addCalendarMonths, syncSubscriptionPayment } from '@/modules/billing/subscription-sync';
+import { FakeMp } from '@/modules/payments/mp/fake-client';
+import { registerHotel } from '@/modules/tenants/register-hotel';
+import { db } from '@/server/db/client';
+
+import { signInHeaders } from '../setup/auth';
+import { ownerUrl } from '../setup/db';
+
+const PASSWORD = 'senha-super-segura';
+const NOW = new Date('2034-06-10T15:00:00.000Z');
+const DAY = 24 * 60 * 60 * 1000;
+const TRIAL_END = new Date(NOW.getTime() + 20 * DAY);
+const CNPJ = '11.222.333/0001-81';
+const APP_URL = 'https://phzm.example.com';
+
+let owner: pg.Client;
+let mp: FakeMp;
+let platform: PlatformMp;
+
+interface Hotel {
+  tenantId: string;
+  slug: string;
+  headers: Headers;
+  userId: string;
+}
+
+async function hotel(tag: string): Promise<Hotel> {
+  const suffix = `csync-${tag}-${randomUUID().slice(0, 6)}`;
+  const email = `${suffix}@example.com`;
+  const slug = `hotel-${suffix}`;
+  const reg = await registerHotel({
+    acceptTerms: true,
+    ownerName: 'Maria Souza Lima',
+    email,
+    password: PASSWORD,
+    hotelName: `Hotel ${suffix}`,
+    slug,
+  });
+  await owner.query(`update tenant set trial_ends_at = $2 where id = $1`, [
+    reg.tenantId,
+    TRIAL_END,
+  ]);
+  const headers = await signInHeaders(email, PASSWORD);
+  await saveBillingDocument(headers, slug, { document: CNPJ });
+  const { rows } = await owner.query<{ id: string }>(`select id from "user" where email = $1`, [
+    email,
+  ]);
+  return { tenantId: reg.tenantId, slug, headers, userId: rows[0]!.id };
+}
+
+const deps = (now = NOW) => ({ now: () => now, platform, appUrl: APP_URL });
+
+const POUSADA_MENSAL = { plan: 'POUSADA', cycle: 'MONTHLY', payerEmail: 'dono@mp.com' } as const;
+
+async function cardRows(tenantId: string) {
+  const { rows } = await owner.query<{
+    id: string;
+    preapproval_id: string;
+    status: string;
+    card_plan: string;
+    card_amount: number;
+    card_amount_pending: number | null;
+    init_point: string | null;
+    authorized_at: Date | null;
+    cancelled_at: Date | null;
+  }>(
+    `select id, preapproval_id, status::text, card_plan::text, card_amount, card_amount_pending,
+            init_point, authorized_at, cancelled_at
+       from card_preapproval where tenant_id = $1 order by created_at, id`,
+    [tenantId],
+  );
+  return rows;
+}
+
+async function cardPayments(tenantId: string) {
+  const { rows } = await owner.query<{
+    id: string;
+    status: string;
+    plan: string;
+    amount: number;
+    provider_payment_id: string | null;
+    provider_authorized_payment_id: string | null;
+    reversed_at: Date | null;
+    reversal_status: string | null;
+  }>(
+    `select id, status::text, plan::text, amount, provider_payment_id,
+            provider_authorized_payment_id, reversed_at, reversal_status
+       from subscription_payment where tenant_id = $1 and method = 'CARD_MP'
+      order by created_at, id`,
+    [tenantId],
+  );
+  return rows;
+}
+
+async function subscriptionOf(tenantId: string) {
+  const { rows } = await owner.query<{
+    plan: string;
+    current_period_end: Date | null;
+    status: string;
+  }>(
+    `select s.plan::text, s.current_period_end, t.status::text
+       from subscription s join tenant t on t.id = s.tenant_id where s.tenant_id = $1`,
+    [tenantId],
+  );
+  return rows[0]!;
+}
+
+async function audits(tenantId: string, action: string) {
+  const { rows } = await owner.query<{
+    entity_id: string | null;
+    metadata: Record<string, unknown>;
+  }>(
+    `select entity_id, metadata from audit_log where tenant_id = $1 and action = $2
+      order by created_at, id`,
+    [tenantId, action],
+  );
+  return rows;
+}
+
+async function notifications(tenantId: string, kind: string) {
+  const { rows } = await owner.query<{ dedupe_key: string }>(
+    `select dedupe_key from billing_notification where tenant_id = $1 and kind = $2`,
+    [tenantId, kind],
+  );
+  return rows;
+}
+
+/** Ativa e autoriza o cartão pelo sync (o caminho real). */
+async function activate(h: Hotel, input = POUSADA_MENSAL) {
+  await startCardSubscription(h.headers, h.slug, input, deps());
+  const rows = await cardRows(h.tenantId);
+  const row = rows[rows.length - 1]!;
+  mp.fakeAuthorizePreapproval(row.preapproval_id);
+  await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+  return row;
+}
+
+beforeAll(async () => {
+  owner = new pg.Client(ownerUrl());
+  await owner.connect();
+});
+
+beforeEach(() => {
+  process.env.MP_PLATFORM_CARD_ENABLED = '1';
+  mp = new FakeMp({ idBase: 3_000_000_000 + Math.floor(Math.random() * 1_000_000_000) });
+  platform = { client: mp, accessToken: FAKE_PLATFORM_TOKEN };
+});
+
+afterEach(() => {
+  delete process.env.MP_PLATFORM_CARD_ENABLED;
+});
+
+afterAll(async () => {
+  await owner.end();
+  await db.$disconnect();
+});
+
+describe('syncCardSubscription', () => {
+  it('autorizado no MP → AUTHORIZED, init_point apagado e audit da mudança', async () => {
+    const h = await hotel('auth');
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps());
+    const row = (await cardRows(h.tenantId))[0]!;
+
+    // Ainda pendente no MP: nada muda.
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'UNCHANGED',
+    );
+
+    mp.fakeAuthorizePreapproval(row.preapproval_id);
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'CHANGED',
+    );
+    const after = (await cardRows(h.tenantId))[0]!;
+    expect(after).toMatchObject({ status: 'AUTHORIZED', init_point: null });
+    expect(after.authorized_at).toEqual(NOW);
+    expect(
+      (await audits(h.tenantId, 'subscription.card_status_changed')).map((a) => a.metadata),
+    ).toContainEqual({ from: 'PENDING', to: 'AUTHORIZED' });
+    expect(mp.calls.every((c) => c.accessToken === FAKE_PLATFORM_TOKEN)).toBe(true);
+
+    // De novo: nada a mudar.
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'UNCHANGED',
+    );
+  });
+
+  it('cancelado pelo MP → CANCELLED, audit by provider e uma CARD_CANCELLED', async () => {
+    const h = await hotel('provcancel');
+    const row = await activate(h);
+    mp.fakeCancelPreapproval(row.preapproval_id);
+
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'CHANGED',
+    );
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+    const after = (await cardRows(h.tenantId))[0]!;
+    expect(after).toMatchObject({ status: 'CANCELLED', init_point: null });
+    expect(after.cancelled_at).toEqual(NOW);
+    expect(
+      (await audits(h.tenantId, 'subscription.card_cancelled')).map((a) => a.metadata),
+    ).toEqual([{ by: 'provider' }]);
+    expect(await notifications(h.tenantId, 'CARD_CANCELLED')).toHaveLength(1);
+  });
+
+  it('cancelado por nós → sem CARD_CANCELLED', async () => {
+    const h = await hotel('ourcancel');
+    const row = await activate(h);
+    await cancelCardSubscriptionCore(h.tenantId, 'owner', h.userId, deps());
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'UNCHANGED',
+    );
+    expect(await notifications(h.tenantId, 'CARD_CANCELLED')).toHaveLength(0);
+  });
+
+  it('valor do MP diferente do card_amount e sem pendente → card_amount_drift (uma vez)', async () => {
+    const h = await hotel('drift');
+    const row = await activate(h);
+    mp.preapprovals.set(row.preapproval_id, {
+      ...mp.preapprovals.get(row.preapproval_id)!,
+      amountCents: 34900,
+    });
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+    const drift = await audits(h.tenantId, 'subscription.card_amount_drift');
+    expect(drift).toHaveLength(1);
+    expect(drift[0]!.metadata).toMatchObject({ alert: true, expected: 19900, received: 34900 });
+    expect((await cardRows(h.tenantId))[0]!.card_amount).toBe(19900);
+  });
+
+  it('card_amount_pending igual ao do MP → confirma o valor e limpa o pendente', async () => {
+    const h = await hotel('pending');
+    const row = await activate(h);
+    await owner.query(`update card_preapproval set card_amount_pending = 34900 where id = $1`, [
+      row.id,
+    ]);
+    mp.preapprovals.set(row.preapproval_id, {
+      ...mp.preapprovals.get(row.preapproval_id)!,
+      amountCents: 34900,
+    });
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'CHANGED',
+    );
+    const after = (await cardRows(h.tenantId))[0]!;
+    expect(after).toMatchObject({
+      card_amount: 34900,
+      card_amount_pending: null,
+      card_plan: 'POUSADA',
+    });
+    expect(await audits(h.tenantId, 'subscription.card_amount_drift')).toHaveLength(0);
+  });
+
+  it('NOT_FOUND no MP → IGNORED, nada muda', async () => {
+    const h = await hotel('nf');
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps());
+    const row = (await cardRows(h.tenantId))[0]!;
+    mp.preapprovals.delete(row.preapproval_id);
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'IGNORED',
+    );
+    expect((await cardRows(h.tenantId))[0]!.status).toBe('PENDING');
+  });
+
+  it('external_reference de outro hotel → IGNORED e auditado', async () => {
+    const h = await hotel('foreign');
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps());
+    const row = (await cardRows(h.tenantId))[0]!;
+    mp.preapprovals.set(row.preapproval_id, {
+      ...mp.preapprovals.get(row.preapproval_id)!,
+      status: 'authorized',
+      externalReference: `sub:${randomUUID()}`,
+    });
+    await expect(syncCardSubscription(h.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'IGNORED',
+    );
+    expect((await cardRows(h.tenantId))[0]!.status).toBe('PENDING');
+    const foreign = await audits(h.tenantId, 'subscription.card_foreign_preapproval');
+    expect(foreign).toHaveLength(1);
+    expect(foreign[0]!.metadata).toMatchObject({ alert: true });
+  });
+
+  it('preapproval de outro hotel (id desconhecido aqui) → IGNORED', async () => {
+    const a = await hotel('ra');
+    const b = await hotel('rb');
+    await startCardSubscription(a.headers, a.slug, POUSADA_MENSAL, deps());
+    const row = (await cardRows(a.tenantId))[0]!;
+    await expect(syncCardSubscription(b.tenantId, row.preapproval_id, deps())).resolves.toBe(
+      'IGNORED',
+    );
+  });
+});
+
+describe('syncAuthorizedPayment', () => {
+  it('aprovada → linha CARD_MP, período + 1 mês, ACTIVE e PAYMENT_CONFIRMED', async () => {
+    const h = await hotel('charge');
+    const row = await activate(h);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps())).resolves.toBe('APPROVED');
+    const payments = await cardPayments(h.tenantId);
+    expect(payments).toHaveLength(1);
+    expect(payments[0]).toMatchObject({
+      status: 'APPROVED',
+      plan: 'POUSADA',
+      amount: 19900,
+      provider_payment_id: ap.paymentId,
+      provider_authorized_payment_id: ap.id,
+    });
+    const sub = await subscriptionOf(h.tenantId);
+    expect(sub.current_period_end).toEqual(addCalendarMonths(TRIAL_END, 1));
+    expect(sub.status).toBe('ACTIVE');
+    expect(await notifications(h.tenantId, 'PAYMENT_CONFIRMED')).toEqual([
+      { dedupe_key: `paid:${payments[0]!.id}` },
+    ]);
+    expect(await audits(h.tenantId, 'subscription.card_amount_mismatch')).toHaveLength(0);
+    expect(await audits(h.tenantId, 'subscription.card_late_payment')).toHaveLength(0);
+
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps())).resolves.toBe('ALREADY');
+  });
+
+  it('duas chamadas simultâneas da mesma cobrança → uma linha, período somado uma vez', async () => {
+    const h = await hotel('race');
+    const row = await activate(h);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+
+    const results = await Promise.all([
+      syncAuthorizedPayment(h.tenantId, ap.id, deps()),
+      syncAuthorizedPayment(h.tenantId, ap.id, deps()),
+    ]);
+    expect(results.sort()).toEqual(['ALREADY', 'APPROVED']);
+    expect(await cardPayments(h.tenantId)).toHaveLength(1);
+    expect((await subscriptionOf(h.tenantId)).current_period_end).toEqual(
+      addCalendarMonths(TRIAL_END, 1),
+    );
+  });
+
+  it('recusada → período igual e uma CARD_PAYMENT_FAILED, mesmo chamando de novo', async () => {
+    const h = await hotel('reject');
+    const row = await activate(h);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'rejected' });
+
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps())).resolves.toBe('FAILED');
+    await syncAuthorizedPayment(h.tenantId, ap.id, deps());
+    expect(await cardPayments(h.tenantId)).toHaveLength(0);
+    expect((await subscriptionOf(h.tenantId)).current_period_end).toBeNull();
+    expect(await notifications(h.tenantId, 'CARD_PAYMENT_FAILED')).toEqual([
+      { dedupe_key: `card_failed:${ap.id}` },
+    ]);
+    const failed = await audits(h.tenantId, 'subscription.card_payment_failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.entity_id).toBe(row.id);
+  });
+
+  it('recycling → CARD_PAYMENT_FAILED, nada creditado', async () => {
+    const h = await hotel('recy');
+    const row = await activate(h);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'recycling' });
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps())).resolves.toBe('FAILED');
+    expect(await cardPayments(h.tenantId)).toHaveLength(0);
+    expect(await notifications(h.tenantId, 'CARD_PAYMENT_FAILED')).toHaveLength(1);
+  });
+
+  it('cobrança de preapproval substituído → creditada com card_late_payment', async () => {
+    const h = await hotel('late');
+    const old = await activate(h);
+    await cancelCardSubscriptionCore(h.tenantId, 'owner', h.userId, deps());
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps());
+    expect(await cardRows(h.tenantId)).toHaveLength(2);
+
+    const ap = mp.fakeChargePreapproval(old.preapproval_id, { outcome: 'approved' });
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps())).resolves.toBe('APPROVED');
+    expect(await cardPayments(h.tenantId)).toHaveLength(1);
+    const late = await audits(h.tenantId, 'subscription.card_late_payment');
+    expect(late).toHaveLength(1);
+    expect(late[0]!.metadata).toMatchObject({ alert: true });
+  });
+
+  it('valor diferente do card_amount → creditada com card_amount_mismatch', async () => {
+    const h = await hotel('mismatch');
+    const row = await activate(h);
+    await owner.query(`update card_preapproval set card_amount = 18000 where id = $1`, [row.id]);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps())).resolves.toBe('APPROVED');
+    expect((await cardPayments(h.tenantId))[0]!.amount).toBe(19900);
+    const mismatch = await audits(h.tenantId, 'subscription.card_amount_mismatch');
+    expect(mismatch).toHaveLength(1);
+    expect(mismatch[0]!.metadata).toMatchObject({ alert: true, expected: 18000, received: 19900 });
+  });
+
+  it('plano trocado e cobrança seguinte → Subscription.plan é o novo', async () => {
+    const h = await hotel('change');
+    const row = await activate(h);
+    const first = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await syncAuthorizedPayment(h.tenantId, first.id, deps());
+    expect((await subscriptionOf(h.tenantId)).plan).toBe('POUSADA');
+
+    await changeCardPlan(h.headers, h.slug, { plan: 'HOTEL' }, deps());
+    expect((await subscriptionOf(h.tenantId)).plan).toBe('POUSADA');
+
+    const second = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await expect(syncAuthorizedPayment(h.tenantId, second.id, deps())).resolves.toBe('APPROVED');
+    expect((await subscriptionOf(h.tenantId)).plan).toBe('HOTEL');
+    const payments = await cardPayments(h.tenantId);
+    expect(payments.map((p) => [p.plan, p.amount])).toEqual([
+      ['POUSADA', 19900],
+      ['HOTEL', 34900],
+    ]);
+    expect(await audits(h.tenantId, 'subscription.card_amount_mismatch')).toHaveLength(0);
+  });
+
+  it('NOT_FOUND em getAuthorizedPayment → IGNORED, nada muda nem é enfileirado', async () => {
+    const h = await hotel('apnf');
+    await activate(h);
+    await expect(syncAuthorizedPayment(h.tenantId, '999999999', deps())).resolves.toBe('IGNORED');
+    expect(await cardPayments(h.tenantId)).toHaveLength(0);
+    const { rows } = await owner.query(`select 1 from billing_notification where tenant_id = $1`, [
+      h.tenantId,
+    ]);
+    expect(rows).toHaveLength(0);
+  });
+
+  it('cobrança de um preapproval de outro hotel → IGNORED', async () => {
+    const a = await hotel('apa');
+    const b = await hotel('apb');
+    const row = await activate(a);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await expect(syncAuthorizedPayment(b.tenantId, ap.id, deps())).resolves.toBe('IGNORED');
+    expect(await cardPayments(a.tenantId)).toHaveLength(0);
+    expect(await cardPayments(b.tenantId)).toHaveLength(0);
+  });
+});
+
+describe('syncCardPaymentReversal', () => {
+  it('estorno → reversed_at e audit; período intocado', async () => {
+    const h = await hotel('refund');
+    const row = await activate(h);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await syncAuthorizedPayment(h.tenantId, ap.id, deps());
+    const end = (await subscriptionOf(h.tenantId)).current_period_end;
+    const payment = (await cardPayments(h.tenantId))[0]!;
+
+    // Ainda aprovado no MP: nada a fazer.
+    await expect(syncCardPaymentReversal(h.tenantId, payment.id, deps())).resolves.toBe('NOOP');
+
+    mp.fakeRefundCardPayment(ap.paymentId!, 'refunded');
+    await expect(syncCardPaymentReversal(h.tenantId, payment.id, deps())).resolves.toBe('REVERSED');
+    await expect(syncCardPaymentReversal(h.tenantId, payment.id, deps())).resolves.toBe('NOOP');
+    const after = (await cardPayments(h.tenantId))[0]!;
+    expect(after.reversal_status).toBe('refunded');
+    expect(after.reversed_at).toEqual(NOW);
+    expect(after.status).toBe('APPROVED');
+    expect((await subscriptionOf(h.tenantId)).current_period_end).toEqual(end);
+    const reversed = await audits(h.tenantId, 'subscription.card_payment_reversed');
+    expect(reversed).toHaveLength(1);
+    expect(reversed[0]!.metadata).toMatchObject({ alert: true, status: 'refunded' });
+  });
+
+  it('linha que não é do cartão, ou NOT_FOUND no MP → IGNORED', async () => {
+    const h = await hotel('revign');
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(),
+    );
+    await expect(syncCardPaymentReversal(h.tenantId, pix.id, deps())).resolves.toBe('IGNORED');
+
+    const row = await activate(h);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await syncAuthorizedPayment(h.tenantId, ap.id, deps());
+    const payment = (await cardPayments(h.tenantId))[0]!;
+    mp.payments.delete(ap.paymentId!);
+    await expect(syncCardPaymentReversal(h.tenantId, payment.id, deps())).resolves.toBe('IGNORED');
+    expect((await cardPayments(h.tenantId))[0]!.reversed_at).toBeNull();
+  });
+});
+
+describe('cobrança em dobro', () => {
+  it('Pix aprovado com cartão AUTHORIZED depois de uma cobrança recycling → double_charge_possible', async () => {
+    const h = await hotel('double');
+    const row = await activate(h);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'recycling' });
+    await syncAuthorizedPayment(h.tenantId, ap.id, deps());
+
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(),
+    );
+    const { rows } = await owner.query<{ provider_payment_id: string }>(
+      `select provider_payment_id from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    mp.approve(rows[0]!.provider_payment_id);
+    await expect(syncSubscriptionPayment(h.tenantId, pix.id, deps())).resolves.toBe('APPROVED');
+
+    const double = await audits(h.tenantId, 'subscription.double_charge_possible');
+    expect(double).toHaveLength(1);
+    expect(double[0]!.entity_id).toBe(pix.id);
+    expect(double[0]!.metadata).toMatchObject({ alert: true, reason: 'card_failed' });
+  });
+
+  it('Pix aprovado com cartão AUTHORIZED e o hotel em dia, sem falha do cartão → sem alerta', async () => {
+    const h = await hotel('nodouble');
+    const row = await activate(h);
+    // Uma falha antiga, já superada por uma cobrança aprovada.
+    const failed = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'rejected' });
+    await syncAuthorizedPayment(h.tenantId, failed.id, deps());
+    const ok = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await syncAuthorizedPayment(h.tenantId, ok.id, deps());
+
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(),
+    );
+    const { rows } = await owner.query<{ provider_payment_id: string }>(
+      `select provider_payment_id from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    mp.approve(rows[0]!.provider_payment_id);
+    await syncSubscriptionPayment(h.tenantId, pix.id, deps());
+    expect(await audits(h.tenantId, 'subscription.double_charge_possible')).toHaveLength(0);
+  });
+
+  it('Pix aprovado com cartão AUTHORIZED e o hotel PAST_DUE → double_charge_possible', async () => {
+    const h = await hotel('pastdue');
+    await activate(h);
+    await owner.query(`update tenant set status = 'PAST_DUE' where id = $1`, [h.tenantId]);
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(),
+    );
+    const { rows } = await owner.query<{ provider_payment_id: string }>(
+      `select provider_payment_id from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    mp.approve(rows[0]!.provider_payment_id);
+    await syncSubscriptionPayment(h.tenantId, pix.id, deps());
+    const double = await audits(h.tenantId, 'subscription.double_charge_possible');
+    expect(double).toHaveLength(1);
+    expect(double[0]!.metadata).toMatchObject({ alert: true, reason: 'overdue' });
+  });
+});
