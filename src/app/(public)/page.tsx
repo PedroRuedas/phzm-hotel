@@ -72,13 +72,45 @@ const FAQ = [
 export default function LandingPage() {
   return (
     <div className="flex min-h-[100dvh] flex-col">
-      <header className="mx-auto flex h-18 w-full max-w-6xl items-center px-4 sm:px-8">
+      <a
+        href="#conteudo"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-background focus:p-3 focus:outline-3 focus:outline-ring"
+      >
+        Pular para o conteúdo
+      </a>
+      <header className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-3 sm:gap-4 sm:px-8">
         <Link href="/" className="rounded-lg" aria-label="Phzm Hotel, início">
           <BrandMark />
         </Link>
+        <nav
+          aria-label="Navegação principal"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5"
+        >
+          <Link
+            href="#precos"
+            className="inline-flex min-h-11 items-center rounded-sm text-sm font-medium hover:underline"
+          >
+            Preços
+          </Link>
+          <Link
+            href="#duvidas"
+            className="inline-flex min-h-11 items-center rounded-sm text-sm font-medium hover:underline"
+          >
+            Dúvidas
+          </Link>
+          <Link
+            href="/entrar"
+            className="inline-flex min-h-11 items-center rounded-sm text-sm font-medium hover:underline"
+          >
+            Entrar
+          </Link>
+          <Button asChild>
+            <Link href="/cadastro">Começar teste</Link>
+          </Button>
+        </nav>
       </header>
 
-      <main className="flex-1">
+      <main id="conteudo" tabIndex={-1} className="flex-1">
         <section className="mx-auto grid w-full max-w-6xl items-center gap-12 px-4 pt-10 pb-16 sm:px-8 md:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] md:pt-16 md:pb-24">
           <div className="flex flex-col gap-7 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-3 motion-safe:duration-700">
             <h1
@@ -144,7 +176,11 @@ export default function LandingPage() {
           </div>
         </section>
 
-        <section aria-labelledby="precos-titulo" id="precos" className="border-t border-border">
+        <section
+          aria-labelledby="precos-titulo"
+          id="precos"
+          className="border-t border-border [&_li]:min-w-0 [&_li_a]:h-auto [&_li_a]:min-h-11 [&_li_a]:py-2 [&_li_a]:text-center [&_li_a]:whitespace-normal"
+        >
           <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-4 py-16 sm:px-8 md:py-20">
             <h2
               id="precos-titulo"
@@ -156,7 +192,11 @@ export default function LandingPage() {
           </div>
         </section>
 
-        <section aria-labelledby="faq-titulo" className="border-t border-border bg-card/70">
+        <section
+          id="duvidas"
+          aria-labelledby="faq-titulo"
+          className="border-t border-border bg-card/70"
+        >
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-16 sm:px-8 md:py-20">
             <h2 id="faq-titulo" className="text-3xl font-semibold tracking-tight sm:text-4xl">
               Perguntas frequentes
