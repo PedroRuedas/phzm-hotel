@@ -11,16 +11,23 @@ vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
 const revalidated: string[] = [];
 vi.mock('next/cache', () => ({ revalidatePath: (path: string) => revalidated.push(path) }));
 
-import { extendTrialAction, setFounderDiscountAction } from '@/app/admin/assinaturas/actions';
-import AdminSubscriptionsPage from '@/app/admin/assinaturas/page';
 import {
+  cancelCardSubscriptionAdminAction,
+  extendTrialAction,
+  setFounderDiscountAction,
+} from '@/app/admin/assinaturas/actions';
+import AdminSubscriptionsPage from '@/app/admin/assinaturas/page';
+import { startCardSubscription } from '@/modules/billing/card-subscription';
+import {
+  cancelCardSubscriptionAdmin,
   confirmManualPayment,
   extendTrial,
   listSubscriptionsOverview,
   requirePlatformAdmin,
   setFounderDiscount,
+  TRIAL_EXTENSION_CARD_BLOCKED,
 } from '@/modules/billing/platform-admin';
-import type { PlatformMp } from '@/modules/billing/platform-mp';
+import { setPlatformMpForTests, type PlatformMp } from '@/modules/billing/platform-mp';
 import { findUserIdByEmail } from '@/modules/billing/platform-admin-id';
 import { createSubscriptionCharge, saveBillingDocument } from '@/modules/billing/subscription';
 import { FakeMp } from '@/modules/payments/mp/fake-client';
@@ -437,5 +444,245 @@ describe('pnpm admin:id (findUserIdByEmail)', () => {
     expect(await findUserIdByEmail(owner, `  ${ADMIN_EMAIL.toUpperCase()} `)).toBe(adminUserId);
     expect(await findUserIdByEmail(owner, `ninguem-${TAG}@example.com`)).toBeNull();
     expect(await findUserIdByEmail(owner, '   ')).toBeNull();
+  });
+});
+
+describe('cartão no admin (Fase 6B)', () => {
+  const ORIGINAL_CARD_FLAG = process.env.MP_PLATFORM_CARD_ENABLED;
+  const mp = new FakeMp({ idBase: 9_000_000_000 + Math.floor(Math.random() * 1_000_000_000) });
+  const platform: PlatformMp = { client: mp, accessToken: 'AT-PLATAFORMA' };
+
+  afterAll(() => {
+    process.env.MP_PLATFORM_CARD_ENABLED = ORIGINAL_CARD_FLAG;
+    setPlatformMpForTests(undefined);
+  });
+
+  type CardHotel = Hotel & { cardId: string; preapprovalId: string };
+
+  /** Hotel com cartão POUSADA mensal (R$ 199,00) autorizado no fake e no banco. */
+  async function hotelWithCard(label: string): Promise<CardHotel> {
+    const h = await hotel(label);
+    await saveBillingDocument(h.headers, h.slug, { document: '529.982.247-25' });
+    process.env.MP_PLATFORM_CARD_ENABLED = '1';
+    try {
+      await startCardSubscription(
+        h.headers,
+        h.slug,
+        { plan: 'POUSADA', cycle: 'MONTHLY', payerEmail: 'dono@mp.com' },
+        { platform, appUrl: 'https://phzm.example.com' },
+      );
+    } finally {
+      process.env.MP_PLATFORM_CARD_ENABLED = ORIGINAL_CARD_FLAG;
+    }
+    const { rows } = await owner.query<{ id: string; preapproval_id: string }>(
+      `select id, preapproval_id from card_preapproval where tenant_id = $1`,
+      [h.tenantId],
+    );
+    const card = rows[0]!;
+    mp.fakeAuthorizePreapproval(card.preapproval_id);
+    await owner.query(
+      `update card_preapproval set status = 'AUTHORIZED', authorized_at = now(), init_point = null
+        where id = $1`,
+      [card.id],
+    );
+    return { ...h, cardId: card.id, preapprovalId: card.preapproval_id };
+  }
+
+  async function cardRow(cardId: string) {
+    const { rows } = await owner.query<{
+      status: string;
+      card_amount: number;
+      card_amount_pending: number | null;
+      cancelled_at: Date | null;
+    }>(
+      `select status::text, card_amount, card_amount_pending, cancelled_at
+         from card_preapproval where id = $1`,
+      [cardId],
+    );
+    return rows[0]!;
+  }
+
+  it('sem sessão e com Dono fora da lista: o cancelamento do admin é recusado', async () => {
+    const h = await hotelWithCard('cartao-recusa');
+    await expect(
+      cancelCardSubscriptionAdmin(new Headers(), { tenantId: h.tenantId }, { platform }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      cancelCardSubscriptionAdmin(h.headers, { tenantId: h.tenantId }, { platform }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+
+    const form = new FormData();
+    form.set('tenantId', h.tenantId);
+    requestHeaders = new Headers();
+    expect(await digestOf(() => cancelCardSubscriptionAdminAction(null, form))).toBe(
+      'NEXT_HTTP_ERROR_FALLBACK;404',
+    );
+    requestHeaders = h.headers;
+    expect(await digestOf(() => cancelCardSubscriptionAdminAction(null, form))).toBe(
+      'NEXT_HTTP_ERROR_FALLBACK;404',
+    );
+
+    expect(mp.preapprovals.get(h.preapprovalId)?.status).toBe('authorized');
+    expect((await cardRow(h.cardId)).status).toBe('AUTHORIZED');
+    expect(await auditOf(h.tenantId, 'subscription.card_cancelled')).toHaveLength(0);
+  });
+
+  it('o admin cancela: CANCELLED no fake e no banco, audit {by: admin}, período igual', async () => {
+    const h = await hotelWithCard('cartao-cancela');
+    const periodEnd = new Date(Date.now() + 20 * DAY);
+    await owner.query(`update subscription set current_period_end = $2 where tenant_id = $1`, [
+      h.tenantId,
+      periodEnd,
+    ]);
+    const before = await tenantRow(h.tenantId);
+
+    expect(
+      await cancelCardSubscriptionAdmin(adminHeaders, { tenantId: h.tenantId }, { platform }),
+    ).toBe('CANCELLED');
+    expect(mp.preapprovals.get(h.preapprovalId)?.status).toBe('cancelled');
+    const row = await cardRow(h.cardId);
+    expect(row.status).toBe('CANCELLED');
+    expect(row.cancelled_at).toBeInstanceOf(Date);
+
+    const audit = await auditOf(h.tenantId, 'subscription.card_cancelled');
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.actor_user_id).toBe(adminUserId);
+    expect(audit[0]!.metadata).toMatchObject({ by: 'admin' });
+    expect(JSON.stringify(audit)).not.toContain(ADMIN_EMAIL);
+
+    expect(await tenantRow(h.tenantId)).toEqual(before);
+    const { rows } = await owner.query<{ current_period_end: Date }>(
+      `select current_period_end from subscription where tenant_id = $1`,
+      [h.tenantId],
+    );
+    expect(rows[0]!.current_period_end.getTime()).toBe(periodEnd.getTime());
+  });
+
+  it('a action do admin cancela e devolve a mensagem', async () => {
+    const h = await hotelWithCard('cartao-action');
+    setPlatformMpForTests(platform);
+    try {
+      requestHeaders = adminHeaders;
+      const form = new FormData();
+      form.set('tenantId', h.tenantId);
+      expect(await cancelCardSubscriptionAdminAction(null, form)).toMatchObject({
+        ok: true,
+        message: 'Cobrança automática cancelada.',
+      });
+      expect((await cardRow(h.cardId)).status).toBe('CANCELLED');
+      // Já cancelado: nada a fazer, sem erro.
+      expect(await cancelCardSubscriptionAdminAction(null, form)).toMatchObject({
+        ok: true,
+        message: 'Este hotel não tem cobrança automática ativa.',
+      });
+    } finally {
+      setPlatformMpForTests(undefined);
+    }
+  });
+
+  it('extendTrial com cartão AUTHORIZED sem cobrança é recusado; com uma cobrança aprovada, estende', async () => {
+    const h = await hotelWithCard('cartao-estende');
+    const before = await tenantRow(h.tenantId);
+    await expect(extendTrial(adminHeaders, { tenantId: h.tenantId, days: 10 })).rejects.toThrow(
+      TRIAL_EXTENSION_CARD_BLOCKED,
+    );
+    expect(TRIAL_EXTENSION_CARD_BLOCKED).toBe(
+      'Cancele a cobrança automática antes de estender o teste.',
+    );
+    expect(await tenantRow(h.tenantId)).toEqual(before);
+    expect(await auditOf(h.tenantId, 'subscription.trial_extended')).toHaveLength(0);
+
+    // A action mostra a frase ao admin.
+    requestHeaders = adminHeaders;
+    const form = new FormData();
+    form.set('tenantId', h.tenantId);
+    form.set('days', '10');
+    expect(await extendTrialAction(null, form)).toMatchObject({
+      ok: false,
+      error: TRIAL_EXTENSION_CARD_BLOCKED,
+    });
+
+    await owner.query(
+      `insert into subscription_payment
+         (id, tenant_id, plan, billing_cycle, amount, method, status, approved_at,
+          period_start, period_end)
+       values (gen_random_uuid(), $1, 'POUSADA', 'MONTHLY', 19900, 'CARD_MP', 'APPROVED', now(),
+               now(), now() + interval '30 days')`,
+      [h.tenantId],
+    );
+    const result = await extendTrial(adminHeaders, { tenantId: h.tenantId, days: 10 });
+    expect(result.trialEndsAt.getTime()).toBe(before.trial_ends_at.getTime() + 10 * DAY);
+  });
+
+  it('fundador com cartão AUTHORIZED: o MP recebe a metade e o card_amount muda', async () => {
+    const h = await hotelWithCard('cartao-fundador');
+    const callsBefore = mp.callsTo('updatePreapproval').length;
+    await setFounderDiscount(adminHeaders, { tenantId: h.tenantId, on: true }, { platform });
+
+    const updates = mp.callsTo('updatePreapproval').slice(callsBefore);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.args).toEqual([h.preapprovalId, { amountCents: 9950 }]);
+    expect(mp.preapprovals.get(h.preapprovalId)?.amountCents).toBe(9950);
+    expect(await cardRow(h.cardId)).toMatchObject({ card_amount: 9950, card_amount_pending: null });
+
+    const changed = await auditOf(h.tenantId, 'subscription.card_amount_changed');
+    expect(changed).toHaveLength(1);
+    expect(changed[0]!.actor_user_id).toBe(adminUserId);
+    expect(changed[0]!.metadata).toMatchObject({ from: 19900, to: 9950, plan: 'POUSADA' });
+    expect(await auditOf(h.tenantId, 'subscription.card_amount_pending')).toHaveLength(0);
+  });
+
+  it('fundador com falha do MP: o desconto fica, o valor pendente fica e audita o motivo', async () => {
+    const h = await hotelWithCard('cartao-fundador-falha');
+    mp.failNext('UNAVAILABLE');
+    const result = await setFounderDiscount(
+      adminHeaders,
+      { tenantId: h.tenantId, on: true },
+      { platform },
+    );
+    expect(result).toMatchObject({ on: true, card: 'pending' });
+
+    const { rows } = await owner.query<{ founder_discount: boolean }>(
+      `select founder_discount from subscription where tenant_id = $1`,
+      [h.tenantId],
+    );
+    expect(rows[0]!.founder_discount).toBe(true);
+    expect(await cardRow(h.cardId)).toMatchObject({
+      card_amount: 19900,
+      card_amount_pending: 9950,
+    });
+    expect(mp.preapprovals.get(h.preapprovalId)?.amountCents).toBe(19900);
+
+    const pending = await auditOf(h.tenantId, 'subscription.card_amount_pending');
+    expect(pending).toHaveLength(1);
+    expect(pending[0]!.metadata).toMatchObject({ reason: 'UNAVAILABLE' });
+    expect(await auditOf(h.tenantId, 'subscription.card_amount_changed')).toHaveLength(0);
+
+    const list = await listSubscriptionsOverview(adminHeaders);
+    expect(list.find((r) => r.tenantId === h.tenantId)).toMatchObject({
+      cardStatus: 'AUTHORIZED',
+      cardAmount: 19900,
+      cardAmountPending: 9950,
+    });
+  });
+
+  it('a lista mostra o cartão do hotel que tem e null no outro', async () => {
+    const withCard = await hotelWithCard('cartao-lista');
+    const without = await hotel('cartao-lista-sem');
+    const list = await listSubscriptionsOverview(adminHeaders);
+    expect(list.find((r) => r.tenantId === withCard.tenantId)).toMatchObject({
+      cardStatus: 'AUTHORIZED',
+      cardAmount: 19900,
+      cardAmountPending: null,
+    });
+    expect(list.find((r) => r.tenantId === without.tenantId)).toMatchObject({
+      cardStatus: null,
+      cardAmount: null,
+      cardAmountPending: null,
+    });
+
+    // A página renderiza com o cartão na lista.
+    requestHeaders = adminHeaders;
+    expect(await digestOf(() => AdminSubscriptionsPage())).toBe('não lançou');
   });
 });

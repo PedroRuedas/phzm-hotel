@@ -10,10 +10,17 @@
  *   o web nunca usa a credencial de dono.
  * - Cada ação roda em `withTenant(tenantId)` e audita no hotel com o admin como ator (só o id,
  *   nunca o e-mail).
+ * - Cartão (Fase 6B, spec §5.1 e §7): o admin cancela a cobrança automática pelo mesmo núcleo do
+ *   Dono; o fundador muda o valor do preapproval no MP (fora da transação); com cartão autorizado
+ *   e nenhuma cobrança aprovada, o teste não é estendido.
  */
 import { z } from 'zod';
 
-import type { PlanKey as DbPlanKey, TenantStatus } from '@/generated/prisma/enums';
+import type {
+  CardSubscriptionStatus,
+  PlanKey as DbPlanKey,
+  TenantStatus,
+} from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
 import { MpError } from '@/modules/payments/mp/client';
 import { getAuth } from '@/server/auth/auth';
@@ -21,12 +28,28 @@ import { NotFoundError } from '@/server/auth/errors';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
 
+import { cancelCardSubscriptionCore } from './card-subscription';
+import { chargeAmount } from './plans';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
 import { paidUntilFrom, subscriptionState } from './state';
 import { recordStatusChange } from './status-change';
 import { approveSubscriptionPayment } from './subscription-sync';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const TRIAL_EXTENSION_CARD_BLOCKED =
+  'Cancele a cobrança automática antes de estender o teste.';
+
+/**
+ * Cartão autorizado sem nenhuma cobrança aprovada: o `start_date` foi calculado do fim do teste e
+ * o MP cobraria antes do fim estendido (spec 6B §5.1). O admin cancela o cartão antes.
+ */
+export class TrialExtensionBlockedError extends Error {
+  constructor() {
+    super(TRIAL_EXTENSION_CARD_BLOCKED);
+    this.name = 'TrialExtensionBlockedError';
+  }
+}
 
 export type PlatformAdminDeps = {
   now?: () => Date;
@@ -69,6 +92,12 @@ export type SubscriptionOverviewRow = {
   activeRooms: number;
   pendingAmount: number | null;
   pendingCreatedAt: Date | null;
+  /** Preapproval vigente (`subscription.card_preapproval_id`); `null` sem cartão. */
+  cardStatus: CardSubscriptionStatus | null;
+  /** Centavos que o MP cobra hoje. */
+  cardAmount: number | null;
+  /** Centavos que ainda não chegaram ao MP (troca de plano ou fundador em curso, ou recusa). */
+  cardAmountPending: number | null;
 };
 
 /** Hotéis, status, datas e a última cobrança pendente, pela função `SECURITY DEFINER`. */
@@ -89,10 +118,13 @@ export async function listSubscriptionsOverview(
       active_rooms: number;
       pending_amount: number | null;
       pending_created_at: Date | null;
+      card_status: CardSubscriptionStatus | null;
+      card_amount: number | null;
+      card_amount_pending: number | null;
     }[]
   >`select tenant_id::text as tenant_id, slug, name, status::text as status, trial_ends_at,
            current_period_end, plan::text as plan, founder_discount, active_rooms,
-           pending_amount, pending_created_at
+           pending_amount, pending_created_at, card_status, card_amount, card_amount_pending
       from public.platform_subscription_overview()`;
   return rows.map((r) => ({
     tenantId: r.tenant_id,
@@ -106,6 +138,9 @@ export async function listSubscriptionsOverview(
     activeRooms: r.active_rooms,
     pendingAmount: r.pending_amount,
     pendingCreatedAt: r.pending_created_at,
+    cardStatus: r.card_status,
+    cardAmount: r.card_amount,
+    cardAmountPending: r.card_amount_pending,
   }));
 }
 
@@ -120,6 +155,8 @@ const manualPaymentInput = z.object({
 });
 
 const founderInput = z.object({ tenantId: tenantIdSchema, on: z.boolean() });
+
+const cancelCardInput = z.object({ tenantId: tenantIdSchema });
 
 const extendTrialInput = z.object({
   tenantId: tenantIdSchema,
@@ -215,24 +252,51 @@ export async function confirmManualPayment(
   return { paymentId: result.paymentId, status: result.status };
 }
 
-/** Liga ou desliga o preço de fundador (−50%). Vale para a próxima cobrança gerada. */
+export type FounderCardOutcome = 'updated' | 'pending' | null;
+
+function mpCode(error: unknown): string {
+  return error instanceof MpError ? error.code : 'UNEXPECTED';
+}
+
+/**
+ * Liga ou desliga o preço de fundador (−50%). Vale para a próxima cobrança gerada.
+ *
+ * Com preapproval vigente não `CANCELLED` (spec 6B §5.1), o valor novo do cartão passa pelo mesmo
+ * caminho da troca de plano: `card_amount_pending` gravado junto com o desconto, `updatePreapproval`
+ * fora da transação e, com sucesso, `card_amount` atualizado e o pendente limpo. Se o MP recusar ou
+ * falhar, o desconto fica gravado mesmo assim, o pendente também (o admin vê a divergência na lista
+ * e o sync confirma se o valor chegou ao MP) e audita `subscription.card_amount_pending {reason}`.
+ * `card` diz o que houve com o cartão: `null` sem cartão vigente ou sem mudança de valor.
+ */
 export async function setFounderDiscount(
   headers: Headers,
   rawInput: unknown,
-): Promise<{ on: boolean }> {
+  deps: PlatformAdminDeps = {},
+): Promise<{ on: boolean; card: FounderCardOutcome }> {
   const { userId } = await requirePlatformAdmin(headers);
   const input = founderInput.parse(rawInput);
 
-  await withTenant(input.tenantId, async (tx) => {
-    const tenant = await tx.tenant.findUnique({
-      where: { id: input.tenantId },
-      select: { id: true },
-    });
-    if (!tenant) throw new NotFoundError();
-    await tx.subscription.upsert({
+  const intent = await withTenant(input.tenantId, async (tx) => {
+    const locked = await tx.$queryRaw<
+      { id: string }[]
+    >`select id from tenant where id = ${input.tenantId}::uuid for update`;
+    if (locked.length === 0) throw new NotFoundError();
+    const subscription = await tx.subscription.upsert({
       where: { tenantId: input.tenantId },
       create: { tenantId: input.tenantId, founderDiscount: input.on },
       update: { founderDiscount: input.on },
+      select: {
+        cardPreapproval: {
+          select: {
+            id: true,
+            preapprovalId: true,
+            status: true,
+            cardPlan: true,
+            cardCycle: true,
+            cardAmount: true,
+          },
+        },
+      },
     });
     await recordAudit(tx, {
       actorUserId: userId,
@@ -241,13 +305,87 @@ export async function setFounderDiscount(
       entityId: input.tenantId,
       metadata: { on: input.on },
     });
+
+    const card = subscription.cardPreapproval;
+    if (!card || card.status === 'CANCELLED') return null;
+    const amount = chargeAmount(card.cardPlan, card.cardCycle, input.on);
+    if (amount === card.cardAmount) {
+      // O MP já cobra este valor: um pendente velho (recusa anterior) não vale mais.
+      await tx.cardPreapproval.updateMany({
+        where: { id: card.id, tenantId: input.tenantId, cardAmountPending: { not: null } },
+        data: { cardAmountPending: null },
+      });
+      return null;
+    }
+    await tx.cardPreapproval.updateMany({
+      where: { id: card.id, tenantId: input.tenantId },
+      data: { cardAmountPending: amount },
+    });
+    return { card, amount };
   });
-  return { on: input.on };
+  if (!intent) return { on: input.on, card: null };
+  const { card, amount } = intent;
+
+  // MP fora de transação.
+  const platform = deps.platform === undefined ? getPlatformMp() : deps.platform;
+  let reason: string | null = null;
+  if (!platform) {
+    reason = 'NO_PLATFORM';
+  } else {
+    try {
+      await platform.client.updatePreapproval(platform.accessToken, card.preapprovalId, {
+        amountCents: amount,
+      });
+    } catch (error) {
+      reason = mpCode(error);
+    }
+  }
+
+  if (reason !== null) {
+    await withTenant(input.tenantId, (tx) =>
+      recordAudit(tx, {
+        actorUserId: userId,
+        action: 'subscription.card_amount_pending',
+        entity: 'card_preapproval',
+        entityId: card.id,
+        metadata: { alert: true, reason, from: card.cardAmount, to: amount },
+      }),
+    );
+    console.error(
+      JSON.stringify({
+        event: 'subscription.card_amount_pending',
+        tenantId: input.tenantId,
+        cardPreapprovalId: card.id,
+        reason,
+      }),
+    );
+    return { on: input.on, card: 'pending' };
+  }
+
+  await withTenant(input.tenantId, async (tx) => {
+    // Só se o pendente ainda é o nosso: o sync pode ter confirmado antes (e auditado).
+    const { count } = await tx.cardPreapproval.updateMany({
+      where: { id: card.id, tenantId: input.tenantId, cardAmountPending: amount },
+      data: { cardAmount: amount, cardAmountPending: null },
+    });
+    if (count === 0) return;
+    await recordAudit(tx, {
+      actorUserId: userId,
+      action: 'subscription.card_amount_changed',
+      entity: 'card_preapproval',
+      entityId: card.id,
+      metadata: { from: card.cardAmount, to: amount, plan: card.cardPlan, by: 'admin' },
+    });
+  });
+  return { on: input.on, card: 'updated' };
 }
 
 /**
  * Soma `days` (1..60) ao fim do teste e recalcula o status das datas (D8): um hotel restrito por
  * teste vencido pode voltar a `TRIAL`. Com período pago, o status segue o período.
+ *
+ * Recusa (`TrialExtensionBlockedError`) com preapproval vigente `AUTHORIZED` e nenhuma cobrança
+ * `CARD_MP` aprovada. Um `PENDING` velho a varredura cancela (o `start_date` deixa de bater).
  */
 export async function extendTrial(
   headers: Headers,
@@ -269,8 +407,14 @@ export async function extendTrial(
     });
     const subscription = await tx.subscription.findUnique({
       where: { tenantId: input.tenantId },
-      select: { currentPeriodEnd: true },
+      select: { currentPeriodEnd: true, cardPreapproval: { select: { status: true } } },
     });
+    if (subscription?.cardPreapproval?.status === 'AUTHORIZED') {
+      const charged = await tx.subscriptionPayment.count({
+        where: { tenantId: input.tenantId, method: 'CARD_MP', status: 'APPROVED' },
+      });
+      if (charged === 0) throw new TrialExtensionBlockedError();
+    }
 
     const trialEndsAt = new Date(tenant.trialEndsAt.getTime() + input.days * DAY_MS);
     const status = subscriptionState(
@@ -302,4 +446,22 @@ export async function extendTrial(
     }
     return { trialEndsAt, status };
   });
+}
+
+/**
+ * O admin da plataforma cancela a cobrança automática no cartão de um hotel (spec 6B §7). Mesmo
+ * núcleo do Dono, com `by: 'admin'`; o período já pago continua. Funciona com a flag desligada.
+ */
+export async function cancelCardSubscriptionAdmin(
+  headers: Headers,
+  rawInput: unknown,
+  deps: PlatformAdminDeps = {},
+): Promise<'CANCELLED' | 'NOOP'> {
+  const { userId } = await requirePlatformAdmin(headers);
+  const input = cancelCardInput.parse(rawInput);
+  const exists = await withTenant(input.tenantId, (tx) =>
+    tx.tenant.findUnique({ where: { id: input.tenantId }, select: { id: true } }),
+  );
+  if (!exists) throw new NotFoundError();
+  return cancelCardSubscriptionCore(input.tenantId, 'admin', userId, deps);
 }

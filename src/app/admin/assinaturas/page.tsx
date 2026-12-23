@@ -2,13 +2,13 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 
-import type { TenantStatus } from '@/generated/prisma/enums';
+import type { CardSubscriptionStatus, TenantStatus } from '@/generated/prisma/enums';
 import { centsToInput, formatBRL } from '@/lib/money';
 import { chargeAmount, PLANS } from '@/modules/billing/plans';
 import { listSubscriptionsOverview } from '@/modules/billing/platform-admin';
 import { NotFoundError } from '@/server/auth/errors';
 
-import { ExtendTrialForm, FounderForm, ManualPaymentForm } from './admin-forms';
+import { CancelCardForm, ExtendTrialForm, FounderForm, ManualPaymentForm } from './admin-forms';
 
 export const metadata: Metadata = {
   title: 'Assinaturas · Administração',
@@ -23,6 +23,28 @@ const STATUS_LABEL: Record<TenantStatus, string> = {
   SUSPENDED: 'Suspenso',
 };
 
+const CARD_LABEL: Record<CardSubscriptionStatus, string> = {
+  PENDING: 'Aguardando o Dono concluir no MP',
+  AUTHORIZED: 'Ativo',
+  PAUSED: 'Pausado no MP',
+  CANCELLED: 'Cancelado',
+};
+
+/** Status do cartão em palavras e o valor; o pendente quando o MP ainda não tem o valor novo. */
+function cardText(row: {
+  cardStatus: CardSubscriptionStatus | null;
+  cardAmount: number | null;
+  cardAmountPending: number | null;
+}): string {
+  if (row.cardStatus === null) return 'Sem cartão';
+  const amount = row.cardAmount === null ? '' : ` · ${formatBRL(row.cardAmount)}`;
+  const pending =
+    row.cardAmountPending === null
+      ? ''
+      : ` · valor pendente no MP: ${formatBRL(row.cardAmountPending)}`;
+  return `${CARD_LABEL[row.cardStatus]}${amount}${pending}`;
+}
+
 const DATE = new Intl.DateTimeFormat('pt-BR', {
   timeZone: 'America/Sao_Paulo',
   day: '2-digit',
@@ -35,7 +57,8 @@ function day(date: Date | null): string {
 }
 
 /**
- * Administração da plataforma: hotéis, status, datas e cobrança pendente, com as três ações.
+ * Administração da plataforma: hotéis, status, datas, cobrança pendente e cartão, com as ações
+ * (pagamento manual, extensão do teste, fundador e cancelamento do cartão).
  * Fora de `PLATFORM_ADMIN_USER_IDS` (ou sem sessão) responde 404, igual a uma rota inexistente.
  * Layout próprio, fora do painel do hotel.
  */
@@ -100,7 +123,7 @@ export default async function AdminSubscriptionsPage() {
                     <dt className="text-muted-foreground">Quartos ativos</dt>
                     <dd className="font-medium">{row.activeRooms}</dd>
                   </div>
-                  <div className="sm:col-span-2 lg:col-span-3">
+                  <div>
                     <dt className="text-muted-foreground">Cobrança pendente</dt>
                     <dd className="font-medium">
                       {row.pendingAmount === null
@@ -108,7 +131,19 @@ export default async function AdminSubscriptionsPage() {
                         : `${formatBRL(row.pendingAmount)} desde ${day(row.pendingCreatedAt)}`}
                     </dd>
                   </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">Cartão</dt>
+                    <dd className="font-medium break-words">{cardText(row)}</dd>
+                  </div>
                 </dl>
+
+                {row.cardStatus !== null ? (
+                  <CancelCardForm
+                    tenantId={row.tenantId}
+                    hotelName={row.name}
+                    active={row.cardStatus !== 'CANCELLED'}
+                  />
+                ) : null}
 
                 <div className="grid gap-6 border-t pt-5 lg:grid-cols-2">
                   <ManualPaymentForm

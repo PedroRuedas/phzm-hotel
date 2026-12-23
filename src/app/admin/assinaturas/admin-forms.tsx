@@ -1,13 +1,19 @@
 'use client';
 
-import { useActionState, useId } from 'react';
+import { useActionState, useId, useState } from 'react';
 
 import { FormAlert } from '@/components/form/form-alert';
 import { SubmitButton } from '@/components/form/submit-button';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { ActionResult, ActionState } from '@/lib/action-result';
 
-import { confirmManualPaymentAction, extendTrialAction, setFounderDiscountAction } from './actions';
+import {
+  cancelCardSubscriptionAdminAction,
+  confirmManualPaymentAction,
+  extendTrialAction,
+  setFounderDiscountAction,
+} from './actions';
 
 type AdminAction = (prev: ActionState, formData: FormData) => Promise<ActionResult>;
 
@@ -155,6 +161,73 @@ export function FounderForm({
       >
         {on ? 'Desligar preço de fundador' : 'Ligar preço de fundador (−50%)'}
       </SubmitButton>
+    </form>
+  );
+}
+
+/**
+ * Cancela a cobrança automática no cartão do hotel, com confirmação. Fica montado depois do
+ * cancelamento (`active` falso) só para mostrar o resultado.
+ */
+export function CancelCardForm({
+  tenantId,
+  hotelName,
+  active,
+}: {
+  tenantId: string;
+  hotelName: string;
+  active: boolean;
+}) {
+  const [state, formAction, pending] = useAdminForm(cancelCardSubscriptionAdminAction);
+  const [confirming, setConfirming] = useState(false);
+  const id = useId();
+
+  if (!active) return <Outcome state={state} />;
+  if (!confirming) {
+    return (
+      <div className="flex flex-col gap-3">
+        <Outcome state={state} />
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setConfirming(true)}
+          disabled={pending}
+          aria-disabled={pending}
+          className="w-full sm:w-fit"
+        >
+          {pending ? 'Cancelando…' : 'Cancelar cobrança automática'}
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <form
+      action={(formData) => {
+        // O envio fecha a confirmação; a espera e o resultado aparecem no botão e no aviso.
+        setConfirming(false);
+        formAction(formData);
+      }}
+      role="alertdialog"
+      aria-labelledby={`${id}-texto`}
+      className="flex flex-col gap-3 rounded-xl border border-border bg-muted/40 p-4"
+    >
+      <input type="hidden" name="tenantId" value={tenantId} />
+      <p id={`${id}-texto`} className="font-medium">
+        Cancelar a cobrança automática de {hotelName}? O período já pago continua.
+      </p>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Button type="submit" variant="destructive" className="w-full sm:w-fit">
+          Sim, cancelar
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => setConfirming(false)}
+          className="w-full sm:w-fit"
+        >
+          Voltar
+        </Button>
+      </div>
     </form>
   );
 }
