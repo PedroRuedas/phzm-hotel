@@ -225,9 +225,118 @@ conversão, o UptimeRobot avisa e o backup no R2 permite recriar a VM (§11).
 A `PAYMENTS_ENCRYPTION_KEY` **não gira**: os campos cifrados (CPF, tokens do Mercado Pago) foram
 gravados com ela, e trocar exige migrar os dados. Se vazar, registre aqui e planeje a migração.
 
-## 14. Seções que chegam depois
+## 14. Cartão recorrente
 
-"Estorno em dobro" e "Ligar o cartão" entram quando a cobrança no cartão chegar (Fase 6B, PR 4).
+A assinatura pode ser paga no cartão pelo `/preapproval` do Mercado Pago **da plataforma** (nunca
+pelo token do hotel). Desenho na spec da 6B, §5.1 a §5.4 e §5.10. A variável
+`MP_PLATFORM_CARD_ENABLED=1` liga só a **ativação nova**: sync, webhook, varredura (a cada 30 min),
+troca de plano e cancelamento rodam sempre que o MP da plataforma está configurado. Num incidente,
+desligar a variável não faz o MP cobrar sem o app creditar.
+
+Para consultar o banco nos passos abaixo:
+
+```bash
+$compose exec postgres psql -U postgres phzm
+```
+
+### 14.1 Estorno de cobrança em dobro
+
+Quando acontece: o hotel pagou o mesmo período por Pix (ou confirmação manual) **e** no cartão. O
+app estende o período duas vezes (o hotel não perde dias) e grava o alerta
+`subscription.double_charge_possible`. Não há estorno por código: o admin faz pelo painel do MP.
+
+1. **Achar o alerta e o hotel:**
+
+   ```sql
+   select created_at, tenant_id, action, entity_id, metadata
+     from audit_log
+    where action in ('subscription.double_charge_possible', 'subscription.card_late_payment',
+                     'subscription.card_payment_reversed')
+    order by created_at desc limit 20;
+   ```
+
+2. **Ver as cobranças do hotel** (o `provider_payment_id` é o id do pagamento no MP):
+
+   ```sql
+   select created_at, method, status, amount, period_start, period_end, provider_payment_id,
+          reversal_status
+     from subscription_payment
+    where tenant_id = '<tenant_id>'
+    order by created_at desc limit 10;
+   ```
+
+3. **Falar com o Dono.** Sem pedido de estorno, nada a fazer: os dias a mais ficam com o hotel.
+   Anote na tabela abaixo.
+4. **Estornar no painel do MP da plataforma** (conta da plataforma, não a do hotel): abrir o
+   pagamento pelo `provider_payment_id` e devolver o valor inteiro. Prefira estornar a cobrança do
+   cartão (`CARD_MP`): o webhook `payment` com `refunded` marca a linha, o histórico da página
+   "Assinatura" mostra "Estornado" e fica o audit `subscription.card_payment_reversed`. O estorno
+   de um Pix não muda nada no app.
+5. **Se o Dono quer ficar só no Pix:** ele cancela em "Assinatura" ("Cancelar cobrança
+   automática"), ou o admin cancela em `/admin/assinaturas` (mesmo botão). O período já pago
+   continua.
+6. **O período não volta sozinho** (spec §5.1: o admin decide). O padrão é manter os dias como
+   cortesia. Se for preciso tirar um ciclo, faça com o Mantovani, numa transação, e anote aqui:
+
+   ```sql
+   begin;
+   update subscription set current_period_end = current_period_end - interval '1 month'
+    where tenant_id = '<tenant_id>';  -- '1 year' no plano anual
+   select current_period_end from subscription where tenant_id = '<tenant_id>';
+   commit;  -- ou rollback, se a data não bater
+   ```
+
+   O status do hotel é recalculado das datas pelo `billing.tick` do dia seguinte.
+
+| Data | Hotel (tenant_id) | Pagamento estornado | Valor | Período ajustado? | Quem |
+| --- | --- | --- | --- | --- | --- |
+| | | | | | |
+
+### 14.2 Ligar o cartão em produção
+
+Na ordem, sem pular. Até o passo 4 o cartão fica desligado e a página "Assinatura" só oferece Pix.
+
+1. **Aplicação de produção.** Na conta MP da plataforma: verificar os dados da conta, abrir a
+   aplicação e "Ativar ambiente de produção" (setor, site `https://phzm.com.br`, aceites).
+2. **Webhooks.** Em "Suas integrações → Webhooks" da aplicação: URL
+   `https://phzm.com.br/api/webhooks/mercadopago/plataforma`, eventos "Pagamentos" e "Planos e
+   assinaturas". O segredo é o mesmo `MP_PLATFORM_WEBHOOK_SECRET` do Pix da assinatura.
+3. **Teste no sandbox** (antes de ligar; roteiro abaixo). Anote os resultados na tabela.
+4. **Ligar:** `set-secret.sh MP_PLATFORM_CARD_ENABLED` com o valor `1` (reinicia web e worker).
+   Atualize a cópia do `.env` no cofre (§2). Confira que "Pagar no cartão automaticamente"
+   aparece na página "Assinatura" do Dono.
+5. **Primeiro cartão real:** o próprio dono da Phzm (ou um hotel amigo) no plano mais barato.
+   Confira a cobrança aprovada, o período estendido e o e-mail de pagamento confirmado; depois
+   cancele.
+
+**Roteiro do sandbox:**
+
+- Duas contas de teste do Brasil (vendedora e compradora), a aplicação criada na vendedora, as
+  credenciais de produção **dela** num ambiente de homologação (não no `phzm.com.br`), e cartão de
+  teste com titular `APRO`.
+- Ativar o cartão pela página "Assinatura" com a compradora; concluir o checkout e voltar.
+- Conferir que chegou o webhook do preapproval e, na data da cobrança, o da cobrança
+  (`audit_log`: `subscription.card_status_changed` e `subscription.paid`).
+- Conferir o período estendido (`subscription.current_period_end`) e a linha `CARD_MP`.
+- Repetir a ativação com uma compradora de **e-mail diferente** do informado no campo "E-mail da
+  sua conta Mercado Pago" e ver o que o checkout faz.
+- Estornar uma cobrança de teste no painel e ver o webhook `payment` com `refunded` marcar a linha
+  `CARD_MP` ("Estornado" no histórico).
+- Cancelar pela página e conferir `CANCELLED` no MP e no app.
+
+| Item do sandbox | Resultado |
+| --- | --- |
+| Nome real do tópico do preapproval (esperado `subscription_preapproval`) | |
+| Nome real do tópico da cobrança (esperado `subscription_authorized_payment`) | |
+| O `notification_url` do `/preapproval` foi aceito? | |
+| O `x-signature` de `subscription_preapproval` usa o id em minúsculas? | |
+| O `payer_email` precisa ser o da conta MP do pagador? O que acontece quando difere? | |
+| O estorno de teste chegou como `payment` `refunded` na linha `CARD_MP`? | |
+| Data do teste e quem fez | |
+
+Se o `payer_email` não precisar bater com a conta, o campo da ativação pode sair num PR seguinte.
+Se algum tópico tiver outro nome, corrija o despacho em `src/modules/billing/platform-webhook.ts`
+antes do passo 4.
 
 ## 15. Verificações manuais de produção
 
