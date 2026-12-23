@@ -245,9 +245,11 @@ continua uns 3 dias antes do fim do período.
   `subscription.card_amount_changed {from, to, plan}`. Vale a partir da próxima cobrança, como diz
   a doc do MP.
 - `Subscription.plan` não muda na hora. Muda quando a próxima cobrança do cartão é aprovada, porque
-  a linha `CARD_MP` usa o `card_plan` lido no momento da cobrança.
-- Falha HTTP do MP: limpa `card_amount_pending` e a action devolve "Não deu para atualizar o valor no
-  Mercado Pago. Tente de novo." Nada mais muda.
+  a linha `CARD_MP` usa o `card_plan` lido no momento da cobrança (ou, se o valor cobrado é outro,
+  o plano desse valor: passo 3 de "Sincronizar").
+- Falha HTTP do MP: devolve `card_amount_pending` ao valor de antes (um pendente do desconto de
+  fundador continua visível) e a action devolve "Não deu para atualizar o valor no Mercado Pago.
+  Tente de novo." Nada mais muda.
 - Se o processo cair entre o MP e a gravação, `syncCardSubscription` compara o valor do MP com
   `card_amount` (abaixo).
 - Com `PAUSED`, o MP recusa a mudança: a action devolve "Reative o cartão no Mercado Pago antes de
@@ -291,12 +293,15 @@ o webhook, a varredura e as actions (que autenticam) as chamam.
        `'ALREADY'`;
      - senão insere a linha `CARD_MP` com `status = APPROVED`, `providerPaymentId` = id do payment,
        `providerAuthorizedPaymentId` = id da cobrança, `amount` = valor cobrado em centavos, `plan`
-       e `billingCycle` = `card_plan`/`card_cycle` da linha do preapproval, lidos agora. O insert usa
+       e `billingCycle` = `card_plan`/`card_cycle` da linha do preapproval, lidos agora. Se o valor
+       cobrado difere do `card_amount` (cobrança agendada antes da troca de plano, desconto de
+       fundador que ainda não chegou ao MP), o `plan` é o do ciclo que cobra esse valor, com o
+       desconto atual ou o de antes; `card_plan` só se nenhum bate. O insert usa
        `on conflict (provider_authorized_payment_id) do nothing`; se nada entrou, `'ALREADY'`. Como a
        linha nasce `APPROVED`, não bate no índice parcial de um `PENDING` por hotel;
      - chama `creditSubscriptionPeriod(tx, tenantId, paymentRow, now)` (abaixo).
   4. Valor diferente do `card_amount` esperado: credita mesmo assim (o dinheiro entrou) e audita
-     `subscription.card_amount_mismatch` com severidade alerta.
+     `subscription.card_amount_mismatch {expected, received, plan, cardPlan}` com severidade alerta.
   5. Cobrança de preapproval que não é o vigente (substituído ou cancelado): credita e audita
      `subscription.card_late_payment` com severidade alerta, como o `subscription.late_payment` do
      Pix.

@@ -109,6 +109,24 @@ function planForAmount(cycle: BillingCycle, founder: boolean, amount: number): P
   return keys.find((p) => chargeAmount(p, cycle, founder) === amount) ?? null;
 }
 
+/**
+ * O plano de uma cobrança aprovada: o `card_plan` quando o valor é o `card_amount`; senão o plano
+ * do ciclo que cobra esse valor, com o desconto de fundador atual ou o de antes; `card_plan` se
+ * nenhum bate (o alerta `card_amount_mismatch` sai de qualquer jeito).
+ */
+function creditedPlan(
+  row: { cardPlan: PlanKey; cardCycle: BillingCycle; cardAmount: number },
+  founder: boolean,
+  amount: number,
+): PlanKey {
+  if (amount === row.cardAmount) return row.cardPlan;
+  return (
+    planForAmount(row.cardCycle, founder, amount) ??
+    planForAmount(row.cardCycle, !founder, amount) ??
+    row.cardPlan
+  );
+}
+
 async function lockTenant(tx: TenantTx, tenantId: string): Promise<void> {
   await tx.$queryRaw`select id from tenant where id = ${tenantId}::uuid for update`;
 }
@@ -407,17 +425,20 @@ export async function syncAuthorizedPayment(
     if (!row) return 'IGNORED';
     const subscription = await tx.subscription.findUnique({
       where: { tenantId },
-      select: { cardPreapprovalId: true },
+      select: { cardPreapprovalId: true, founderDiscount: true },
     });
     const now = clock();
     const amount = approved.amountCents;
+    // Plano e ciclo do preapproval lidos agora: a troca de plano vale a partir desta cobrança. Se
+    // o valor cobrado não é o `card_amount` (cobrança já agendada com o valor de antes da troca,
+    // ou o desconto de fundador ainda não chegou ao MP), o plano é o que cobra esse valor.
+    const plan = creditedPlan(row, subscription?.founderDiscount ?? false, amount);
 
-    // Plano e ciclo do preapproval lidos agora: a troca de plano vale a partir desta cobrança.
     const inserted = await tx.$queryRaw<{ id: string; created_at: Date }[]>`
       insert into subscription_payment
         (id, tenant_id, plan, billing_cycle, amount, method, status, provider_payment_id,
          provider_authorized_payment_id, approved_at)
-      values (${randomUUID()}::uuid, ${tenantId}::uuid, ${row.cardPlan}::plan_key,
+      values (${randomUUID()}::uuid, ${tenantId}::uuid, ${plan}::plan_key,
               ${row.cardCycle}::billing_cycle, ${amount}, 'CARD_MP', 'APPROVED',
               ${approved.id}, ${ap.id}, ${now})
       on conflict (provider_authorized_payment_id) do nothing
@@ -430,7 +451,7 @@ export async function syncAuthorizedPayment(
       tenantId,
       {
         id: created.id,
-        plan: row.cardPlan as PlanKey,
+        plan,
         billingCycle: row.cardCycle as BillingCycle,
         amount,
         createdAt: created.created_at,
@@ -446,10 +467,7 @@ export async function syncAuthorizedPayment(
         'subscription.card_amount_mismatch',
         'subscription_payment',
         created.id,
-        {
-          expected: row.cardAmount,
-          received: amount,
-        },
+        { expected: row.cardAmount, received: amount, plan, cardPlan: row.cardPlan },
       );
     }
     // 5. Cobrança de preapproval que não é o vigente (substituído ou cancelado).
@@ -463,7 +481,7 @@ export async function syncAuthorizedPayment(
         {
           cardPreapprovalId: row.id,
           cardStatus: row.status,
-          plan: row.cardPlan,
+          plan,
           billingCycle: row.cardCycle,
           amount,
           planApplied,

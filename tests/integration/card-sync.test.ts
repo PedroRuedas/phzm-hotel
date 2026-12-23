@@ -526,6 +526,69 @@ describe('syncAuthorizedPayment', () => {
     expect(await audits(h.tenantId, 'subscription.card_amount_mismatch')).toHaveLength(0);
   });
 
+  it('plano trocado e cobrança ainda com o valor antigo → plano do valor cobrado', async () => {
+    const h = await hotel('oldamount');
+    const row = await activate(h);
+    await changeCardPlan(h.headers, h.slug, { plan: 'HOTEL' }, deps());
+    // A cobrança já agendada no MP sai com o valor do POUSADA.
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    mp.authorizedPayments.set(ap.id, { ...ap, amountCents: 19900 });
+    mp.payments.set(ap.paymentId!, { ...mp.payments.get(ap.paymentId!)!, amountCents: 19900 });
+
+    await expect(syncAuthorizedPayment(h.tenantId, ap.id, deps())).resolves.toBe('APPROVED');
+    expect((await cardPayments(h.tenantId))[0]).toMatchObject({ plan: 'POUSADA', amount: 19900 });
+    expect((await subscriptionOf(h.tenantId)).plan).toBe('POUSADA');
+    const mismatch = await audits(h.tenantId, 'subscription.card_amount_mismatch');
+    expect(mismatch).toHaveLength(1);
+    expect(mismatch[0]!.metadata).toMatchObject({
+      alert: true,
+      expected: 34900,
+      received: 19900,
+      plan: 'POUSADA',
+      cardPlan: 'HOTEL',
+    });
+  });
+
+  it('desceu de plano e a cobrança saiu com o valor do plano maior → plano maior', async () => {
+    const h = await hotel('downamount');
+    const row = await activate(h);
+    await changeCardPlan(h.headers, h.slug, { plan: 'ESSENCIAL' }, deps());
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    mp.authorizedPayments.set(ap.id, { ...ap, amountCents: 19900 });
+    mp.payments.set(ap.paymentId!, { ...mp.payments.get(ap.paymentId!)!, amountCents: 19900 });
+
+    await syncAuthorizedPayment(h.tenantId, ap.id, deps());
+    expect((await cardPayments(h.tenantId))[0]).toMatchObject({ plan: 'POUSADA', amount: 19900 });
+    expect((await subscriptionOf(h.tenantId)).plan).toBe('POUSADA');
+  });
+
+  it('valor que nenhum plano cobra → card_plan, com o alerta', async () => {
+    const h = await hotel('oddamount');
+    const row = await activate(h);
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    mp.payments.set(ap.paymentId!, { ...mp.payments.get(ap.paymentId!)!, amountCents: 12345 });
+
+    await syncAuthorizedPayment(h.tenantId, ap.id, deps());
+    expect((await cardPayments(h.tenantId))[0]).toMatchObject({ plan: 'POUSADA', amount: 12345 });
+    const mismatch = await audits(h.tenantId, 'subscription.card_amount_mismatch');
+    expect(mismatch[0]!.metadata).toMatchObject({ received: 12345, plan: 'POUSADA' });
+  });
+
+  it('fundador ligado e o MP ainda cobra o valor cheio → plano do valor cheio', async () => {
+    const h = await hotel('founderfull');
+    const row = await activate(h);
+    await owner.query(`update subscription set founder_discount = true where tenant_id = $1`, [
+      h.tenantId,
+    ]);
+    await owner.query(
+      `update card_preapproval set card_amount = 9950, card_amount_pending = null where id = $1`,
+      [row.id],
+    );
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await syncAuthorizedPayment(h.tenantId, ap.id, deps());
+    expect((await cardPayments(h.tenantId))[0]).toMatchObject({ plan: 'POUSADA', amount: 19900 });
+  });
+
   it('NOT_FOUND em getAuthorizedPayment → IGNORED, nada muda nem é enfileirado', async () => {
     const h = await hotel('apnf');
     await activate(h);

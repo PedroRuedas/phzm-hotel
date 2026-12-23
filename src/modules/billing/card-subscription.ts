@@ -447,7 +447,8 @@ export async function cancelCardSubscription(
 
 /**
  * Troca o plano do cartão ativo, no mesmo ciclo. O valor novo vale a partir da próxima cobrança;
- * `Subscription.plan` muda quando ela for aprovada (a linha `CARD_MP` usa o `card_plan`).
+ * `Subscription.plan` muda quando ela for aprovada (a linha `CARD_MP` usa o `card_plan`, ou o
+ * plano do valor cobrado se ele for outro).
  * `card_amount_pending` cobre a queda entre o MP e o banco (o sync compara).
  */
 export async function changeCardPlan(
