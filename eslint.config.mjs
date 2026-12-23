@@ -41,9 +41,11 @@ const eslintConfig = defineConfig([
   // Os jobs de expiração, de renovação dos tokens do MP, de varredura dos pagamentos e da
   // assinatura (billing-tick) e a sincronização dos calendários abrem a conexão owner (só
   // para descobrir os hotéis). O billing-notify usa a owner também para reservar e liberar as
-  // linhas da outbox (políticas owner_billing_notification_*); o resto roda em withTenant.
+  // linhas da outbox (políticas owner_billing_notification_*); o resto roda em withTenant. A
+  // varredura do cartão (billing-card-sweep) só lista os preapprovals pela owner.
   {
     files: [
+      'src/worker/jobs/billing-card-sweep.ts',
       'src/worker/jobs/billing-notify.ts',
       'src/worker/jobs/billing-tick.ts',
       'src/worker/jobs/expire-reservations.ts',

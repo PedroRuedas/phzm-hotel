@@ -18,6 +18,7 @@ import { MpError } from '@/modules/payments/mp/client';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
+import { canReusePending, cardFrequency, cardReason, cardStartDate } from './card-rules';
 import { RoomLimitError } from './gates';
 import { chargeAmount, PLANS, ROOM_TOLERANCE, type BillingCycle, type PlanKey } from './plans';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
@@ -29,15 +30,14 @@ import {
 } from './subscription';
 import type { SubscriptionSyncDeps } from './subscription-sync';
 
-const MIN = 60 * 1000;
-const DAY = 24 * 60 * MIN;
-/** O cartão é cobrado 3 dias antes do vencimento (o dia do vencimento já é atraso). */
-const START_BEFORE_DUE_MS = 3 * DAY;
-/** Sem tempo até o vencimento − 3 dias, a primeira cobrança sai logo. */
-const START_SOON_MS = 10 * MIN;
-/** Um `PENDING` igual é reaproveitado por 24 h. */
-const PENDING_REUSE_MS = DAY;
-const REASON_MAX = 60;
+// As regras puras moram em `card-rules.ts` (o worker as usa sem puxar a sessão do Better Auth).
+export {
+  canReusePending,
+  cardFrequency,
+  cardReason,
+  cardStartDate,
+  pendingBaseChanged,
+} from './card-rules';
 
 export class CardSubscriptionUnavailableError extends Error {
   constructor() {
@@ -83,53 +83,6 @@ export type CardDeps = SubscriptionSyncDeps & {
   /** Só para testes: substitui o `APP_URL` do ambiente no `back_url` e na `notification_url`. */
   appUrl?: string;
 };
-
-// ---------------------------------------------------------------------------
-// Regras puras
-// ---------------------------------------------------------------------------
-
-/** `paidUntil − 3 dias`, ou agora + 10 min se essa data já passou. */
-export function cardStartDate(paidUntil: Date, now: Date): Date {
-  const base = paidUntil.getTime() - START_BEFORE_DUE_MS;
-  return new Date(base > now.getTime() ? base : now.getTime() + START_SOON_MS);
-}
-
-/**
- * O vencimento mudou depois da criação do `PENDING` (um Pix pago, um teste estendido). A base é o
- * que conta, não o relógio: quando o `start_date` gravado veio de "agora + 10 min", o `PENDING`
- * vale enquanto o vencimento não muda.
- */
-export function pendingBaseChanged(
-  row: { startDate: Date; createdAt: Date },
-  paidUntil: Date,
-): boolean {
-  const base = paidUntil.getTime() - START_BEFORE_DUE_MS;
-  return base !== row.startDate.getTime() && base > row.createdAt.getTime();
-}
-
-export function canReusePending(
-  row: { plan: PlanKey; cycle: BillingCycle; amount: number; startDate: Date; createdAt: Date },
-  want: { plan: PlanKey; cycle: BillingCycle; amount: number; paidUntil: Date },
-  now: Date,
-): boolean {
-  return (
-    row.plan === want.plan &&
-    row.cycle === want.cycle &&
-    row.amount === want.amount &&
-    now.getTime() - row.createdAt.getTime() < PENDING_REUSE_MS &&
-    !pendingBaseChanged(row, want.paidUntil)
-  );
-}
-
-export function cardReason(plan: PlanKey, cycle: BillingCycle): string {
-  const reason = `Phzm Hotel – plano ${PLANS[plan].label} ${cycle === 'YEARLY' ? 'anual' : 'mensal'}`;
-  return reason.slice(0, REASON_MAX);
-}
-
-/** Meses entre as cobranças: o anual é um preapproval de 12 em 12 meses. */
-export function cardFrequency(cycle: BillingCycle): 1 | 12 {
-  return cycle === 'YEARLY' ? 12 : 1;
-}
 
 // ---------------------------------------------------------------------------
 // Apoio
