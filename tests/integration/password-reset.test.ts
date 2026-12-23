@@ -103,7 +103,10 @@ describe('esqueci minha senha', () => {
 
   afterAll(async () => {
     for (const slug of slugs) await deleteTenantBySlugAsOwner(owner, slug);
-    await owner.query(`delete from verification where value = $1`, [userId]);
+    await owner.query(
+      `delete from verification where value in (select id from "user" where email in ($1, $2))`,
+      [email, `reset-b-${tag}@example.com`],
+    );
     await owner.query(`delete from "user" where email in ($1, $2)`, [
       email,
       `reset-b-${tag}@example.com`,
@@ -184,6 +187,40 @@ describe('esqueci minha senha', () => {
     );
     expect(rows.map((r) => r.tenant_id).sort()).toEqual([...tenantIds].sort());
     for (const r of rows) expect(JSON.stringify(r.metadata)).not.toContain('@');
+  });
+
+  it('redefinir com um link invalida os outros links ainda válidos do mesmo usuário', async () => {
+    await requestPasswordResetAction({}, form({ email }));
+    const first = tokenFromLastEmail();
+    await requestPasswordResetAction({}, form({ email }));
+    const second = tokenFromLastEmail();
+    expect(second).not.toBe(first);
+    // O link de outra pessoa não é afetado.
+    const otherEmail = `reset-b-${tag}@example.com`;
+    await requestPasswordResetAction({}, form({ email: otherEmail }));
+    const otherToken = tokenFromLastEmail();
+
+    const target = await redirectTarget(() =>
+      resetPasswordAction({}, form({ token: second, password: 'senha-do-segundo-1' })),
+    );
+    expect(target).toBe('/entrar?senha=redefinida');
+
+    const stale = await resetPasswordAction({}, form({ token: first, password: 'senha-tomada-1' }));
+    expect(stale.error).toBe(INVALID_LINK);
+    expect(await canSignIn(email, 'senha-tomada-1')).toBe(false);
+    expect(await canSignIn(email, 'senha-do-segundo-1')).toBe(true);
+
+    const { rows } = await owner.query<{ n: number }>(
+      `select count(*)::int as n from verification
+        where identifier like 'reset-password:%' and value = $1`,
+      [userId],
+    );
+    expect(rows[0]!.n).toBe(0);
+    const other = await owner.query<{ n: number }>(
+      `select count(*)::int as n from verification where identifier = $1`,
+      [`reset-password:${otherToken}`],
+    );
+    expect(other.rows[0]!.n).toBe(1);
   });
 
   it('link vencido ou inventado não vale', async () => {

@@ -25,3 +25,14 @@ export async function auditPasswordReset(
     );
   }
 }
+
+/**
+ * Apaga os links de redefinição ainda válidos do usuário. O Better Auth grava cada pedido em
+ * `verification` com `identifier = 'reset-password:<token>'` e `value = <id do usuário>`
+ * (better-auth/dist/api/routes/password.mjs, sem `storeIdentifier` configurado).
+ */
+export async function revokePasswordResetTokens(userId: string): Promise<void> {
+  await db.verification.deleteMany({
+    where: { value: userId, identifier: { startsWith: 'reset-password:' } },
+  });
+}

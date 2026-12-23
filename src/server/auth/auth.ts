@@ -11,7 +11,7 @@ import { db } from '@/server/db/client';
 import { getEmailSender } from '@/server/email/email';
 
 import { ac, organizationRoles } from './access-control';
-import { auditPasswordReset } from './password-reset-audit';
+import { auditPasswordReset, revokePasswordResetTokens } from './password-reset-audit';
 import type { Role } from './permissions';
 import { buildResetPasswordEmail } from './reset-password-email';
 
@@ -45,6 +45,9 @@ function createAuth() {
         );
       },
       async onPasswordReset({ user }) {
+        // O Better Auth consome só o token usado; os outros links pedidos antes seguiriam valendo
+        // até vencer. Redefinir a senha invalida todos os links de redefinição do usuário.
+        await revokePasswordResetTokens(user.id);
         await auditPasswordReset(user.id, 'auth.password_reset_completed');
       },
     },
