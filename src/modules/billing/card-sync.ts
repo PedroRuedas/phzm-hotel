@@ -23,7 +23,11 @@ import { withTenant, type TenantTx } from '@/server/db/tenant';
 import { cardCancelledKey, cardFailedKey, enqueueBillingNotification } from './notifications';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
 import { chargeAmount, PLANS } from './plans';
-import { creditSubscriptionPeriod, type SubscriptionSyncDeps } from './subscription-sync';
+import {
+  cancelPending,
+  creditSubscriptionPeriod,
+  type SubscriptionSyncDeps,
+} from './subscription-sync';
 
 export type CardSyncOutcome = 'CHANGED' | 'UNCHANGED' | 'IGNORED';
 export type AuthorizedPaymentOutcome = 'APPROVED' | 'ALREADY' | 'FAILED' | 'NOOP' | 'IGNORED';
@@ -410,86 +414,120 @@ export async function syncAuthorizedPayment(
 
   // 3. Aprovada: credita uma vez, com o hotel travado.
   const approved = payment;
-  return withTenant(tenantId, async (tx): Promise<AuthorizedPaymentOutcome> => {
-    await lockTenant(tx, tenantId);
-    const existing = await tx.subscriptionPayment.findFirst({
-      where: { tenantId, providerAuthorizedPaymentId: ap.id },
-      select: { id: true },
-    });
-    if (existing) return 'ALREADY';
+  const credited = await withTenant(
+    tenantId,
+    async (tx): Promise<{ outcome: AuthorizedPaymentOutcome; pixToCancel?: string | null }> => {
+      const r = await creditCardPayment(tx, tenantId, card.id, ap, approved, clock());
+      if (r !== 'APPROVED') return { outcome: r };
+      // O período já está pago: um Pix aberto (gerado no atraso) seria cobrança em dobro. Encerra
+      // aqui e cancela no MP depois do commit, como `startCardSubscription`.
+      const pix = await tx.subscriptionPayment.findFirst({
+        where: { tenantId, status: 'PENDING' },
+        select: { id: true, providerPaymentId: true },
+      });
+      const closed = pix ? await cancelPending(tx, tenantId, pix.id, 'card_paid') : false;
+      return { outcome: r, pixToCancel: closed ? (pix?.providerPaymentId ?? null) : null };
+    },
+  );
+  if (credited.pixToCancel) {
+    try {
+      await platform.client.cancelPayment(platform.accessToken, credited.pixToCancel);
+    } catch (error) {
+      // Se o QR ainda for pago, entra como pagamento tardio (`subscription.late_payment`).
+      console.error(
+        JSON.stringify({ event: 'subscription.pix_cancel_failed', tenantId, code: mpCode(error) }),
+      );
+    }
+  }
+  return credited.outcome;
+}
 
-    const row = await tx.cardPreapproval.findFirst({
-      where: { id: card.id, tenantId },
-      select: { id: true, status: true, cardPlan: true, cardCycle: true, cardAmount: true },
-    });
-    if (!row) return 'IGNORED';
-    const subscription = await tx.subscription.findUnique({
-      where: { tenantId },
-      select: { cardPreapprovalId: true, founderDiscount: true },
-    });
-    const now = clock();
-    const amount = approved.amountCents;
-    // Plano e ciclo do preapproval lidos agora: a troca de plano vale a partir desta cobrança. Se
-    // o valor cobrado não é o `card_amount` (cobrança já agendada com o valor de antes da troca,
-    // ou o desconto de fundador ainda não chegou ao MP), o plano é o que cobra esse valor.
-    const plan = creditedPlan(row, subscription?.founderDiscount ?? false, amount);
+/** Passos 3 a 5 do `syncAuthorizedPayment`, na transação do chamador. */
+async function creditCardPayment(
+  tx: TenantTx,
+  tenantId: string,
+  cardId: string,
+  ap: AuthorizedPayment,
+  approved: MpPayment,
+  now: Date,
+): Promise<AuthorizedPaymentOutcome> {
+  await lockTenant(tx, tenantId);
+  const existing = await tx.subscriptionPayment.findFirst({
+    where: { tenantId, providerAuthorizedPaymentId: ap.id },
+    select: { id: true },
+  });
+  if (existing) return 'ALREADY';
 
-    const inserted = await tx.$queryRaw<{ id: string; created_at: Date }[]>`
-      insert into subscription_payment
-        (id, tenant_id, plan, billing_cycle, amount, method, status, provider_payment_id,
-         provider_authorized_payment_id, approved_at)
-      values (${randomUUID()}::uuid, ${tenantId}::uuid, ${plan}::plan_key,
-              ${row.cardCycle}::billing_cycle, ${amount}, 'CARD_MP', 'APPROVED',
-              ${approved.id}, ${ap.id}, ${now})
-      on conflict (provider_authorized_payment_id) do nothing
-      returning id::text as id, created_at`;
-    const created = inserted[0];
-    if (!created) return 'ALREADY';
+  const row = await tx.cardPreapproval.findFirst({
+    where: { id: cardId, tenantId },
+    select: { id: true, status: true, cardPlan: true, cardCycle: true, cardAmount: true },
+  });
+  if (!row) return 'IGNORED';
+  const subscription = await tx.subscription.findUnique({
+    where: { tenantId },
+    select: { cardPreapprovalId: true, founderDiscount: true },
+  });
+  const amount = approved.amountCents;
+  // Plano e ciclo do preapproval lidos agora: a troca de plano vale a partir desta cobrança. Se
+  // o valor cobrado não é o `card_amount` (cobrança já agendada com o valor de antes da troca,
+  // ou o desconto de fundador ainda não chegou ao MP), o plano é o que cobra esse valor.
+  const plan = creditedPlan(row, subscription?.founderDiscount ?? false, amount);
 
-    const { planApplied } = await creditSubscriptionPeriod(
+  const inserted = await tx.$queryRaw<{ id: string; created_at: Date }[]>`
+    insert into subscription_payment
+      (id, tenant_id, plan, billing_cycle, amount, method, status, provider_payment_id,
+       provider_authorized_payment_id, approved_at)
+    values (${randomUUID()}::uuid, ${tenantId}::uuid, ${plan}::plan_key,
+            ${row.cardCycle}::billing_cycle, ${amount}, 'CARD_MP', 'APPROVED',
+            ${approved.id}, ${ap.id}, ${now})
+    on conflict (provider_authorized_payment_id) do nothing
+    returning id::text as id, created_at`;
+  const created = inserted[0];
+  if (!created) return 'ALREADY';
+
+  const { planApplied } = await creditSubscriptionPeriod(
+    tx,
+    tenantId,
+    {
+      id: created.id,
+      plan,
+      billingCycle: row.cardCycle as BillingCycle,
+      amount,
+      createdAt: created.created_at,
+    },
+    now,
+  );
+
+  // 4. O dinheiro entrou: credita mesmo com valor diferente, e avisa.
+  if (amount !== row.cardAmount) {
+    await alert(
       tx,
       tenantId,
-      {
-        id: created.id,
-        plan,
-        billingCycle: row.cardCycle as BillingCycle,
-        amount,
-        createdAt: created.created_at,
-      },
-      now,
+      'subscription.card_amount_mismatch',
+      'subscription_payment',
+      created.id,
+      { expected: row.cardAmount, received: amount, plan, cardPlan: row.cardPlan },
     );
-
-    // 4. O dinheiro entrou: credita mesmo com valor diferente, e avisa.
-    if (amount !== row.cardAmount) {
-      await alert(
-        tx,
-        tenantId,
-        'subscription.card_amount_mismatch',
-        'subscription_payment',
-        created.id,
-        { expected: row.cardAmount, received: amount, plan, cardPlan: row.cardPlan },
-      );
-    }
-    // 5. Cobrança de preapproval que não é o vigente (substituído ou cancelado).
-    if (subscription?.cardPreapprovalId !== row.id || row.status === 'CANCELLED') {
-      await alert(
-        tx,
-        tenantId,
-        'subscription.card_late_payment',
-        'subscription_payment',
-        created.id,
-        {
-          cardPreapprovalId: row.id,
-          cardStatus: row.status,
-          plan,
-          billingCycle: row.cardCycle,
-          amount,
-          planApplied,
-        },
-      );
-    }
-    return 'APPROVED';
-  });
+  }
+  // 5. Cobrança de preapproval que não é o vigente (substituído ou cancelado).
+  if (subscription?.cardPreapprovalId !== row.id || row.status === 'CANCELLED') {
+    await alert(
+      tx,
+      tenantId,
+      'subscription.card_late_payment',
+      'subscription_payment',
+      created.id,
+      {
+        cardPreapprovalId: row.id,
+        cardStatus: row.status,
+        plan,
+        billingCycle: row.cardCycle,
+        amount,
+        planApplied,
+      },
+    );
+  }
+  return 'APPROVED';
 }
 
 // ---------------------------------------------------------------------------

@@ -19,15 +19,17 @@ import { MpError } from '@/modules/payments/mp/client';
 import { parseTaxDocument } from '@/modules/payments/cpf';
 import { requireMembership } from '@/server/auth/session';
 import { db } from '@/server/db/client';
-import { withTenant, type TenantTx } from '@/server/db/tenant';
+import { withTenant } from '@/server/db/tenant';
 import { openSecret, sealSecret } from '@/server/security/secrets';
 
 import { RoomLimitError } from './gates';
 import { chargeAmount, PLANS, ROOM_TOLERANCE, type BillingCycle, type PlanKey } from './plans';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
+import { cancelPending } from './subscription-sync';
 
 export {
   approveSubscriptionPayment,
+  cancelPending,
   syncSubscriptionPayment,
   sweepSubscriptionPayments,
 } from './subscription-sync';
@@ -170,29 +172,6 @@ const CHARGE_SELECT = {
   billingCycle: true,
   providerPaymentId: true,
 } as const;
-
-/** Encerra um `PENDING` local (o Pix no MP é cancelado fora da transação, por quem chama). */
-export async function cancelPending(
-  tx: TenantTx,
-  tenantId: string,
-  paymentId: string,
-  reason: string,
-): Promise<boolean> {
-  const { count } = await tx.subscriptionPayment.updateMany({
-    where: { id: paymentId, tenantId, status: 'PENDING' },
-    data: { status: 'CANCELLED' },
-  });
-  if (count > 0) {
-    await recordAudit(tx, {
-      actorUserId: null,
-      action: 'subscription.pix_cancelled',
-      entity: 'subscription_payment',
-      entityId: paymentId,
-      metadata: { reason },
-    });
-  }
-  return count > 0;
-}
 
 /**
  * Gera (ou devolve) o Pix da assinatura no plano e ciclo escolhidos. Valem quando o pagamento

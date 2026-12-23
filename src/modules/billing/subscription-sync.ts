@@ -69,6 +69,32 @@ export function addCalendarMonths(date: Date, months: number, timeZone = 'UTC'):
   return new Date(sameDay ?? candidates[0]!);
 }
 
+/**
+ * Encerra um `PENDING` local (o Pix no MP é cancelado fora da transação, por quem chama). Mora
+ * aqui, sem sessão, porque o cartão (`card-sync.ts`, usado pelo worker) também encerra o Pix.
+ */
+export async function cancelPending(
+  tx: TenantTx,
+  tenantId: string,
+  paymentId: string,
+  reason: string,
+): Promise<boolean> {
+  const { count } = await tx.subscriptionPayment.updateMany({
+    where: { id: paymentId, tenantId, status: 'PENDING' },
+    data: { status: 'CANCELLED' },
+  });
+  if (count > 0) {
+    await recordAudit(tx, {
+      actorUserId: null,
+      action: 'subscription.pix_cancelled',
+      entity: 'subscription_payment',
+      entityId: paymentId,
+      metadata: { reason },
+    });
+  }
+  return count > 0;
+}
+
 function later(a: Date, b: Date): Date {
   return a.getTime() >= b.getTime() ? a : b;
 }

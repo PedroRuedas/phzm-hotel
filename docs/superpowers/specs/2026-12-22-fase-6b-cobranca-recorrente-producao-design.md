@@ -225,6 +225,10 @@ continua uns 3 dias antes do fim do período.
   ainda pode ser cobrado pelo Mercado Pago. Se pagar por Pix, cancele a cobrança automática para não
   pagar duas vezes."
 - Ativar o cartão com um Pix `PENDING` aberto cancela esse Pix (como D13 da 6A).
+- Uma cobrança do cartão aprovada também encerra o Pix `PENDING` do hotel (gerado no atraso, por
+  exemplo durante o `recycling`): `cancelPending(…, 'card_paid')` na transação do crédito e o
+  cancelamento no MP depois do commit. Se o QR ainda for pago, entra como pagamento tardio, com o
+  alerta `subscription.late_payment`.
 - Um Pix (ou confirmação manual) aprovado com cartão `AUTHORIZED` estende o período normalmente.
   Se nesse momento o cartão tem cobrança em `recycling` ou o hotel está em atraso, a aprovação grava
   um audit de alerta `subscription.double_charge_possible` para o admin. O estorno, se o Dono pedir,

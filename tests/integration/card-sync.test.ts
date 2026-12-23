@@ -728,6 +728,70 @@ describe('cobrança em dobro', () => {
     expect(await audits(h.tenantId, 'subscription.double_charge_possible')).toHaveLength(0);
   });
 
+  it('cartão aprovado depois do Pix gerado no atraso → Pix encerrado aqui e no MP', async () => {
+    const h = await hotel('cardafterpix');
+    const row = await activate(h);
+    const failed = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'recycling' });
+    await syncAuthorizedPayment(h.tenantId, failed.id, deps());
+    await owner.query(`update tenant set status = 'PAST_DUE' where id = $1`, [h.tenantId]);
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(),
+    );
+    const { rows } = await owner.query<{ provider_payment_id: string }>(
+      `select provider_payment_id from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    const providerPixId = rows[0]!.provider_payment_id;
+
+    // O MP tenta de novo e o cartão passa.
+    const ok = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await expect(syncAuthorizedPayment(h.tenantId, ok.id, deps())).resolves.toBe('APPROVED');
+
+    const { rows: after } = await owner.query<{ status: string }>(
+      `select status::text from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    expect(after[0]!.status).toBe('CANCELLED');
+    expect(mp.callsTo('cancelPayment').map((c) => c.args[0])).toContain(providerPixId);
+    expect(
+      (await audits(h.tenantId, 'subscription.pix_cancelled')).map((a) => [
+        a.entity_id,
+        a.metadata,
+      ]),
+    ).toContainEqual([pix.id, { reason: 'card_paid' }]);
+
+    // Se o QR ainda for pago, entra como pagamento tardio, com alerta para o admin.
+    mp.approve(providerPixId);
+    await syncSubscriptionPayment(h.tenantId, pix.id, deps());
+    expect(await audits(h.tenantId, 'subscription.late_payment')).toHaveLength(1);
+  });
+
+  it('falha ao cancelar o Pix no MP não desfaz o crédito do cartão', async () => {
+    const h = await hotel('pixcancelfail');
+    const row = await activate(h);
+    await owner.query(`update tenant set status = 'PAST_DUE' where id = $1`, [h.tenantId]);
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(),
+    );
+    const ok = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    const cancel = mp.cancelPayment.bind(mp);
+    mp.cancelPayment = () => Promise.reject(new Error('MP fora'));
+    await expect(syncAuthorizedPayment(h.tenantId, ok.id, deps())).resolves.toBe('APPROVED');
+    mp.cancelPayment = cancel;
+    expect(await cardPayments(h.tenantId)).toHaveLength(1);
+    const { rows } = await owner.query<{ status: string }>(
+      `select status::text from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    expect(rows[0]!.status).toBe('CANCELLED');
+  });
+
   it('Pix aprovado com cartão AUTHORIZED e o hotel PAST_DUE → double_charge_possible', async () => {
     const h = await hotel('pastdue');
     await activate(h);
