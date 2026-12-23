@@ -286,7 +286,7 @@ app estende o período duas vezes (o hotel não perde dias) e grava o alerta
    commit;  -- ou rollback, se a data não bater
    ```
 
-   O status do hotel é recalculado das datas pelo `billing.tick` do dia seguinte.
+   O status do hotel é recalculado das datas pelo `billing.tick` da hora seguinte (minuto 15).
 
 | Data | Hotel (tenant_id) | Pagamento estornado | Valor | Período ajustado? | Quem |
 | --- | --- | --- | --- | --- | --- |

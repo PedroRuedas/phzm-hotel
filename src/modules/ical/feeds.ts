@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { publicUrl } from '@/config/public-url';
 import type { IcalChannel } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
+import { isPanelLocked } from '@/modules/billing/gates';
 import { release } from '@/modules/reservations/occupancy';
 import { NotFoundError } from '@/server/auth/errors';
 import { can } from '@/server/auth/permissions';
@@ -123,7 +124,11 @@ export async function getRoomCalendars(
 
   return withTenant(tenantId, async (tx) => {
     const room = await findRoom(tx, tenantId, roomId);
-    if (canManage && ready) {
+    const tenant = await tx.tenant.findUniqueOrThrow({
+      where: { id: tenantId },
+      select: { status: true },
+    });
+    if (canManage && ready && !isPanelLocked(tenant.status)) {
       // Os links nascem na primeira visita de quem pode gerenciar. Concorrência: o unique
       // (hotel, quarto, canal) deixa só um; o outro pedido é ignorado.
       for (const channel of ICAL_CHANNELS) {

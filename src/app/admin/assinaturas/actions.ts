@@ -1,5 +1,7 @@
 'use server';
 
+import { randomUUID } from 'node:crypto';
+
 import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
@@ -17,6 +19,7 @@ import {
   extendTrial,
   requirePlatformAdmin,
   setFounderDiscount,
+  TrialAlreadyEndedByPaymentError,
   TrialExtensionBlockedError,
 } from '@/modules/billing/platform-admin';
 import { NotFoundError } from '@/server/auth/errors';
@@ -50,6 +53,7 @@ async function runAdminAction(run: (h: Headers) => Promise<string>): Promise<Act
     }
     if (
       error instanceof InvalidMoneyError ||
+      error instanceof TrialAlreadyEndedByPaymentError ||
       error instanceof TrialExtensionBlockedError ||
       error instanceof CardCancelFailedError ||
       error instanceof CardSubscriptionUnavailableError
@@ -65,21 +69,28 @@ function text(formData: FormData, key: string): string {
   return String(formData.get(key) ?? '').trim();
 }
 
+type ManualPaymentActionResult = ActionResult & { nextIdempotencyKey?: string };
+
 /** Marca como pago um Pix recebido na chave da Phzm. O valor chega em reais e vira centavos. */
 export async function confirmManualPaymentAction(
-  _prev: ActionState,
+  prev: ManualPaymentActionResult | null,
   formData: FormData,
-): Promise<ActionResult> {
-  return runAdminAction(async (h) => {
+): Promise<ManualPaymentActionResult> {
+  const result = await runAdminAction(async (h) => {
     const amount = parseBRL(text(formData, 'amount'));
     await confirmManualPayment(h, {
       tenantId: text(formData, 'tenantId'),
       plan: text(formData, 'plan'),
       billingCycle: text(formData, 'billingCycle'),
       amount,
+      idempotencyKey: text(formData, 'idempotencyKey'),
     });
     return 'Pagamento confirmado. O período do hotel foi atualizado.';
   });
+  return {
+    ...result,
+    nextIdempotencyKey: result.ok ? randomUUID() : prev?.nextIdempotencyKey,
+  };
 }
 
 /** Liga (`on=true`) ou desliga o preço de fundador. */

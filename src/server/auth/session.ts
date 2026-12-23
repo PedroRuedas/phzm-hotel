@@ -1,6 +1,6 @@
+import type { TenantStatus } from '@/generated/prisma/enums';
 import { isPanelLocked, SubscriptionSuspendedError } from '@/modules/billing/gates';
 import { db } from '@/server/db/client';
-import { withTenant } from '@/server/db/tenant';
 
 import { getAuth } from './auth';
 import { ForbiddenError, NotFoundError, UnauthorizedError } from './errors';
@@ -51,18 +51,19 @@ export async function requireMembership(
   tenantSlug: string,
   action?: Action,
   opts: MembershipOptions = {},
-): Promise<{ userId: string; tenantId: string; role: Role }> {
+): Promise<{ userId: string; tenantId: string; role: Role; tenantStatus: TenantStatus }> {
   const { userId } = await requireSession(headers);
 
   if (tenantSlug.length > MAX_SLUG_LENGTH || !SLUG_FORMAT.test(tenantSlug)) {
     throw new NotFoundError();
   }
-  // tenant tem RLS; a função SECURITY DEFINER resolve o slug sem contexto de tenant.
+  // tenant tem RLS; a função SECURITY DEFINER resolve id e status sem contexto de tenant.
   const rows = await db.$queryRaw<
-    { id: string | null }[]
-  >`select public.tenant_id_by_slug(${tenantSlug}) as id`;
-  const tenantId = rows[0]?.id;
-  if (!tenantId) throw new NotFoundError();
+    { id: string; status: TenantStatus }[]
+  >`select id, status from public.tenant_lookup_by_slug(${tenantSlug})`;
+  const tenant = rows[0];
+  if (!tenant) throw new NotFoundError();
+  const { id: tenantId, status: tenantStatus } = tenant;
 
   const member = await db.member.findFirst({
     where: { organizationId: tenantId, userId },
@@ -74,15 +75,16 @@ export async function requireMembership(
   if (!role) throw new ForbiddenError();
   if (action && !can(role, action)) throw new ForbiddenError();
 
-  if (action && !opts.allowWhenSuspended && !ALLOWED_WHEN_SUSPENDED.has(action)) {
-    const tenant = await withTenant(tenantId, (tx) =>
-      tx.tenant.findUnique({ where: { id: tenantId }, select: { status: true } }),
-    );
-    if (!tenant) throw new NotFoundError();
-    if (isPanelLocked(tenant.status)) throw new SubscriptionSuspendedError();
+  if (
+    action &&
+    !opts.allowWhenSuspended &&
+    !ALLOWED_WHEN_SUSPENDED.has(action) &&
+    isPanelLocked(tenantStatus)
+  ) {
+    throw new SubscriptionSuspendedError();
   }
 
-  return { userId, tenantId, role };
+  return { userId, tenantId, role, tenantStatus };
 }
 
 /** Hotéis do usuário (seletor). Nome e slug vêm de organization, iguais aos do tenant na criação. */

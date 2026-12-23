@@ -22,6 +22,7 @@ const ERRORS: Record<string, string> = {
   sessao:
     'Este link de conexão foi aberto por outra pessoa. Por segurança, nada foi conectado: quem é dono do hotel deve conectar de novo.',
   permissao: 'Só o dono do hotel pode conectar o Mercado Pago.',
+  suspenso: 'Assinatura suspensa. Regularize a assinatura para conectar o Mercado Pago.',
   'mercado-pago':
     'O Mercado Pago não respondeu como esperado. Espere um pouco e tente conectar de novo.',
 };

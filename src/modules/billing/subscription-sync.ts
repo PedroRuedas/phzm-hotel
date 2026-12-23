@@ -14,6 +14,7 @@ import type {
   SubscriptionPaymentStatus,
   TenantStatus,
 } from '@/generated/prisma/enums';
+import { zoneOffsetMs } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
 import { MpError, type MpPayment } from '@/modules/payments/mp/client';
 import type { OwnerQuery } from '@/server/db/owner';
@@ -36,15 +37,36 @@ export type SubscriptionSyncOutcome = 'APPROVED' | 'ALREADY' | 'CLOSED' | 'NOOP'
 export const SUBSCRIPTION_SWEEP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SWEEP_BATCH = 200;
 
-/** `date` + `months` meses no calendário (UTC), com o dia limitado ao fim do mês (31/01 → 28/02). */
-export function addCalendarMonths(date: Date, months: number): Date {
-  const y = date.getUTCFullYear();
-  const m = date.getUTCMonth() + months;
+/** Soma meses civis no fuso indicado, limitando o dia ao fim do mês destino. */
+export function addCalendarMonths(date: Date, months: number, timeZone = 'UTC'): Date {
+  const instant = date.getTime();
+  // Representa o relógio local em UTC para a aritmética de calendário.
+  const wall = new Date(instant + zoneOffsetMs(timeZone, instant));
+  const y = wall.getUTCFullYear();
+  const m = wall.getUTCMonth() + months;
   const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-  const out = new Date(date.getTime());
-  out.setUTCDate(1);
-  out.setUTCFullYear(y, m, Math.min(date.getUTCDate(), lastDay));
-  return out;
+  const day = Math.min(wall.getUTCDate(), lastDay);
+  wall.setUTCDate(1);
+  wall.setUTCFullYear(y, m, day);
+
+  // Confere os offsets antes e depois do destino, inclusive nas transições de horário de verão.
+  // Horário repetido: usa a primeira ocorrência. Horário inexistente: prefere avançar
+  // pelo salto do fuso, preservando o dia civil quando possível.
+  const target = wall.getTime();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const candidates = [target - dayMs, target + dayMs]
+    .map((sample) => target - zoneOffsetMs(timeZone, sample))
+    .sort((a, b) => a - b);
+  const exact = candidates.find(
+    (candidate) => candidate + zoneOffsetMs(timeZone, candidate) === target,
+  );
+  if (exact !== undefined) return new Date(exact);
+
+  const sameDay = candidates.reverse().find((candidate) => {
+    const local = candidate + zoneOffsetMs(timeZone, candidate);
+    return Math.floor(local / dayMs) === Math.floor(target / dayMs);
+  });
+  return new Date(sameDay ?? candidates[0]!);
 }
 
 function later(a: Date, b: Date): Date {
@@ -108,7 +130,11 @@ export async function creditSubscriptionPeriod(
     tenant.status === 'TRIAL'
       ? later(now, tenant.trialEndsAt)
       : later(now, subscription?.currentPeriodEnd ?? now);
-  const periodEnd = addCalendarMonths(periodStart, billingCycle === 'YEARLY' ? 12 : 1);
+  const periodEnd = addCalendarMonths(
+    periodStart,
+    billingCycle === 'YEARLY' ? 12 : 1,
+    tenant.timezone,
+  );
 
   await tx.subscriptionPayment.updateMany({
     where: { id: payment.id, tenantId },

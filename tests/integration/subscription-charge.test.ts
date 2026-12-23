@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Antes do primeiro `sealSecret`: o documento é cifrado com esta chave.
 process.env.PAYMENTS_ENCRYPTION_KEY = randomBytes(32).toString('base64');
@@ -11,6 +11,7 @@ import {
   BillingDocumentMissingError,
   createSubscriptionCharge,
   InvalidBillingDocumentError,
+  OwnerNotFoundError,
   PlatformPaymentsUnavailableError,
   saveBillingDocument,
 } from '@/modules/billing/subscription';
@@ -212,6 +213,25 @@ describe('documento do responsável pela cobrança', () => {
 });
 
 describe('createSubscriptionCharge', () => {
+  it('recusa com erro específico se o usuário sumir após a autorização', async () => {
+    const h = await hotel('owner-missing');
+    const user = vi.spyOn(db.user, 'findUnique').mockResolvedValueOnce(null);
+    try {
+      await expect(
+        createSubscriptionCharge(
+          h.headers,
+          h.slug,
+          { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+          deps(),
+        ),
+      ).rejects.toBeInstanceOf(OwnerNotFoundError);
+    } finally {
+      user.mockRestore();
+    }
+    expect(await paymentsOf(h.tenantId)).toHaveLength(0);
+    expect(mp.callsTo('createPix')).toHaveLength(0);
+  });
+
   it('cria o PENDING de 19900; repetida devolve o mesmo; outro plano cancela o antigo', async () => {
     const h = await hotel('charge');
     const first = await createSubscriptionCharge(
@@ -317,6 +337,9 @@ describe('createSubscriptionCharge', () => {
       );
       expect(error, status).toBeInstanceOf(RoomLimitError);
       expect((error as RoomLimitError).limit).toBe(12);
+      expect((error as RoomLimitError).message).toBe(
+        'Este plano permite até 12 quartos. Escolha um plano maior ou desative quartos excedentes.',
+      );
     }
     expect(await paymentsOf(h.tenantId)).toHaveLength(0);
     expect(mp.callsTo('createPix')).toHaveLength(0);

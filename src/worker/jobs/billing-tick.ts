@@ -37,7 +37,7 @@ type TenantRow = {
 };
 
 /**
- * Job diário da assinatura (`billing.tick`, 03:15). Recalcula o status de cada hotel a partir
+ * Job horário da assinatura (`billing.tick`, minuto 15). Recalcula o status de cada hotel a partir
  * das datas (D8), no fuso dele, e grava só quando muda, auditando `subscription.status_changed`
  * com `{ from, to }` (`recordStatusChange`, que grava o e-mail de atraso na outbox). Expira as
  * cobranças `PENDING` vencidas há mais de 24 h (a janela da varredura) e grava o `DUE_SOON` dos

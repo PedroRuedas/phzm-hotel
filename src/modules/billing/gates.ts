@@ -1,13 +1,16 @@
 /**
  * Portões da assinatura (Fase 6A). Cada portão roda dentro da transação do chamador (`withTenant`).
  */
-import type { TenantStatus } from '@/generated/prisma/enums';
+import type { ReservationStatus, TenantStatus } from '@/generated/prisma/enums';
 import { roomLimit } from '@/modules/billing/plans';
 import type { TenantTx } from '@/server/db/tenant';
 
 export class RoomLimitError extends Error {
-  constructor(public readonly limit: number) {
-    super(`Seu plano permite até ${limit} quartos. Troque de plano para cadastrar mais.`);
+  constructor(
+    public readonly limit: number,
+    message = `Seu plano permite até ${limit} quartos. Troque de plano para cadastrar mais.`,
+  ) {
+    super(message);
     this.name = 'RoomLimitError';
   }
 }
@@ -69,4 +72,20 @@ export async function assertCanCreateReservations(tx: TenantTx, tenantId: string
     select: { status: true },
   });
   if (!canCreateReservations(tenant.status)) throw new SubscriptionRestrictedError();
+}
+
+/** A exceção de escrita no suspenso vale só para o hóspede já hospedado (D4).
+ * Chamar após travar a reserva, antes de qualquer escrita.
+ */
+export async function assertCanSettleReservation(
+  tx: TenantTx,
+  tenantId: string,
+  status: ReservationStatus,
+): Promise<void> {
+  if (status === 'CHECKED_IN') return;
+  const tenant = await tx.tenant.findUniqueOrThrow({
+    where: { id: tenantId },
+    select: { status: true },
+  });
+  if (isPanelLocked(tenant.status)) throw new SubscriptionSuspendedError();
 }

@@ -89,7 +89,7 @@ export async function registerJobs(
   // Assinatura: status do dia (no fuso de cada hotel) e cobranças vencidas.
   await boss.createQueue(QUEUES.billingTick);
   await work(QUEUES.billingTick, () => runBillingTick(deps));
-  await boss.schedule(QUEUES.billingTick, '15 3 * * *');
+  await boss.schedule(QUEUES.billingTick, '15 * * * *');
 
   // E-mails de cobrança da outbox (`billing_notification`), um minuto depois do evento no máximo.
   await boss.createQueue(QUEUES.billingNotify);

@@ -247,11 +247,12 @@ describe('Fase 6A: assinatura, cobranças, RLS e funções da plataforma', () =>
       `select p.proname,
               has_function_privilege('public', p.oid, 'execute') as public_exec
          from pg_proc p
-        where p.proname in ('subscription_payment_lookup', 'platform_subscription_overview')
+        where p.proname in ('subscription_payment_lookup', 'platform_subscription_overview', 'platform_subscription_overview_v2')
         order by p.proname`,
     );
     expect(rows).toEqual([
       { proname: 'platform_subscription_overview', public_exec: false },
+      { proname: 'platform_subscription_overview_v2', public_exec: false },
       { proname: 'subscription_payment_lookup', public_exec: false },
     ]);
   });

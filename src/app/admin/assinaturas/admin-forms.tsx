@@ -40,13 +40,16 @@ export function ManualPaymentForm({
   hotelName,
   plan,
   suggestedAmount,
+  initialIdempotencyKey,
 }: {
   tenantId: string;
   hotelName: string;
   plan: string;
   suggestedAmount: string;
+  initialIdempotencyKey: string;
 }) {
-  const [state, formAction, pending] = useAdminForm(confirmManualPaymentAction);
+  const [state, formAction, pending] = useActionState(confirmManualPaymentAction, null);
+  const idempotencyKey = state?.nextIdempotencyKey ?? initialIdempotencyKey;
   const id = useId();
   return (
     <form
@@ -55,6 +58,7 @@ export function ManualPaymentForm({
       aria-label={`Confirmar pagamento manual de ${hotelName}`}
     >
       <input type="hidden" name="tenantId" value={tenantId} />
+      <input type="hidden" name="idempotencyKey" value={idempotencyKey} />
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="flex flex-col gap-1.5">
           <label htmlFor={`${id}-plan`} className={LABEL}>

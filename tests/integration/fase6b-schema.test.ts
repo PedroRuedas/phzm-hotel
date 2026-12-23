@@ -259,35 +259,70 @@ describe('Fase 6B: cartão, outbox de e-mail, aceites dos termos, RLS e funçõe
     ]);
     // Um preapproval antigo, não vigente, não aparece.
     await preapproval(without, 'CANCELLED');
+    // A v1 e a v2 (a que o admin lê, com os alertas) trazem as mesmas colunas do cartão.
+    for (const fn of ['platform_subscription_overview', 'platform_subscription_overview_v2']) {
+      const { rows } = await app.query(
+        `select tenant_id, card_status, card_amount, card_amount_pending
+           from public.${fn}() where tenant_id = any($1)`,
+        [[withCard, without]],
+      );
+      const byId = Object.fromEntries(rows.map((r) => [r.tenant_id, r]));
+      expect(byId[withCard]).toEqual({
+        tenant_id: withCard,
+        card_status: 'AUTHORIZED',
+        card_amount: 19900,
+        card_amount_pending: 34900,
+      });
+      expect(byId[without]).toEqual({
+        tenant_id: without,
+        card_status: null,
+        card_amount: null,
+        card_amount_pending: null,
+      });
+    }
+  });
+
+  it('platform_subscription_overview_v2 mantém as colunas da 6A (alertas e fuso) e soma o cartão', async () => {
+    const t = await hotel();
     const { rows } = await app.query(
-      `select tenant_id, card_status, card_amount, card_amount_pending
-         from public.platform_subscription_overview() where tenant_id = any($1)`,
-      [[withCard, without]],
+      'select * from public.platform_subscription_overview_v2() where tenant_id = $1',
+      [t],
     );
-    const byId = Object.fromEntries(rows.map((r) => [r.tenant_id, r]));
-    expect(byId[withCard]).toEqual({
-      tenant_id: withCard,
-      card_status: 'AUTHORIZED',
-      card_amount: 19900,
-      card_amount_pending: 34900,
-    });
-    expect(byId[without]).toEqual({
-      tenant_id: without,
-      card_status: null,
-      card_amount: null,
-      card_amount_pending: null,
-    });
+    expect(rows).toHaveLength(1);
+    expect(Object.keys(rows[0])).toEqual([
+      'tenant_id',
+      'slug',
+      'name',
+      'timezone',
+      'status',
+      'trial_ends_at',
+      'current_period_end',
+      'plan',
+      'founder_discount',
+      'active_rooms',
+      'pending_amount',
+      'pending_created_at',
+      'alert_count',
+      'last_alert_action',
+      'last_alert_at',
+      'card_status',
+      'card_amount',
+      'card_amount_pending',
+    ]);
+    expect(rows[0]).toMatchObject({ alert_count: 0, last_alert_action: null, card_status: null });
   });
 
   it('as funções não são executáveis por PUBLIC', async () => {
     const { rows } = await owner.query(
       `select p.proname, has_function_privilege('public', p.oid, 'execute') as public_exec
          from pg_proc p
-        where p.proname in ('subscription_preapproval_lookup', 'platform_subscription_overview')
+        where p.proname in ('subscription_preapproval_lookup', 'platform_subscription_overview',
+                            'platform_subscription_overview_v2')
         order by p.proname`,
     );
     expect(rows).toEqual([
       { proname: 'platform_subscription_overview', public_exec: false },
+      { proname: 'platform_subscription_overview_v2', public_exec: false },
       { proname: 'subscription_preapproval_lookup', public_exec: false },
     ]);
   });

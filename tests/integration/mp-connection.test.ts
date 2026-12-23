@@ -212,6 +212,22 @@ describe('startConnect + completeConnect (OAuth com PKCE)', () => {
     expect(JSON.stringify(audit)).not.toMatch(/FAKE-/);
   });
 
+  it('hotel suspenso depois do início do OAuth não troca o código nem grava a conexão', async () => {
+    const h = await hotel();
+    const state = new URL(
+      (await startConnect(h.ownerHeaders, h.slug)).authorizeUrl,
+    ).searchParams.get('state')!;
+    await owner.query("update tenant set status = 'SUSPENDED' where id = $1", [h.tenantId]);
+    await expect(completeConnect({ state, code: 'c' })).rejects.toMatchObject({
+      name: 'ConnectError',
+      reason: 'suspended',
+      tenantSlug: h.slug,
+    });
+    expect(mp.callsTo('exchangeCode')).toHaveLength(0);
+    expect(await connection(h.tenantId)).toBeUndefined();
+    expect(await audits(h.tenantId, 'payments.connected')).toHaveLength(0);
+  });
+
   it('o mesmo state usado duas vezes é recusado', async () => {
     const h = await hotel();
     const state = new URL(
@@ -649,6 +665,21 @@ describe('rotas HTTP', () => {
       `http://localhost:3000/${h.slug}/configuracoes/pagamentos?conectado=1`,
     );
     expect(await connection(h.tenantId)).toMatchObject({ status: 'CONNECTED' });
+  });
+
+  it('GET /api/mp/callback: hotel suspenso volta com ?erro=suspenso', async () => {
+    const h = await hotel();
+    const state = new URL(
+      (await startConnect(h.ownerHeaders, h.slug)).authorizeUrl,
+    ).searchParams.get('state')!;
+    await owner.query("update tenant set status = 'SUSPENDED' where id = $1", [h.tenantId]);
+    const res = await callbackRoute(req(`/api/mp/callback?code=abc&state=${state}`));
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe(
+      `http://localhost:3000/${h.slug}/configuracoes/pagamentos?erro=suspenso`,
+    );
+    expect(mp.callsTo('exchangeCode')).toHaveLength(0);
+    expect(await connection(h.tenantId)).toBeUndefined();
   });
 
   it('GET /api/mp/callback: recusa no MP e dono rebaixado voltam com ?erro=', async () => {

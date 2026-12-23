@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import pg from 'pg';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // Antes do primeiro `sealSecret`: o documento de cobrança é cifrado com esta chave.
@@ -13,6 +14,7 @@ vi.mock('next/cache', () => ({ revalidatePath: (path: string) => revalidated.pus
 
 import {
   cancelCardSubscriptionAdminAction,
+  confirmManualPaymentAction,
   extendTrialAction,
   setFounderDiscountAction,
 } from '@/app/admin/assinaturas/actions';
@@ -26,6 +28,7 @@ import {
   requirePlatformAdmin,
   setFounderDiscount,
   TRIAL_EXTENSION_CARD_BLOCKED,
+  TrialAlreadyEndedByPaymentError,
 } from '@/modules/billing/platform-admin';
 import { setPlatformMpForTests, type PlatformMp } from '@/modules/billing/platform-mp';
 import { findUserIdByEmail } from '@/modules/billing/platform-admin-id';
@@ -226,6 +229,54 @@ describe('página /admin/assinaturas', () => {
 });
 
 describe('listSubscriptionsOverview', () => {
+  it('mostra datas locais e somente alertas recentes de cobrança por hotel', async () => {
+    const a = await hotel('alertas');
+    const b = await hotel('sem-alertas');
+    const instant = new Date('2034-01-20T03:30:00Z');
+    await owner.query(
+      `update tenant set timezone = 'America/Rio_Branco', trial_ends_at = $2 where id = $1`,
+      [a.tenantId, instant],
+    );
+    await owner.query(`update subscription set current_period_end = $2 where tenant_id = $1`, [
+      a.tenantId,
+      instant,
+    ]);
+    const now = Date.now();
+    for (const [action, alert, days] of [
+      ['subscription.late_payment', true, 3],
+      ['subscription.reference_mismatch', true, 2],
+      ['subscription.amount_mismatch', true, 1],
+      ['subscription.amount_mismatch', true, 31],
+      ['subscription.reference_mismatch', false, 0],
+      ['subscription.paid', true, 0],
+    ] as const) {
+      await owner.query(
+        `insert into audit_log (id, tenant_id, action, entity, metadata, created_at)
+        values (gen_random_uuid(), $1, $2, 'subscription_payment', $3::jsonb, $4)`,
+        [a.tenantId, action, JSON.stringify({ alert }), new Date(now - days * DAY)],
+      );
+    }
+    const list = await listSubscriptionsOverview(adminHeaders);
+    expect(list.find((r) => r.tenantId === a.tenantId)).toMatchObject({
+      timezone: 'America/Rio_Branco',
+      alertCount: 3,
+      lastAlertAction: 'subscription.amount_mismatch',
+      lastAlertAt: new Date(now - DAY),
+    });
+    expect(list.find((r) => r.tenantId === b.tenantId)).toMatchObject({
+      alertCount: 0,
+      lastAlertAction: null,
+      lastAlertAt: null,
+    });
+    expect(await db.auditLog.findMany({ where: { tenantId: a.tenantId } })).toHaveLength(0);
+    requestHeaders = adminHeaders;
+    const markup = renderToStaticMarkup(await AdminSubscriptionsPage());
+    expect(markup).toContain('America/Rio_Branco');
+    expect(markup).toContain('19/01/2034');
+    expect(markup).toContain('Alertas de cobrança (últimos 30 dias)');
+    expect(markup).toContain('Divergência de valor');
+  });
+
   it('o administrador vê os hotéis de dois tenants', async () => {
     const a = await hotel('lista-a');
     const b = await hotel('lista-b');
@@ -307,6 +358,55 @@ describe('confirmManualPayment', () => {
     expect(rows.filter((r) => r.method === 'MANUAL' && r.status === 'APPROVED')).toHaveLength(1);
   });
 
+  it('uma chave repetida em ações concorrentes credita apenas um período', async () => {
+    const h = await hotel('manual-dup');
+    const now = new Date('2034-01-31T12:00:00Z');
+    await setDates(h.tenantId, new Date(now.getTime() - 3 * DAY), 'PAST_DUE');
+    const input = {
+      tenantId: h.tenantId,
+      plan: 'POUSADA',
+      billingCycle: 'MONTHLY',
+      amount: 19900,
+      idempotencyKey: randomUUID(),
+    };
+    const results = await Promise.all([
+      confirmManualPayment(adminHeaders, input, { now: () => now }),
+      confirmManualPayment(adminHeaders, input, { now: () => now }),
+    ]);
+    expect(results[0]).toEqual(results[1]);
+    const { rows } = await owner.query(
+      `select id, period_end from subscription_payment where tenant_id = $1`,
+      [h.tenantId],
+    );
+    expect(rows).toEqual([
+      { id: results[0]!.paymentId, period_end: new Date('2034-02-28T12:00:00Z') },
+    ]);
+    expect(await auditOf(h.tenantId, 'subscription.manual_confirmed')).toHaveLength(1);
+
+    // A action usa a mesma chave do formulário, inclusive numa repetição posterior.
+    requestHeaders = adminHeaders;
+    const form = new FormData();
+    for (const [key, value] of Object.entries(input)) form.set(key, String(value));
+    form.set('amount', '199,00');
+    const response = await confirmManualPaymentAction(null, form);
+    expect(response).toMatchObject({ ok: true, nextIdempotencyKey: expect.any(String) });
+    expect(response.nextIdempotencyKey).not.toBe(input.idempotencyKey);
+    form.set('idempotencyKey', response.nextIdempotencyKey!);
+    form.set('amount', 'inválido');
+    expect(await confirmManualPaymentAction(response, form)).toMatchObject({
+      ok: false,
+      nextIdempotencyKey: response.nextIdempotencyKey,
+    });
+    expect(await auditOf(h.tenantId, 'subscription.manual_confirmed')).toHaveLength(1);
+    await confirmManualPayment(
+      adminHeaders,
+      { ...input, idempotencyKey: randomUUID() },
+      { now: () => now },
+    );
+    expect(await auditOf(h.tenantId, 'subscription.manual_confirmed')).toHaveLength(2);
+    revalidated.length = 0;
+  });
+
   it('valida a entrada: valor inteiro positivo em centavos e hotel existente', async () => {
     const h = await hotel('manual-zod');
     for (const amount of [0, -100, 99.5]) {
@@ -352,6 +452,25 @@ describe('extendTrial', () => {
     expect(audit[0]!.metadata).toMatchObject({ days: 30, from: 'RESTRICTED', to: 'TRIAL' });
   });
 
+  it('recusa estender o teste de hotel com período pago, inclusive pela action', async () => {
+    const h = await hotel('teste-pago');
+    await setDates(h.tenantId, new Date(Date.now() - DAY), 'ACTIVE', new Date(Date.now() + DAY));
+    const before = await tenantRow(h.tenantId);
+    await expect(
+      extendTrial(adminHeaders, { tenantId: h.tenantId, days: 5 }),
+    ).rejects.toBeInstanceOf(TrialAlreadyEndedByPaymentError);
+    requestHeaders = adminHeaders;
+    const form = new FormData();
+    form.set('tenantId', h.tenantId);
+    form.set('days', '5');
+    expect(await extendTrialAction(null, form)).toMatchObject({
+      ok: false,
+      error: 'Este hotel já tem período pago; não é possível estender o teste.',
+    });
+    expect(await tenantRow(h.tenantId)).toEqual(before);
+    expect(await auditOf(h.tenantId, 'subscription.trial_extended')).toHaveLength(0);
+  });
+
   it('dias fora de 1..60 são recusados sem gravar', async () => {
     const h = await hotel('estende-zod');
     const before = await tenantRow(h.tenantId);
@@ -363,6 +482,70 @@ describe('extendTrial', () => {
 });
 
 describe('setFounderDiscount', () => {
+  it('cancela Pix válido ao mudar fundador nas duas direções e mantém quando não muda', async () => {
+    const h = await hotel('fundador-pend');
+    await saveBillingDocument(h.headers, h.slug, { document: '529.982.247-25' });
+    const mp = new FakeMp({ idBase: 8_000_000_000 + Math.floor(Math.random() * 1_000_000_000) });
+    const platform = { client: mp, accessToken: 'AT-PLATAFORMA' };
+    const charge = () =>
+      createSubscriptionCharge(
+        h.headers,
+        h.slug,
+        { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+        { platform },
+      );
+    const first = await charge();
+    await setFounderDiscount(adminHeaders, { tenantId: h.tenantId, on: false }, { platform });
+    expect((await charge()).id).toBe(first.id);
+    expect(mp.callsTo('cancelPayment')).toHaveLength(0);
+    await setFounderDiscount(adminHeaders, { tenantId: h.tenantId, on: true }, { platform });
+    const half = await charge();
+    expect(half).toMatchObject({ amount: 9950, status: 'PENDING' });
+    expect(half.id).not.toBe(first.id);
+    await setFounderDiscount(adminHeaders, { tenantId: h.tenantId, on: false }, { platform });
+    const full = await charge();
+    expect(full).toMatchObject({ amount: 19900, status: 'PENDING' });
+    const { rows } = await owner.query(
+      `select id, status::text, provider_payment_id from subscription_payment where tenant_id = $1`,
+      [h.tenantId],
+    );
+    for (const id of [first.id, half.id]) {
+      const row = rows.find((r) => r.id === id);
+      expect(row.status).toBe('CANCELLED');
+      expect(mp.payments.get(row.provider_payment_id)?.status).toBe('cancelled');
+    }
+    expect(mp.callsTo('cancelPayment')).toHaveLength(2);
+    expect(
+      (await auditOf(h.tenantId, 'subscription.pix_cancelled')).map((a) => a.metadata),
+    ).toEqual([{ reason: 'founder_changed' }, { reason: 'founder_changed' }]);
+  });
+
+  it('preserva o Pix vencido ainda aguardando a varredura quando muda fundador', async () => {
+    const h = await hotel('fundador-vencido');
+    await saveBillingDocument(h.headers, h.slug, { document: '529.982.247-25' });
+    const mp = new FakeMp({ idBase: 8_000_000_000 + Math.floor(Math.random() * 1_000_000_000) });
+    const platform = { client: mp, accessToken: 'AT-PLATAFORMA' };
+    const now = new Date('2034-04-10T12:00:00Z');
+    const pix = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      { platform, now: () => now },
+    );
+    await setFounderDiscount(
+      adminHeaders,
+      { tenantId: h.tenantId, on: true },
+      { platform, now: () => new Date(now.getTime() + DAY + 1) },
+    );
+    const { rows } = await owner.query(
+      `select status::text from subscription_payment where id = $1`,
+      [pix.id],
+    );
+    expect(rows[0]).toEqual({ status: 'PENDING' });
+    expect(mp.callsTo('cancelPayment')).toHaveLength(0);
+    expect(await auditOf(h.tenantId, 'subscription.pix_cancelled')).toHaveLength(0);
+  });
+
   it('ligado, a próxima cobrança custa a metade', async () => {
     const h = await hotel('fundador');
     await setFounderDiscount(adminHeaders, { tenantId: h.tenantId, on: true });
@@ -386,7 +569,11 @@ describe('setFounderDiscount', () => {
     expect(audit[0]!.actor_user_id).toBe(adminUserId);
     expect(audit[0]!.metadata).toMatchObject({ on: true });
 
-    await setFounderDiscount(adminHeaders, { tenantId: h.tenantId, on: false });
+    await setFounderDiscount(
+      adminHeaders,
+      { tenantId: h.tenantId, on: false },
+      { platform: { client: mp, accessToken: 'AT-PLATAFORMA' } },
+    );
     const { rows } = await owner.query<{ founder_discount: boolean }>(
       `select founder_discount from subscription where tenant_id = $1`,
       [h.tenantId],
@@ -630,6 +817,40 @@ describe('cartão no admin (Fase 6B)', () => {
     expect(changed[0]!.actor_user_id).toBe(adminUserId);
     expect(changed[0]!.metadata).toMatchObject({ from: 19900, to: 9950, plan: 'POUSADA' });
     expect(await auditOf(h.tenantId, 'subscription.card_amount_pending')).toHaveLength(0);
+  });
+
+  it('fundador com cartão e Pix pendente: cancela o Pix e atualiza o valor do cartão', async () => {
+    const h = await hotelWithCard('cartao-fundador-pix');
+    const providerPaymentId = `pix-${randomUUID()}`;
+    const { rows: inserted } = await owner.query<{ id: string }>(
+      `insert into subscription_payment
+         (id, tenant_id, plan, billing_cycle, amount, method, status, provider_payment_id,
+          expires_at)
+       values (gen_random_uuid(), $1, 'POUSADA', 'MONTHLY', 19900, 'PIX_MP', 'PENDING', $2,
+               now() + interval '1 day')
+       returning id`,
+      [h.tenantId, providerPaymentId],
+    );
+    const cancelsBefore = mp.callsTo('cancelPayment').length;
+
+    const result = await setFounderDiscount(
+      adminHeaders,
+      { tenantId: h.tenantId, on: true },
+      { platform },
+    );
+    expect(result).toEqual({ on: true, card: 'updated' });
+
+    const { rows } = await owner.query<{ status: string }>(
+      `select status::text from subscription_payment where id = $1`,
+      [inserted[0]!.id],
+    );
+    expect(rows[0]!.status).toBe('CANCELLED');
+    const cancels = mp.callsTo('cancelPayment').slice(cancelsBefore);
+    expect(cancels.map((c) => c.args[0])).toEqual([providerPaymentId]);
+    expect(
+      (await auditOf(h.tenantId, 'subscription.pix_cancelled')).map((a) => a.metadata),
+    ).toEqual([{ reason: 'founder_changed' }]);
+    expect(await cardRow(h.cardId)).toMatchObject({ card_amount: 9950, card_amount_pending: null });
   });
 
   it('fundador com falha do MP: o desconto fica, o valor pendente fica e audita o motivo', async () => {

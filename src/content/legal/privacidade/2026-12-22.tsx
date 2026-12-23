@@ -116,7 +116,9 @@ const SECTIONS: readonly LegalSection[] = [
             ativo, armazenamento dos arquivos.
           </li>
           <li>
-            Resend: envio dos e-mails do sistema (por exemplo, avisos de cobrança e de senha).
+            Resend: envio dos e-mails transacionais do sistema, como convites de equipe, avisos de
+            cobrança e de senha e comunicações operacionais. Recebe apenas o necessário para o
+            envio: o endereço de e-mail e o conteúdo da mensagem.
           </li>
           <li>
             Sentry: registro de erros do sistema, com dados técnicos e sem dados pessoais de

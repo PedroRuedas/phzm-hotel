@@ -11,6 +11,7 @@ import { z } from 'zod';
 
 import type { ReservationStatus } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
+import { assertCanSettleReservation } from '@/modules/billing/gates';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
@@ -65,6 +66,7 @@ export async function addFolioItem(
     withTenant(tenantId, async (tx) => {
       // FOR UPDATE: lançamento e check-out da mesma reserva se enfileiram.
       const reservation = await lockReservation(tx, tenantId, input.reservationId);
+      await assertCanSettleReservation(tx, tenantId, reservation.status);
       if (!CHARGEABLE.includes(reservation.status)) {
         throw new InvalidTransitionError(
           reservation.status,
@@ -134,6 +136,7 @@ export async function voidFolioItem(
       if (!item) throw new NotFoundError();
       // Mesma trava do lançamento e do check-out: o saldo muda com a reserva travada.
       const reservation = await lockReservation(tx, tenantId, item.reservationId);
+      await assertCanSettleReservation(tx, tenantId, reservation.status);
       // Condicional no `voidedAt`: dois estornos simultâneos, só um grava.
       const { count } = await tx.folioItem.updateMany({
         where: { id: input.itemId, tenantId, voidedAt: null },

@@ -355,7 +355,7 @@ restrito ou suspenso se atrasar. Spec e plano em `docs/superpowers/` (2026-12-18
   de 2 quartos acima do limite e teste de 30 dias.
 - **Estados:** teste, ativa, vencida (1 a 7 dias de atraso, só aviso), restrita (8 a 59 dias: sem
   reserva nova no balcão nem na vitrine, mas check-out, pagamento e consumo seguem) e suspensa
-  (60 dias ou mais: painel só para consulta; o dono ainda paga). O job diário `billing.tick`
+  (60 dias ou mais: painel só para consulta; o dono ainda paga). O job horário `billing.tick`
   recalcula o estado das datas, no fuso do hotel.
 - **Assinatura:** página do dono com o plano recomendado, CPF/CNPJ cifrado e Pix com QR code,
   confirmado pelo webhook da plataforma ou pela varredura do worker. Sem o token da plataforma, a

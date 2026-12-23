@@ -1,6 +1,6 @@
 import Image from 'next/image';
 
-import { CopyButton } from '@/app/(public-booking)/reservar/[tenantSlug]/r/[token]/status-poller';
+import { CopyButton } from '@/components/payments/copy-button';
 
 /**
  * QR do Pix do Mercado Pago (PNG que o MP devolve) e o copia e cola, com "Copiar". Usado na

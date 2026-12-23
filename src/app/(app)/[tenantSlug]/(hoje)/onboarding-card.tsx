@@ -36,6 +36,12 @@ export function OnboardingCard({
     if (result?.ok) router.refresh();
   }, [result, router]);
 
+  useEffect(() => {
+    if (feedback !== 'Link copiado.') return;
+    const timer = window.setTimeout(() => setFeedback(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
   async function copy() {
     try {
       await navigator.clipboard.writeText(onboarding.storefrontUrl);
@@ -101,7 +107,7 @@ export function OnboardingCard({
         </form>
       </div>
       <p role="status" className="min-h-5 text-sm text-muted-foreground">
-        {feedback ?? (result && !result.ok ? result.error : null)}
+        {feedback ?? (result?.ok ? result.message : result?.error)}
       </p>
       <p className="break-all text-xs text-muted-foreground">{onboarding.storefrontUrl}</p>
     </section>

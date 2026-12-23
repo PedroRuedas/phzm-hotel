@@ -6,6 +6,7 @@ import { inviteMember } from '@/modules/invitations/invitations';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { db } from '@/server/db/client';
+import { withTenant } from '@/server/db/tenant';
 
 afterAll(async () => {
   await db.$disconnect();
@@ -99,6 +100,10 @@ describe('auth HTTP surface', () => {
     });
     const inviteeCookie = await login('bia-novo@example.com');
 
+    await withTenant(hotel.tenantId, (tx) =>
+      tx.tenant.update({ where: { id: hotel.tenantId }, data: { status: 'SUSPENDED' } }),
+    );
+    const { POST } = await import('@/app/api/auth/[...all]/route');
     const invitationsBefore = await db.invitation.count();
     const membersBefore = await db.member.count();
 
@@ -109,6 +114,16 @@ describe('auth HTTP surface', () => {
         ownerCookie,
       ],
       ['/organization/accept-invitation', { invitationId }, inviteeCookie],
+      ['/organization/cancel-invitation', { invitationId }, ownerCookie],
+      ['/organization/reject-invitation', { invitationId }, inviteeCookie],
+      ['/organization/create', { name: 'Sem Tenant', slug: 'sem-tenant' }, ownerCookie],
+      [
+        '/organization/update',
+        { organizationId: hotel.tenantId, data: { name: 'Alterado' } },
+        ownerCookie,
+      ],
+      ['/organization/delete', { organizationId: hotel.tenantId }, ownerCookie],
+      ['/organization/leave', { organizationId: hotel.tenantId }, ownerCookie],
       [
         '/organization/update-member-role',
         { memberId: staffMember.id, role: 'owner', organizationId: hotel.tenantId },
@@ -121,10 +136,15 @@ describe('auth HTTP surface', () => {
       ],
     ];
     for (const [path, body, cookie] of attempts) {
-      const res = await auth.handler(post(path, body, cookie));
+      const res = await POST(post(path, body, cookie));
       expect(res.status, path).toBe(404);
+      const direct = await auth.handler(post(path, body, cookie));
+      expect(direct.status, path).toBe(404);
     }
 
+    expect(await db.organization.findUnique({ where: { id: hotel.tenantId } })).toMatchObject({
+      name: 'Hotel Bia',
+    });
     expect(await db.invitation.count()).toBe(invitationsBefore);
     expect(await db.member.count()).toBe(membersBefore);
     expect((await db.invitation.findUnique({ where: { id: invitationId } }))?.status).toBe(
