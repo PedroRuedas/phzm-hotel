@@ -15,9 +15,10 @@ import type { FnrhCredential } from './api/client';
 /** Os três selos de `fnrh_connection` usam a chave `credentials` com o AAD `<tenantId>`. */
 const PURPOSE = 'credentials';
 
-type SealedCredential = { userEnc: string; keyEnc: string; requesterCpfEnc: string };
+export type SealedFnrhCredential = { userEnc: string; keyEnc: string; requesterCpfEnc: string };
 
-function openCredential(row: SealedCredential, tenantId: string): FnrhCredential {
+/** Abre os três selos da linha. Lança `SecretError` se algum não abrir (chave mestra trocada). */
+export function openFnrhCredential(row: SealedFnrhCredential, tenantId: string): FnrhCredential {
   return {
     user: openBound(row.userEnc, PURPOSE, tenantId),
     key: openBound(row.keyEnc, PURPOSE, tenantId),
@@ -56,7 +57,7 @@ export async function getFnrhAccess(
   );
   if (!row || row.status !== 'CONNECTED') return null;
   try {
-    return { cred: openCredential(row, tenantId), autoSubmit: row.autoSubmit };
+    return { cred: openFnrhCredential(row, tenantId), autoSubmit: row.autoSubmit };
   } catch (err) {
     if (!(err instanceof SecretError)) throw err;
     await markFnrhNeedsReconnect(tenantId, 'SELO_INVALIDO');
@@ -86,7 +87,7 @@ export async function markFnrhNeedsReconnect(
     if (rejected) {
       let stored: FnrhCredential;
       try {
-        stored = openCredential(current, tenantId);
+        stored = openFnrhCredential(current, tenantId);
       } catch (err) {
         if (!(err instanceof SecretError)) throw err;
         stored = { user: '', key: '', requesterCpf: '' };

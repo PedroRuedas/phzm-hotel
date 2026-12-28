@@ -92,8 +92,14 @@ describe('Primeiros passos', () => {
       'payments',
       'storefront',
       'calendars',
+      'fnrh',
     ]);
     expect(o.items.find((i) => i.key === 'calendars')?.optional).toBe(true);
+    expect(o.items.find((i) => i.key === 'fnrh')).toMatchObject({
+      optional: true,
+      done: false,
+      href: `/${h.slug}/configuracoes/fnrh`,
+    });
     expect(o.storefrontUrl).toMatch(new RegExp(`/reservar/${h.slug}$`));
   });
 
@@ -154,6 +160,24 @@ describe('Primeiros passos', () => {
     expect(o.requiredDone).toBe(1); // só "quartos"
     // A limpeza padrão dos testes não conhece ical_feed: remove o feed aqui.
     await owner.query(`delete from ical_feed where tenant_id = $1`, [h.tenantId]);
+  });
+
+  it('ficha do governo: opcional, feita com a conexão CONNECTED, não conta no "N de 4"', async () => {
+    const h = await hotel('fnrh');
+    await owner.query(
+      `insert into fnrh_connection (tenant_id, user_enc, key_enc, requester_cpf_enc,
+         requester_cpf_last4, status, connected_by_user_id, updated_at)
+       values ($1, 'v1.x', 'v1.x', 'v1.x', '8909', 'NEEDS_RECONNECT', 'u', now())`,
+      [h.tenantId],
+    );
+    expect((await itemDone(h.ownerHeaders, h.slug)).fnrh).toBe(false);
+    await owner.query(`update fnrh_connection set status = 'CONNECTED' where tenant_id = $1`, [
+      h.tenantId,
+    ]);
+    const o = await getOnboarding(h.ownerHeaders, h.slug);
+    expect(o.items.find((i) => i.key === 'fnrh')?.done).toBe(true);
+    expect(o.requiredDone).toBe(0);
+    expect(o.requiredTotal).toBe(4);
   });
 
   it('com os 4 obrigatórios feitos, some', async () => {

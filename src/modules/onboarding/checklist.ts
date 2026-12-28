@@ -1,13 +1,14 @@
 /**
- * "Primeiros passos" do hotel novo (Fase 6A, D6): quatro itens obrigatórios e um opcional,
- * todos derivados dos dados reais do hotel. Só o Dono e o Gerente veem o cartão.
+ * "Primeiros passos" do hotel novo (Fase 6A, D6): quatro itens obrigatórios e dois opcionais
+ * (calendários e a ficha do governo, Fase 5B §5.3.4), todos derivados dos dados reais do hotel.
+ * Só o Dono e o Gerente veem o cartão.
  */
 import { getEnv } from '@/env';
 import { can } from '@/server/auth/permissions';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant } from '@/server/db/tenant';
 
-export type OnboardingKey = 'contact' | 'rooms' | 'payments' | 'storefront' | 'calendars';
+export type OnboardingKey = 'contact' | 'rooms' | 'payments' | 'storefront' | 'calendars' | 'fnrh';
 
 export interface OnboardingItem {
   key: OnboardingKey;
@@ -29,7 +30,7 @@ export async function getOnboarding(headers: Headers, tenantSlug: string): Promi
   const { tenantId, role } = await requireMembership(headers, tenantSlug);
 
   const data = await withTenant(tenantId, async (tx) => {
-    const [settings, subscription, mp, roomWithPrice, feeds] = await Promise.all([
+    const [settings, subscription, mp, roomWithPrice, feeds, fnrh] = await Promise.all([
       tx.tenantSettings.findUnique({
         where: { tenantId },
         select: {
@@ -44,8 +45,9 @@ export async function getOnboarding(headers: Headers, tenantSlug: string): Promi
       // Tipo com preço base > 0 e ao menos um quarto ativo dele.
       tx.room.count({ where: { tenantId, active: true, roomType: { basePrice: { gt: 0 } } } }),
       tx.icalFeed.count({ where: { tenantId } }),
+      tx.fnrhConnection.count({ where: { tenantId, status: 'CONNECTED' } }),
     ]);
-    return { settings, subscription, mp, roomWithPrice, feeds };
+    return { settings, subscription, mp, roomWithPrice, feeds, fnrh };
   });
 
   const { settings } = data;
@@ -71,6 +73,12 @@ export async function getOnboarding(headers: Headers, tenantSlug: string): Promi
       href: `${base}/configuracoes`,
     },
     { key: 'calendars', done: data.feeds > 0, optional: true, href: `${base}/quartos` },
+    {
+      key: 'fnrh',
+      done: data.fnrh > 0,
+      optional: true,
+      href: `${base}/configuracoes/fnrh`,
+    },
   ];
   const requiredDone = items.filter((i) => !i.optional && i.done).length;
   const dismissed = data.subscription?.onboardingDismissedAt != null;

@@ -3,6 +3,7 @@ import {
   CalendarDays,
   ChartColumn,
   CreditCard,
+  FileCheck,
   KeyRound,
   LayoutGrid,
   Landmark,
@@ -102,6 +103,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: 'Mensagens',
     segment: 'configuracoes/mensagens',
     icon: MessageSquareText,
+    action: 'settings.manage',
+    available: true,
+  },
+  {
+    // Conexão com a FNRH Digital: envio da ficha ao governo (Fase 5B §5.3.1).
+    key: 'fnrh',
+    label: 'Ficha do governo',
+    segment: 'configuracoes/fnrh',
+    icon: FileCheck,
     action: 'settings.manage',
     available: true,
   },

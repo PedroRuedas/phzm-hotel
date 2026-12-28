@@ -130,6 +130,8 @@ export interface SettingsActionOptions {
   fieldMessages?: Record<string, string>;
   /** Campo que recebe o erro de nome/data duplicada. */
   duplicateField?: string;
+  /** Erros do módulo que já trazem a mensagem final: devolva o texto, ou `null` para seguir. */
+  knownError?: (error: unknown) => string | null;
 }
 
 function fromZod(error: ZodError, opts: SettingsActionOptions): Record<string, string> {
@@ -144,6 +146,8 @@ function fromZod(error: ZodError, opts: SettingsActionOptions): Record<string, s
 }
 
 function translate(error: unknown, opts: SettingsActionOptions, at: number): ActionFailure {
+  const known = opts.knownError?.(error);
+  if (known) return { ok: false, at, error: known };
   if (error instanceof FormInputError) {
     return { ok: false, at, error: CHECK_FIELDS, fieldErrors: error.fieldErrors };
   }

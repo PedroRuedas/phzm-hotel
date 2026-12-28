@@ -97,6 +97,13 @@ const MODULES = {
     permission: 'settings.manage',
     denied: NO_SETTINGS,
   },
+  'configuracoes/fnrh': {
+    load: () => import('@/app/(app)/[tenantSlug]/configuracoes/fnrh/actions'),
+    shape: 'result',
+    role: 'front_desk',
+    permission: 'settings.manage',
+    denied: NO_SETTINGS,
+  },
   'configuracoes/pagamentos': {
     load: () => import('@/app/(app)/[tenantSlug]/configuracoes/pagamentos/actions'),
     shape: 'result',

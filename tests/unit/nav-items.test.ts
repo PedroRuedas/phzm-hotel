@@ -17,6 +17,7 @@ describe('bottomBarFor', () => {
       'configuracoes',
       'pagamentos',
       'mensagens',
+      'fnrh',
       'assinatura',
     ]);
     expect(more.filter((i) => !i.available)).toEqual([]);
@@ -57,6 +58,19 @@ describe('Mensagens', () => {
     for (const role of ['front_desk', 'housekeeping'] as const) {
       const { bar, more } = bottomBarFor(role);
       expect(keys([...bar, ...more])).not.toContain('mensagens');
+    }
+  });
+});
+
+describe('Ficha do governo', () => {
+  it('dono e gerente veem; recepção e limpeza não', () => {
+    for (const role of ['owner', 'manager'] as const) {
+      const { bar, more } = bottomBarFor(role);
+      expect(keys([...bar, ...more])).toContain('fnrh');
+    }
+    for (const role of ['front_desk', 'housekeeping'] as const) {
+      const { bar, more } = bottomBarFor(role);
+      expect(keys([...bar, ...more])).not.toContain('fnrh');
     }
   });
 });

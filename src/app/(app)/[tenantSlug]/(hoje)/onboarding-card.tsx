@@ -16,6 +16,10 @@ const LABEL: Record<OnboardingKey, { title: string; hint: string }> = {
   payments: { title: 'Recebimento', hint: 'Conecte o Mercado Pago ou cadastre a chave Pix.' },
   storefront: { title: 'Vitrine ligada', hint: 'Deixe a reserva direta aberta ao público.' },
   calendars: { title: 'Calendários', hint: 'Opcional: importe os do Booking ou Airbnb.' },
+  fnrh: {
+    title: 'Conectar a ficha do governo',
+    hint: 'Opcional: a ficha do hóspede vai sozinha à FNRH no check-in.',
+  },
 };
 
 export function OnboardingCard({
