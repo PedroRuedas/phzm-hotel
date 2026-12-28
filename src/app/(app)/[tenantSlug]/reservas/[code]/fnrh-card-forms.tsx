@@ -94,7 +94,7 @@ export function CancelFnrhForm({
           name="reason"
           maxLength={200}
           required
-          description="Fica registrado na reserva. De 3 a 200 caracteres."
+          description="De 3 a 200 caracteres."
           error={fieldErrors.reason}
         />
         <SubmitButton

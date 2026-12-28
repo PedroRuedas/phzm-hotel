@@ -156,7 +156,8 @@ export async function resubmitFnrh(
 
 /**
  * "Não enviar": a linha ainda não enviada vira `CANCELLED`. No `REGISTER`, o `reconcileFnrh`
- * (regra 6) cancela junto o que não foi enviado da reserva. O motivo não é gravado no audit.
+ * (regra 6) cancela junto o que não foi enviado da reserva. O motivo é pedido e validado, mas
+ * não é gravado: nem na linha (a 5B tem migração única) nem no audit (texto livre). Spec §5.3.4.
  */
 export async function cancelFnrhSubmission(
   headers: Headers,
@@ -222,9 +223,18 @@ export async function excludeFnrhGuest(
     if (row.isPrimary || !row.linkId) {
       throw new InvalidTransitionError(status, null, FNRH_PRIMARY_ALWAYS);
     }
-    // Em voo (`PROCESSING`) conta como enviado: o job pode estar incluindo agora.
+    // Em voo (`PROCESSING`) conta como enviado: o job pode estar incluindo agora. O `REGISTER`
+    // não tem `guest_id` (leva todos os hóspedes): em `PROCESSING`, o corpo já foi montado com
+    // este acompanhante e o job vai gravar o `fnrh_hospede_id` dele quando voltar.
     const inFlight = await tx.fnrhSubmission.count({
-      where: { tenantId, reservationId, guestId, status: { in: ['SENT', 'PROCESSING'] } },
+      where: {
+        tenantId,
+        reservationId,
+        OR: [
+          { guestId, status: { in: ['SENT', 'PROCESSING'] } },
+          { operation: 'REGISTER', status: 'PROCESSING' },
+        ],
+      },
     });
     if (row.fnrhHospedeId || inFlight > 0) {
       throw new InvalidTransitionError(status, null, FNRH_GUEST_ALREADY_SENT);

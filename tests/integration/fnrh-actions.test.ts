@@ -15,6 +15,7 @@ import {
 import { fnrhAlerts, fnrhErrorText, reservationFnrh } from '@/modules/fnrh/view';
 import { addCompanion } from '@/modules/guests/companions';
 import { getFicha, saveFicha } from '@/modules/guests/ficha';
+import { issuePrecheckinLink, submitPrecheckin } from '@/modules/guests/precheckin';
 import { createRoomType } from '@/modules/inventory/inventory';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { checkIn } from '@/modules/reservations/lifecycle';
@@ -118,6 +119,22 @@ const full = {
   travelReason: 'LAZER_FERIAS',
   transportMode: 'AVIAO',
 };
+
+const CPF_ANA = '111.444.777-35';
+
+/** Ficha completa da acompanhante (contato e dados da reserva vêm do principal). */
+const ana = {
+  ...full,
+  name: 'Ana Pereira',
+  email: 'ana.pereira@example.com',
+  phone: '',
+  gender: 'MULHER',
+  birthDate: '1987-07-02',
+  cpf: CPF_ANA,
+};
+
+const tokenOf = (url: string) => /\/pre-checkin\/([^/?#]+)$/.exec(url)![1]!;
+const ip = () => `10.79.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
 
 /** Reserva para 2 adultos com a ficha do principal completa e o check-in feito. */
 async function checkedIn(h: Hotel, { ficha = true } = {}) {
@@ -337,6 +354,37 @@ describe('ações do cartão FNRH', () => {
       ['Ana', true, 'Não vai ao governo'],
     ]);
   });
+
+  it('com o REGISTER em voo (PROCESSING), o acompanhante não pode ser excluído', async () => {
+    const h = await hotel('emvoo');
+    const r = await checkedIn(h);
+    const { guestId } = await addCompanion(h.desk, h.slug, {
+      reservationId: r.reservationId,
+      data: { name: 'Ana Pereira' },
+    });
+    const reg = await registerOf(r.reservationId);
+    // O job já montou o corpo com a Ana e está chamando o governo.
+    await owner.query(`update fnrh_submission set status = 'PROCESSING' where id = $1`, [reg.id]);
+
+    const view = await reservationFnrh(h.desk, h.slug, r.reservationId);
+    expect(view.guests.map((g) => [g.firstName, g.canExclude])).toEqual([
+      ['Carlos', false],
+      ['Ana', false],
+    ]);
+    await expect(
+      excludeFnrhGuest(h.desk, h.slug, {
+        reservationId: r.reservationId,
+        guestId,
+        reason: 'Criança de colo sem documento',
+      }),
+    ).rejects.toThrow('Este hóspede já foi enviado ao governo.');
+    const { rows } = await owner.query<{ fnrh_excluded_at: Date | null }>(
+      'select fnrh_excluded_at from reservation_guest where reservation_id = $1 and guest_id = $2',
+      [r.reservationId, guestId],
+    );
+    expect(rows[0]!.fnrh_excluded_at).toBeNull();
+    expect(await audits(h.tenantId, 'fnrh.guest_excluded')).toEqual([]);
+  });
 });
 
 describe('telas FNRH', () => {
@@ -411,5 +459,55 @@ describe('telas FNRH', () => {
     expect(changed.guests[0]!.statusText).toBe(
       'Enviada. Mudanças depois do envio não vão ao governo.',
     );
+  });
+
+  it('pré-check-in depois do REGISTER enviado que muda só a acompanhante: só ela tem o aviso', async () => {
+    const h = await hotel('mudoupre');
+    const r = await checkedIn(h);
+    const { guestId: anaId } = await addCompanion(h.desk, h.slug, {
+      reservationId: r.reservationId,
+      data: { name: ana.name, cpf: CPF_ANA },
+    });
+    await owner.query(
+      `update fnrh_submission set status = 'SENT', sent_at = clock_timestamp()
+        where reservation_id = $1`,
+      [r.reservationId],
+    );
+    await owner.query(
+      `update reservation_guest set fnrh_hospede_id = 'h-' || position
+        where reservation_id = $1`,
+      [r.reservationId],
+    );
+    const sent = await reservationFnrh(h.desk, h.slug, r.reservationId);
+    expect(sent.guests.map((g) => g.statusText)).toEqual(['Enviada', 'Enviada']);
+
+    // O pré-check-in continua aberto com a reserva hospedada: a Ana completa a ficha dela e o
+    // principal manda a mesma que já estava gravada.
+    const link = await issuePrecheckinLink(
+      h.desk,
+      h.slug,
+      { reservationId: r.reservationId },
+      CHECK_IN_AT,
+    );
+    const result = await submitPrecheckin(
+      tokenOf(link.url),
+      {
+        consent: true,
+        guests: [
+          { slot: 0, data: full },
+          { slot: 1, data: ana },
+        ],
+      },
+      ip(),
+      CHECK_IN_AT,
+    );
+    expect(result.fields).toEqual([]);
+    expect(result.guests[1]).toMatchObject({ guestId: anaId, created: false });
+
+    const changed = await reservationFnrh(h.desk, h.slug, r.reservationId);
+    expect(changed.guests.map((g) => [g.firstName, g.statusText])).toEqual([
+      ['Carlos', 'Enviada'],
+      ['Ana', 'Enviada. Mudanças depois do envio não vão ao governo.'],
+    ]);
   });
 });

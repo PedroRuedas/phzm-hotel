@@ -588,7 +588,9 @@ Tabela `guest_document` (campos em §6). Pontos de comportamento:
   "Reenviar" (para `FAILED`), "Não enviar" (cancelar a linha, `reservations.write`, com motivo) e
   "Não enviar este hóspede ao governo" (por acompanhante, `reservations.write`, com motivo). Sem
   conexão: "Conecte a FNRH em Configurações para enviar sozinho" (link só para quem tem
-  `settings.manage`).
+  `settings.manage`). O motivo do "Não enviar" é pedido (3 a 200 caracteres) e não é gravado: a
+  5B tem migração única e o audit não guarda texto livre. O do hóspede excluído fica em
+  `reservation_guest.fnrh_excluded_reason`.
 - **Hoje** (`calendar-alerts.tsx`, sob `can(role, 'reservations.write')`): bloco "Fichas do
   governo" com contagem de `BLOCKED` e `FAILED` e a lista das reservas (link para a ficha de
   cada uma), aviso quando a conexão está `NEEDS_RECONNECT`, e aviso das pendências que a retenção

@@ -141,12 +141,50 @@ function rowText(row: Row, ready: boolean, blockReason: string | null): string {
   }
 }
 
-/** Gravações que mudam a ficha (o governo não recebe mudanças depois do envio, §5.3.3). */
+/**
+ * Gravações que mudam o que vai no corpo do envio (o governo não recebe mudanças depois do envio,
+ * §5.3.3): a ficha e os dados sensíveis (raça e deficiência).
+ */
 const FICHA_CHANGES = [
   'guest.ficha_updated',
+  'guest.sensitive_updated',
   'guest.precheckin_submitted',
   'guest.fnrh_precheckin_imported',
 ] as const;
+
+const PRECHECKIN_SUBMITTED = 'guest.precheckin_submitted';
+
+function changedFields(fields: unknown): boolean {
+  return Array.isArray(fields) && fields.length > 0;
+}
+
+/**
+ * Os hóspedes que uma gravação de `FICHA_CHANGES` mudou de fato. O `guest.precheckin_submitted`
+ * fica sempre no principal (`entityId`), com os campos de cada hóspede em `guests[].fields`: só
+ * conta quem tem campo mudado. Nos outros, o `entityId`, a menos que `fields` venha vazio (o
+ * `guest.sensitive_updated` do balcão grava mesmo sem mudança).
+ */
+function guestsChangedBy(change: {
+  action: string;
+  entityId: string | null;
+  metadata: unknown;
+}): string[] {
+  const meta = (change.metadata ?? {}) as Record<string, unknown>;
+  if (change.action === PRECHECKIN_SUBMITTED) {
+    if (!Array.isArray(meta.guests)) {
+      return change.entityId && changedFields(meta.fields) ? [change.entityId] : [];
+    }
+    return (meta.guests as unknown[]).flatMap((g) => {
+      const entry = (g ?? {}) as Record<string, unknown>;
+      return typeof entry.guestId === 'string' && changedFields(entry.fields)
+        ? [entry.guestId]
+        : [];
+    });
+  }
+  if (!change.entityId) return [];
+  if (Array.isArray(meta.fields) && meta.fields.length === 0) return [];
+  return [change.entityId];
+}
 
 const UNSENT: ReadonlySet<FnrhSubmissionStatus> = new Set(['PENDING', 'BLOCKED', 'FAILED']);
 const LIVE: ReadonlySet<ReservationStatus> = new Set(['CHECKED_IN', 'CHECKED_OUT']);
@@ -273,19 +311,23 @@ export async function reservationFnrh(
     const changedAfter = new Set<string>();
     if (inclusion.size > 0) {
       const since = new Date(Math.min(...[...inclusion.values()].map((d) => d.getTime())));
+      // O pré-check-in grava no principal o que mudou de todos: a busca vai pelos hóspedes da
+      // reserva e quem mudou sai do `metadata` (só nomes de campos, nunca valores).
       const changes = await tx.auditLog.findMany({
         where: {
           tenantId,
           entity: 'guest',
-          entityId: { in: [...inclusion.keys()] },
+          entityId: { in: links.map((l) => l.guestId) },
           action: { in: [...FICHA_CHANGES] },
           createdAt: { gt: since },
         },
-        select: { entityId: true, createdAt: true },
+        select: { action: true, entityId: true, metadata: true, createdAt: true },
       });
       for (const c of changes) {
-        const at = c.entityId ? inclusion.get(c.entityId) : undefined;
-        if (at && c.createdAt > at) changedAfter.add(c.entityId!);
+        for (const guestId of guestsChangedBy(c)) {
+          const at = inclusion.get(guestId);
+          if (at && c.createdAt > at) changedAfter.add(guestId);
+        }
       }
     }
 
@@ -313,7 +355,9 @@ export async function reservationFnrh(
         statusText = control ? rowText(control, guestReady, blockReason) : FNRH_NOT_YET_TEXT;
       }
       const pendingOwn = [add, out].find((r) => r && UNSENT.has(r.status)) ?? null;
-      const inFlight = add?.status === 'PROCESSING' || add?.status === 'SENT';
+      // O `REGISTER` em `PROCESSING` já leva este hóspede no corpo montado pelo job.
+      const inFlight =
+        add?.status === 'PROCESSING' || add?.status === 'SENT' || register?.status === 'PROCESSING';
       return {
         guestId: l.guestId,
         firstName: firstNameOf(names.get(l.guestId) ?? ''),
