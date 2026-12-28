@@ -600,6 +600,8 @@ describe('anonymizeGuests', () => {
       reservations: 2,
       preCheckins: 1,
       documents: 0,
+      // A confirmação por e-mail que a reserva de balcão enfileirou.
+      messages: 1,
       reason: 'MANUAL',
     });
     expectNoPersonalData(audit);
@@ -972,5 +974,121 @@ describe('LGPD com documentos, dados sensíveis e acompanhantes (Fase 5B)', () =
       status: 'CHECKED_OUT',
       activeCodes: [other.code],
     });
+  });
+  it('mensagens: o export traz aviso, canal, status, datas e toLast4 (sem telefone); anonimizar limpa e cancela a fila', async () => {
+    const h = await hotel('msgs');
+    const r = await fullReservation(h);
+    const optInAt = new Date('2034-02-01T12:00:00.000Z');
+    const optOutAt = new Date('2034-02-20T12:00:00.000Z');
+    await owner.query(
+      `update guest set whatsapp_opt_in_at = $2, whatsapp_opt_in_version = '2026-12-22',
+              whatsapp_opt_in_source = 'DESK', whatsapp_opt_out_at = $3
+        where id = $1`,
+      [r.guestId, optInAt, optOutAt],
+    );
+    // Só as linhas deste teste (a reserva de balcão já enfileirou a confirmação por e-mail).
+    await owner.query('delete from message_log where reservation_id = $1', [r.reservationId]);
+    const lookup = 'l'.repeat(64);
+    const LATER = new Date(NOW.getTime() + 1000);
+    const insert = async (
+      status: string,
+      template: string,
+      extra: { createdAt?: Date; sentAt?: Date } = {},
+    ) => {
+      const { rows } = await owner.query<{ id: string }>(
+        `insert into message_log
+           (id, tenant_id, reservation_id, guest_id, channel, template, status, idempotency_key,
+            params_enc, to_lookup, to_last4, created_at, sent_at)
+         values (gen_random_uuid(), $1, $2, $3, 'WHATSAPP', $4, $5::message_status,
+                 gen_random_uuid()::text, 'selado', $6, '4321', $7, $8)
+         returning id`,
+        [
+          h.tenantId,
+          r.reservationId,
+          r.guestId,
+          template,
+          status,
+          lookup,
+          extra.createdAt ?? NOW,
+          extra.sentAt ?? null,
+        ],
+      );
+      return rows[0]!.id;
+    };
+    const sent = await insert('SENT', 'reserva_confirmada', { sentAt: NOW });
+    const queued = await insert('QUEUED', 'lembrete_checkin', { createdAt: LATER });
+
+    const out = await exportGuests(h.headers, h.slug, [r.guestId], NOW);
+    const g = out.guests[0]!;
+    expect(g.consent.whatsapp).toEqual({
+      optInAt: optInAt.toISOString(),
+      optInVersion: '2026-12-22',
+      optInSource: 'DESK',
+      optOutAt: optOutAt.toISOString(),
+    });
+    expect(g.messages).toEqual([
+      {
+        template: 'reserva_confirmada',
+        channel: 'WHATSAPP',
+        status: 'SENT',
+        createdAt: NOW.toISOString(),
+        sentAt: NOW.toISOString(),
+        deliveredAt: null,
+        readAt: null,
+        toLast4: '4321',
+      },
+      {
+        template: 'lembrete_checkin',
+        channel: 'WHATSAPP',
+        status: 'QUEUED',
+        createdAt: LATER.toISOString(),
+        sentAt: null,
+        deliveredAt: null,
+        readAt: null,
+        toLast4: '4321',
+      },
+    ]);
+    const messagesText = JSON.stringify(g.messages);
+    expect(messagesText).not.toContain(PHONE);
+    expect(messagesText).not.toContain('987654321');
+    expect(messagesText).not.toContain(lookup);
+    expect(messagesText).not.toContain('selado');
+
+    await anonymizeGuests(
+      h.headers,
+      h.slug,
+      { reservationId: r.reservationId, guestIds: [], confirmName: 'Ana Lima' },
+      NOW,
+    );
+    const { rows } = await owner.query<{
+      id: string;
+      status: string;
+      params_enc: string | null;
+      to_lookup: string | null;
+      to_last4: string | null;
+      last_error: string | null;
+    }>(
+      `select id, status::text, params_enc, to_lookup, to_last4, last_error
+         from message_log where id = any($1::uuid[])`,
+      [[sent, queued]],
+    );
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    expect(byId.get(sent)).toMatchObject({
+      status: 'SENT',
+      params_enc: null,
+      to_lookup: null,
+      to_last4: null,
+    });
+    expect(byId.get(queued)).toMatchObject({
+      status: 'CANCELLED',
+      params_enc: null,
+      to_lookup: null,
+      to_last4: null,
+      last_error: 'ANONYMIZED',
+    });
+    const audit = await auditOf(h.tenantId, 'guest.anonymized');
+    expect(audit[0]!.metadata).toMatchObject({ messages: 2 });
+    const guest = await guestRow(r.guestId);
+    expect(guest.whatsapp_opt_out_at).toBeNull();
   });
 });

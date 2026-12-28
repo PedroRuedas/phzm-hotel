@@ -9,6 +9,7 @@ import { formatPhone } from '@/lib/phone';
 import { formatBRL } from '@/lib/money';
 import { LOCAL_LABELS } from '@/modules/guests/fnrh-domains';
 import { exportReservationGuests, type GuestExport } from '@/modules/guests/lgpd';
+import { MESSAGE_STATUS_TEXT, messageLabel } from '@/modules/messages/view';
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@/server/auth/errors';
 
 import { STATUS, shortDate } from '../../../../mapa/labels';
@@ -75,7 +76,8 @@ function fileSize(bytes: number): string {
 
 /**
  * Versão para imprimir dos dados do hóspede (mesmo conteúdo do JSON, Fase 5B §5.6: dados
- * pessoais, consentimentos, dados opcionais, registro das fotos de documento e reservas), só
+ * pessoais, consentimentos, dados opcionais, registro das fotos de documento, avisos enviados e
+ * reservas), só
  * com `guests.export_delete`. O PDF sai pelo "Imprimir → Salvar como PDF" do navegador; na
  * impressão só esta folha aparece (sem a navegação do painel). Abrir a página audita
  * `guest.exported` (formato `print`) e, por hóspede com dados opcionais, `guest.sensitive_viewed`
@@ -186,6 +188,16 @@ export default async function GuestDataPrintPage({
                     : null
                 }
               />
+              <Item
+                label="Avisos pelo WhatsApp"
+                value={
+                  g.consent.whatsapp.optInAt
+                    ? `Autorizou em ${at(g.consent.whatsapp.optInAt)}${g.consent.whatsapp.optInVersion ? ` (versão ${g.consent.whatsapp.optInVersion})` : ''}${g.consent.whatsapp.optOutAt ? `; pediu para parar em ${at(g.consent.whatsapp.optOutAt)}` : ''}`
+                    : g.consent.whatsapp.optOutAt
+                      ? `Pediu para parar em ${at(g.consent.whatsapp.optOutAt)}`
+                      : null
+                }
+              />
             </dl>
             {g.consent.precheckins.length > 0 ? (
               <ul className="flex flex-col gap-1 text-sm">
@@ -246,6 +258,24 @@ export default async function GuestDataPrintPage({
                           · SHA-256 <span className="font-mono text-xs break-all">{d.sha256}</span>
                         </>
                       ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {g.messages.length > 0 ? (
+              <div className="flex flex-col gap-2 break-inside-avoid">
+                <h3 className="text-base font-semibold">Avisos enviados</h3>
+                <ul className="flex flex-col gap-1 text-sm">
+                  {g.messages.map((m, j) => (
+                    <li key={j} className="break-words">
+                      {messageLabel(m.template)}, {m.channel === 'WHATSAPP' ? 'WhatsApp' : 'e-mail'}
+                      {m.toLast4 ? ` (final ${m.toLast4})` : ''}: {MESSAGE_STATUS_TEXT[m.status]},
+                      criado em {at(m.createdAt)}
+                      {m.sentAt ? `, enviado em ${at(m.sentAt)}` : ''}
+                      {m.deliveredAt ? `, entregue em ${at(m.deliveredAt)}` : ''}
+                      {m.readAt ? `, lido em ${at(m.readAt)}` : ''}
                     </li>
                   ))}
                 </ul>

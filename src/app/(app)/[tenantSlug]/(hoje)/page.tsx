@@ -16,6 +16,7 @@ import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 import { TrialBadge } from '../_shell/trial-badge';
 
 import { CalendarAlerts } from './calendar-alerts';
+import { MessageAlerts } from './message-alerts';
 import { OnboardingCard } from './onboarding-card';
 
 export async function generateMetadata({ params }: PageProps<'/[tenantSlug]'>): Promise<Metadata> {
@@ -107,7 +108,10 @@ export default async function TodayPage({ params }: PageProps<'/[tenantSlug]'>) 
       </section>
 
       {can(ctx.role, 'reservations.write') ? (
-        <CalendarAlerts tenantSlug={tenantSlug} timezone={ctx.tenant.timezone} />
+        <>
+          <CalendarAlerts tenantSlug={tenantSlug} timezone={ctx.tenant.timezone} />
+          <MessageAlerts tenantSlug={tenantSlug} timezone={ctx.tenant.timezone} />
+        </>
       ) : null}
 
       <section

@@ -9,13 +9,16 @@
  *   lista para uma coisa: todo id precisa ser hóspede deste hotel.
  * - Exportar devolve os dados pessoais decifrados, reservas (como principal ou acompanhante),
  *   estadias, consumos (sem os estornados), pagamentos sem nada do provedor (id, QR, conta),
- *   dados sensíveis com o consentimento (auditados como `guest.sensitive_viewed`) e as fotos
- *   de documento só como metadados. Audita `guest.exported`.
+ *   dados sensíveis com o consentimento (auditados como `guest.sensitive_viewed`), as fotos
+ *   de documento só como metadados, os avisos enviados (aviso, canal, status, datas e os quatro
+ *   últimos dígitos, nunca o telefone nem os parâmetros) e as datas da autorização e da saída
+ *   do WhatsApp. Audita `guest.exported`.
  * - Anonimizar é tudo ou nada, numa transação: se alguma reserva de um hóspede marcado
  *   (principal ou acompanhante) está `PENDING`, `CONFIRMED` ou `CHECKED_IN`, recusa e nada
  *   muda. Limpa os campos pessoais e da FNRH, troca o nome por "Hóspede anonimizado", grava
- *   `anonymizedAt`, apaga os dados sensíveis e os pré-check-ins e marca as fotos para o
- *   expurgo. Reservas, valores, pagamentos e auditoria ficam.
+ *   `anonymizedAt`, apaga os dados sensíveis e os pré-check-ins, marca as fotos para o
+ *   expurgo e, nos avisos do hóspede, apaga parâmetros, hash e final do telefone e cancela os da
+ *   fila. Reservas, valores, pagamentos e auditoria ficam.
  * - A auditoria leva só contagens, nunca o dado.
  */
 import { z } from 'zod';
@@ -24,7 +27,7 @@ import { fromDbDate, type LocalDate } from '@/lib/dates';
 import { normalizeBrPhone } from '@/lib/phone';
 import { recordAudit } from '@/modules/audit/audit';
 import { InvalidTransitionError, lockReservation, mapped } from '@/modules/reservations/shared';
-import type { ReservationStatus } from '@/generated/prisma/enums';
+import type { MessageChannel, MessageStatus, ReservationStatus } from '@/generated/prisma/enums';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
@@ -252,6 +255,13 @@ export interface GuestExport {
         version: string | null;
         submittedAt: string | null;
       }[];
+      /** Autorização de avisos pelo WhatsApp e a saída pela ficha (Fase 5B §5.5.2). */
+      whatsapp: {
+        optInAt: string | null;
+        optInVersion: string | null;
+        optInSource: string | null;
+        optOutAt: string | null;
+      };
     };
     /** Raça e deficiência decifradas, com o consentimento (null: nada informado). */
     sensitive: {
@@ -262,6 +272,20 @@ export interface GuestExport {
       consentAt: string;
       consentedBy: SensitiveConsentBy;
     } | null;
+    /**
+     * Avisos ao hóspede (Fase 5B §5.6): só o registro, com os quatro últimos dígitos do número;
+     * nunca o telefone, o hash de busca nem os parâmetros do template.
+     */
+    messages: {
+      template: string;
+      channel: MessageChannel;
+      status: MessageStatus;
+      createdAt: string;
+      sentAt: string | null;
+      deliveredAt: string | null;
+      readAt: string | null;
+      toLast4: string | null;
+    }[];
     /** Fotos de documento só como registro: nunca o arquivo nem a chave do storage. */
     documents: {
       kind: string;
@@ -354,6 +378,10 @@ async function buildExport(
       anonymizedAt: true,
       consentVersion: true,
       consentAt: true,
+      whatsappOptInAt: true,
+      whatsappOptInVersion: true,
+      whatsappOptInSource: true,
+      whatsappOptOutAt: true,
     },
   });
   if (guests.length !== ids.length) throw new NotFoundError();
@@ -428,6 +456,22 @@ async function buildExport(
     },
   });
 
+  const messages = await tx.messageLog.findMany({
+    where: { tenantId, guestId: { in: [...ids] } },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: {
+      guestId: true,
+      template: true,
+      channel: true,
+      status: true,
+      createdAt: true,
+      sentAt: true,
+      deliveredAt: true,
+      readAt: true,
+      toLast4: true,
+    },
+  });
+
   // Dados sensíveis: cada leitura fica auditada como no "Mostrar" da ficha (§5.6).
   const sensitive = new Map<string, GuestExport['guests'][number]['sensitive']>();
   for (const g of guests) {
@@ -498,8 +542,26 @@ async function buildExport(
               submittedAt: iso(p.submittedAt),
             })),
           ),
+          whatsapp: {
+            optInAt: iso(g.whatsappOptInAt),
+            optInVersion: g.whatsappOptInVersion,
+            optInSource: g.whatsappOptInSource,
+            optOutAt: iso(g.whatsappOptOutAt),
+          },
         },
         sensitive: sensitive.get(g.id) ?? null,
+        messages: messages
+          .filter((m) => m.guestId === g.id)
+          .map((m) => ({
+            template: m.template,
+            channel: m.channel,
+            status: m.status,
+            createdAt: m.createdAt.toISOString(),
+            sentAt: iso(m.sentAt),
+            deliveredAt: iso(m.deliveredAt),
+            readAt: iso(m.readAt),
+            toLast4: m.toLast4,
+          })),
         documents: documents
           .filter((d) => d.guestId === g.id)
           .map((d) => ({
@@ -673,6 +735,7 @@ export async function clearGuestPersonalData(
       whatsappOptInAt: null,
       whatsappOptInVersion: null,
       whatsappOptInSource: null,
+      whatsappOptOutAt: null,
       name: ANONYMIZED_NAME,
       anonymizedAt: now,
     },
@@ -705,7 +768,9 @@ export interface AnonymizeCoreOptions {
  * acompanhante (`guestReservationLinks`). Para cada hóspede: limpa os dados pessoais, apaga os
  * dados sensíveis e marca as fotos de documento `ANONYMIZED` (o `documents.purge` apaga os
  * arquivos). Também marca as fotos soltas do pré-check-in das reservas afetadas (sem hóspede,
- * antes de o `pre_checkin` ser apagado: a FK vira null). Audita `guest.anonymized` só com
+ * antes de o `pre_checkin` ser apagado: a FK vira null). Nos avisos do hóspede, cancela os da
+ * fila (`last_error = 'ANONYMIZED'`) e apaga parâmetros, `to_lookup` e `to_last4` de todos (a
+ * linha fica, sem dado pessoal, como registro do envio). Audita `guest.anonymized` só com
  * contagens e o motivo.
  */
 export async function anonymizeGuestsCore(
@@ -733,6 +798,15 @@ export async function anonymizeGuestsCore(
     },
     data: { deletedAt: opts.now, deleteReason: 'ANONYMIZED' },
   });
+  // Avisos do hóspede: os da fila não saem mais; todos perdem parâmetros e o rastro do número.
+  await tx.messageLog.updateMany({
+    where: { tenantId, guestId: { in: ids }, status: 'QUEUED' },
+    data: { status: 'CANCELLED', lastError: 'ANONYMIZED' },
+  });
+  const messages = await tx.messageLog.updateMany({
+    where: { tenantId, guestId: { in: ids } },
+    data: { paramsEnc: null, toLookup: null, toLast4: null },
+  });
   await tx.reservation.updateMany({
     where: { tenantId, id: { in: reservationIds } },
     // Observações da reserva podem ter dado pessoal; o link público da reserva deixa de valer.
@@ -751,6 +825,7 @@ export async function anonymizeGuestsCore(
       reservations: reservationIds.length,
       preCheckins: preCheckins.count,
       documents: documents.count,
+      messages: messages.count,
       reason: opts.reason,
     },
   });
