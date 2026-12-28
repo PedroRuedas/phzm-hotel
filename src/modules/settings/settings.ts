@@ -254,3 +254,137 @@ export async function updatePrivacySettings(
     });
   });
 }
+
+/** Mensagens (Fase 5B §5.5.3, §5.5.7, §5.5.8): lembrete de chegada e avaliação pós-estadia. */
+export interface MessageSettingsView {
+  reminderEnabled: boolean;
+  /** Dias antes da entrada em que o lembrete sai (1 a 7). */
+  reminderDaysBefore: number;
+  /** Vai na variável `instrucoes` do lembrete; vazio vira "Até breve!" no template. */
+  arrivalInstructions: string | null;
+  reviewEnabled: boolean;
+  /** Para onde `/avaliar/<hotel>` leva o hóspede (Google, TripAdvisor...). */
+  reviewUrl: string | null;
+}
+
+export const MESSAGE_SETTINGS_DEFAULTS: MessageSettingsView = {
+  reminderEnabled: true,
+  reminderDaysBefore: 2,
+  arrivalInstructions: null,
+  reviewEnabled: false,
+  reviewUrl: null,
+};
+
+export const MAX_ARRIVAL_INSTRUCTIONS = 300;
+export const MAX_REVIEW_URL = 500;
+
+/** A Meta recusa quebra de linha numa variável de template (§5.5.3). */
+const NO_LINE_BREAK = /^[^\r\n]*$/;
+
+const messagePatch = z
+  .object({
+    reminderEnabled: z.boolean(),
+    reminderDaysBefore: z.number().int().min(1).max(7),
+    arrivalInstructions: z
+      .string()
+      .regex(NO_LINE_BREAK)
+      .trim()
+      .max(MAX_ARRIVAL_INSTRUCTIONS)
+      .transform((v) => v || null)
+      .nullable(),
+    reviewEnabled: z.boolean(),
+    reviewUrl: z
+      .url({ protocol: /^https$/ })
+      .max(MAX_REVIEW_URL)
+      .nullable(),
+  })
+  .partial();
+
+/** Avaliação ligada precisa do link: confere o resultado da mesclagem (gravado + patch). */
+const reviewRule = z
+  .object({ reviewEnabled: z.boolean(), reviewUrl: z.string().nullable() })
+  .superRefine((s, ctx) => {
+    if (s.reviewEnabled && !s.reviewUrl) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['reviewUrl'],
+        message: 'Para ligar a avaliação, informe o link começando com https://.',
+      });
+    }
+  });
+
+export type MessageSettingsPatch = z.input<typeof messagePatch>;
+
+/** Mensagens do hotel dentro de uma transação de tenant; sem linha, os padrões. */
+export async function getMessageSettings(
+  tx: TenantTx,
+  tenantId: string,
+): Promise<MessageSettingsView> {
+  const row = await tx.tenantSettings.findFirst({
+    where: { tenantId },
+    select: {
+      reminderEnabled: true,
+      reminderDaysBefore: true,
+      arrivalInstructions: true,
+      reviewEnabled: true,
+      reviewUrl: true,
+    },
+  });
+  return row ? { ...row } : { ...MESSAGE_SETTINGS_DEFAULTS };
+}
+
+/**
+ * A tela Configurações → Mensagens: as configurações e o horário de entrada (para a prévia).
+ * Exige `settings.manage`; o painel suspenso fica só para consulta.
+ */
+export async function getMessageSettingsScreen(
+  headers: Headers,
+  tenantSlug: string,
+): Promise<{ settings: MessageSettingsView; checkInTime: string }> {
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage', {
+    allowWhenSuspended: true,
+  });
+  return withTenant(tenantId, async (tx) => {
+    const settings = await getMessageSettings(tx, tenantId);
+    const tenant = await tx.tenant.findUniqueOrThrow({
+      where: { id: tenantId },
+      select: { checkInTime: true },
+    });
+    return { settings, checkInTime: tenant.checkInTime };
+  });
+}
+
+/**
+ * Grava só as chaves presentes no patch cujo valor muda. Audita `settings.updated` com os nomes
+ * dos campos alterados (nunca o texto nem o link); sem mudança, nada é gravado.
+ */
+export async function updateMessageSettings(
+  headers: Headers,
+  tenantSlug: string,
+  rawPatch: MessageSettingsPatch,
+): Promise<void> {
+  const { tenantId, userId } = await requireMembership(headers, tenantSlug, 'settings.manage');
+  const parsed = definedOnly(messagePatch.parse(rawPatch));
+  await withTenant(tenantId, async (tx) => {
+    const current = await getMessageSettings(tx, tenantId);
+    const patch = Object.fromEntries(
+      Object.entries(parsed).filter(
+        ([key, value]) => current[key as keyof MessageSettingsView] !== value,
+      ),
+    ) as Partial<MessageSettingsView>;
+    reviewRule.parse({ ...current, ...patch });
+    if (Object.keys(patch).length === 0) return;
+    await tx.tenantSettings.upsert({
+      where: { tenantId },
+      create: { tenantId, ...patch },
+      update: patch,
+    });
+    await recordAudit(tx, {
+      actorUserId: userId,
+      action: 'settings.updated',
+      entity: 'tenant_settings',
+      entityId: tenantId,
+      metadata: { fields: Object.keys(patch) },
+    });
+  });
+}

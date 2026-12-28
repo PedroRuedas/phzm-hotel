@@ -16,6 +16,7 @@ describe('bottomBarFor', () => {
       'tarifas',
       'configuracoes',
       'pagamentos',
+      'mensagens',
       'assinatura',
     ]);
     expect(more.filter((i) => !i.available)).toEqual([]);
@@ -43,6 +44,19 @@ describe('bottomBarFor', () => {
     for (const role of ['owner', 'manager', 'front_desk', 'housekeeping'] as const) {
       const { bar } = bottomBarFor(role);
       expect(bar.length + 1).toBeLessThanOrEqual(BOTTOM_BAR_LIMIT);
+    }
+  });
+});
+
+describe('Mensagens', () => {
+  it('dono e gerente veem; recepção e limpeza não', () => {
+    for (const role of ['owner', 'manager'] as const) {
+      const { bar, more } = bottomBarFor(role);
+      expect(keys([...bar, ...more])).toContain('mensagens');
+    }
+    for (const role of ['front_desk', 'housekeeping'] as const) {
+      const { bar, more } = bottomBarFor(role);
+      expect(keys([...bar, ...more])).not.toContain('mensagens');
     }
   });
 });

@@ -10,6 +10,7 @@ import { runExpireReservations } from './jobs/expire-reservations';
 import { runGuestsRetention } from './jobs/guests-retention';
 import { runHeartbeat } from './jobs/heartbeat';
 import { runIcalSync } from './jobs/ical-sync';
+import { runMessagesReminders } from './jobs/messages-reminders';
 import { runMessagesSend } from './jobs/messages-send';
 import { runPaymentsSweep } from './jobs/payments-sweep';
 import { runPurgeRateLimit } from './jobs/purge-rate-limit';
@@ -28,6 +29,7 @@ export const QUEUES = {
   documentsPurge: 'documents.purge',
   guestsRetention: 'guests.retention',
   messagesSend: 'messages.send',
+  messagesReminders: 'messages.reminders',
 } as const;
 
 /**
@@ -120,4 +122,9 @@ export async function registerJobs(
   await boss.createQueue(QUEUES.messagesSend);
   await work(QUEUES.messagesSend, () => runMessagesSend(deps));
   await boss.schedule(QUEUES.messagesSend, '* * * * *');
+
+  // Lembrete de chegada e avaliação pós-estadia (a partir das 10h de cada hotel).
+  await boss.createQueue(QUEUES.messagesReminders);
+  await work(QUEUES.messagesReminders, () => runMessagesReminders(deps));
+  await boss.schedule(QUEUES.messagesReminders, '5 * * * *');
 }

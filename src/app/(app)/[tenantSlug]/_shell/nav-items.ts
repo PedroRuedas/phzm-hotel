@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   Landmark,
   type LucideIcon,
+  MessageSquareText,
   Settings2,
   Sunrise,
   Tags,
@@ -92,6 +93,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: 'Pagamentos',
     segment: 'configuracoes/pagamentos',
     icon: Landmark,
+    action: 'settings.manage',
+    available: true,
+  },
+  {
+    // Lembrete de chegada, instruções e avaliação pós-estadia (Fase 5B §5.5.8).
+    key: 'mensagens',
+    label: 'Mensagens',
+    segment: 'configuracoes/mensagens',
+    icon: MessageSquareText,
     action: 'settings.manage',
     available: true,
   },

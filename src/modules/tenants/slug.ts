@@ -30,6 +30,8 @@ const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'reservar',
   // Pré-check-in do hóspede (`/pre-checkin/<token>`).
   'pre-checkin',
+  // Botão "Avaliar" do aviso pós-estadia (`/avaliar/<slug>`).
+  'avaliar',
   'r',
   'p',
   // Arquivos de metadados do Next (`icon.tsx` etc.) viram rotas de topo.

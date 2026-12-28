@@ -90,6 +90,13 @@ const MODULES = {
     permission: 'settings.manage',
     denied: NO_SETTINGS,
   },
+  'configuracoes/mensagens': {
+    load: () => import('@/app/(app)/[tenantSlug]/configuracoes/mensagens/actions'),
+    shape: 'result',
+    role: 'front_desk',
+    permission: 'settings.manage',
+    denied: NO_SETTINGS,
+  },
   'configuracoes/pagamentos': {
     load: () => import('@/app/(app)/[tenantSlug]/configuracoes/pagamentos/actions'),
     shape: 'result',
