@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import pg from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createRoomType } from '@/modules/inventory/inventory';
 import { createDeskReservation } from '@/modules/reservations/desk';
@@ -17,6 +17,18 @@ import { runMessagesSend } from '@/worker/jobs/messages-send';
 import { signInHeaders } from '../setup/auth';
 import { ownerUrl } from '../setup/db';
 import { createRoomAsOwner, deleteTenantAsOwner } from '../setup/factories';
+
+// O Sentry do worker: o job manda só o código (`new Error('WA_TEMPLATE')`), nunca valores.
+const { reportJobError } = vi.hoisted(() => ({ reportJobError: vi.fn() }));
+vi.mock('@/worker/sentry', () => ({ reportJobError }));
+
+/** Os códigos que foram ao Sentry, e o que mais foi junto (para provar que nada pessoal foi). */
+function sentryCalls(): { message: string; dump: string }[] {
+  return reportJobError.mock.calls.map(([queue, error]) => ({
+    message: error instanceof Error ? error.message : String(error),
+    dump: JSON.stringify([queue, error, error instanceof Error ? error.stack : null]),
+  }));
+}
 
 const KEY = randomBytes(32).toString('base64');
 process.env.PAYMENTS_ENCRYPTION_KEY = KEY;
@@ -144,6 +156,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  reportJobError.mockClear();
   setWhatsAppClientForTests(null);
   process.env.PAYMENTS_ENCRYPTION_KEY = KEY;
   // `provider_message_id` é único no banco inteiro e cada teste começa um fake novo.
@@ -422,25 +435,98 @@ describe('messages.send: falhas da Meta', () => {
 
     const { WHATSAPP } = await rowsOf(reservationId);
     expect([WHATSAPP.status, WHATSAPP.last_error]).toEqual(['FAILED', 'WA_132001']);
+    expect(fake.sent).toEqual([]);
+
+    // Sentry: um alerta, só com o código.
+    const calls = sentryCalls();
+    expect(calls.map((c) => c.message)).toEqual(['WA_TEMPLATE']);
+    expect(calls[0]!.dump).not.toContain(WA_ID.slice(-8));
+    expect(calls[0]!.dump).not.toContain('Carlos');
+    expect(calls[0]!.dump).not.toContain(WHATSAPP.id);
+
+    const audits = await owner.query<{ actor_user_id: string | null; metadata: unknown }>(
+      `select actor_user_id, metadata from audit_log
+        where tenant_id = $1 and action = 'message.failed'`,
+      [tenantId],
+    );
+    expect(audits.rows).toEqual([
+      { actor_user_id: null, metadata: { messageId: WHATSAPP.id, code: 'WA_132001' } },
+    ]);
   });
 
-  it('UNAUTHORIZED: para a passada inteira; a linha do segundo hotel fica intocada', async () => {
+  it('UNAUTHORIZED: bloqueia só o WhatsApp na passada; os e-mails de todos os hotéis saem', async () => {
     setup();
-    const first = await confirmedReservation({ email: '' });
-    const second = await confirmedReservation({ email: '' });
+    const first = await confirmedReservation();
+    const second = await confirmedReservation();
     fake.failNext('UNAUTHORIZED', 190);
 
     const result = await runMessagesSend(deps(), only(first.tenantId, second.tenantId));
 
-    const a = (await rowsOf(first.reservationId)).WHATSAPP;
-    expect(a.status).toBe('QUEUED');
+    const a = await rowsOf(first.reservationId);
+    expect(a.WHATSAPP.status).toBe('QUEUED');
     // O token da plataforma venceu: não é culpa da linha, a tentativa não conta.
-    expect(a.attempts).toBe(0);
-    expect(a.last_error).toBe('WA_190');
-    const b = (await rowsOf(second.reservationId)).WHATSAPP;
-    expect([b.status, b.attempts, b.last_error]).toEqual(['QUEUED', 0, null]);
-    expect(b.next_attempt_at.toISOString()).toBe(QUEUED_AT.toISOString());
+    expect(a.WHATSAPP.attempts).toBe(0);
+    expect(a.WHATSAPP.last_error).toBe('WA_190');
+    // O e-mail é canal paralelo (§5.5.4): sai mesmo com o WhatsApp parado.
+    expect(a.EMAIL?.status).toBe('SENT');
+
+    const b = await rowsOf(second.reservationId);
+    // O WhatsApp do segundo hotel nem chega à Meta: volta à fila como estava.
+    expect([b.WHATSAPP.status, b.WHATSAPP.attempts, b.WHATSAPP.last_error]).toEqual([
+      'QUEUED',
+      0,
+      null,
+    ]);
+    // Fica vencida (o instante da reivindicação): sai na próxima passada.
+    expect(b.WHATSAPP.next_attempt_at.toISOString()).toBe(NOW.toISOString());
+    expect(b.EMAIL?.status).toBe('SENT');
+
     expect(fake.sent).toEqual([]);
+    expect(emails).toHaveLength(2);
+    expect(result).toEqual({ sent: 2, failed: 0, cancelled: 0 });
+    // Um alerta por passada, só com o código.
+    expect(sentryCalls().map((c) => c.message)).toEqual(['WA_UNAUTHORIZED']);
+
+    // Token renovado: a próxima passada envia os dois WhatsApp.
+    await runMessagesSend(deps(), only(first.tenantId, second.tenantId));
+    expect(fake.sent.map((m) => m.to)).toEqual([WA_ID, WA_ID]);
+    expect((await rowsOf(first.reservationId)).WHATSAPP.attempts).toBe(1);
+  });
+
+  it('reserva cancelada com a linha fora da fila: a passada seguinte cancela em vez de enviar', async () => {
+    setup();
+    const { tenantId, reservationId } = await confirmedReservation({ email: '' });
+    // A linha estava SENDING quando a reserva foi cancelada (`cancelQueuedMessages` só pega
+    // QUEUED) e a Meta falhou: ela volta à fila para nova tentativa.
+    fake.failNext('UNAVAILABLE');
+    await runMessagesSend(deps(), only(tenantId));
+    expect((await rowsOf(reservationId)).WHATSAPP.status).toBe('QUEUED');
+    await owner.query(`update reservation set status = 'CANCELLED' where id = $1`, [reservationId]);
+
+    const result = await runMessagesSend(deps(new Date(NOW.getTime() + 61_000)), only(tenantId));
+
+    const { WHATSAPP } = await rowsOf(reservationId);
+    expect([WHATSAPP.status, WHATSAPP.last_error]).toEqual(['CANCELLED', 'RESERVATION_CANCELLED']);
+    expect(fake.sent).toEqual([]);
+    expect(result).toEqual({ sent: 0, failed: 0, cancelled: 1 });
+  });
+
+  it('sem a chave no worker: WhatsApp e e-mail voltam à fila (não cancela como NO_PHONE)', async () => {
+    setup();
+    const { tenantId, reservationId } = await confirmedReservation();
+    delete process.env.PAYMENTS_ENCRYPTION_KEY;
+
+    const result = await runMessagesSend(deps(), only(tenantId));
+
+    const { WHATSAPP, EMAIL: mail } = await rowsOf(reservationId);
+    expect([WHATSAPP.status, WHATSAPP.last_error, WHATSAPP.attempts]).toEqual([
+      'QUEUED',
+      'PARAMS_UNREADABLE',
+      1,
+    ]);
+    expect([mail?.status, mail?.last_error]).toEqual(['QUEUED', 'PARAMS_UNREADABLE']);
+    expect(fake.sent).toEqual([]);
+    expect(emails).toEqual([]);
     expect(result).toEqual({ sent: 0, failed: 0, cancelled: 0 });
   });
 });

@@ -7,15 +7,19 @@
  * 2. Reivindica até 50 linhas `QUEUED` vencidas (`next_attempt_at <= now`): `SENDING`,
  *    `attempts + 1`, numa transação (`FOR UPDATE SKIP LOCKED`).
  * 3. Por linha, relê o hóspede (telefone, e-mail, autorização, anonimização), a supressão do
- *    número e o `stale_at`, e cancela em vez de enviar quando algo não vale mais (Review Focus 3).
+ *    número, o status da reserva e o `stale_at`, e cancela em vez de enviar quando algo não vale
+ *    mais (Review Focus 3). A reserva cancelada cancela a linha mesmo que ela tenha voltado à fila
+ *    depois do cancelamento (nova tentativa, devolução ou `SENDING` antigo).
  *    O hotel suspenso cancela só o WhatsApp (o e-mail é aviso da reserva).
  * 4. Envia fora de transação (HTTP nunca dentro de uma) e grava o resultado numa transação nova:
  *    `SENT`, nova tentativa (`RATE_LIMITED`/`UNAVAILABLE`, com a espera de `retry.ts`) ou
  *    `FAILED` (`RECIPIENT`/`BAD_REQUEST`/`TEMPLATE`, ou tentativas esgotadas) com o audit
  *    `message.failed` de ator nulo.
  *
- * `UNAUTHORIZED` (o token da plataforma venceu) devolve a linha e as que faltavam à fila, sem
- * contar a tentativa, e avisa quem chama para parar a passada inteira. Nada aqui vai para log com
+ * `UNAUTHORIZED` (o token da plataforma venceu) devolve a linha à fila sem contar a tentativa e
+ * bloqueia só o WhatsApp no resto da passada (`ctx.whatsappBlocked`, que quem chama leva para os
+ * hotéis seguintes): as linhas de WhatsApp que faltavam voltam à fila sem gastar a tentativa e o
+ * e-mail, canal paralelo da reserva (§5.5.4), continua saindo. Nada aqui vai para log com
  * telefone, e-mail, nome ou parâmetros: só códigos curtos em `last_error`.
  */
 import { z } from 'zod';
@@ -44,6 +48,11 @@ export type SendContext = {
   whatsapp: WhatsAppClient | null;
   email: EmailSender;
   now: Date;
+  /**
+   * A Meta já recusou o token nesta passada: as linhas de WhatsApp voltam à fila sem envio (sem
+   * gastar a tentativa). `sendTenantMessages` liga o campo quando recebe `UNAUTHORIZED`.
+   */
+  whatsappBlocked?: boolean;
 };
 
 export type TenantSendResult = {
@@ -52,7 +61,7 @@ export type TenantSendResult = {
   cancelled: number;
   /** Códigos para o Sentry (`WA_TEMPLATE`): só o código, nunca valores. */
   alerts: string[];
-  /** A Meta recusou o token: quem chama para a passada de todos os hotéis. */
+  /** A Meta recusou o token neste hotel (o WhatsApp fica bloqueado no resto da passada). */
   unauthorized: boolean;
 };
 
@@ -70,6 +79,7 @@ const claimedSchema = z.object({
   channel: z.enum(['WHATSAPP', 'EMAIL']),
   template: z.custom<TemplateName>(isTemplateName),
   guest_id: z.string().nullable(),
+  reservation_id: z.string().nullable(),
   params_enc: z.string().nullable(),
   stale_at: z.date().nullable(),
   attempts: z.number().int(),
@@ -89,6 +99,8 @@ type Hotel = {
 type Outcome =
   | { kind: 'sent'; providerMessageId: string | null; toLookup?: string; toLast4?: string }
   | { kind: 'cancel'; code: string }
+  /** Volta à fila sem gastar a tentativa (WhatsApp bloqueado nesta passada). */
+  | { kind: 'release' }
   | { kind: 'retry'; code: string; metaCode?: number | null }
   | { kind: 'fail'; code: string; metaCode?: number | null; alert?: string }
   | { kind: 'unauthorized'; code: string; metaCode: number | null };
@@ -128,7 +140,8 @@ async function claim(tenantId: string, now: Date): Promise<{ rows: Claimed[]; in
           limit ${SEND_BATCH}
           for update skip locked)
       returning m.id::text as id, m.channel::text as channel, m.template,
-                m.guest_id::text as guest_id, m.params_enc, m.stale_at, m.attempts`;
+                m.guest_id::text as guest_id, m.reservation_id::text as reservation_id,
+                m.params_enc, m.stale_at, m.attempts`;
     const rows: Claimed[] = [];
     const invalid: string[] = [];
     for (const item of raw) {
@@ -203,7 +216,15 @@ async function prepare(
   if (row.stale_at && row.stale_at <= ctx.now) return { kind: 'cancel', code: 'STALE' };
   if (!row.guest_id) return { kind: 'cancel', code: 'NO_GUEST' };
   const guestId = row.guest_id;
+  const reservationId = row.reservation_id;
   const read = await withTenant(tenantId, async (tx) => {
+    const reservation = reservationId
+      ? await tx.reservation.findFirst({
+          where: { tenantId, id: reservationId },
+          select: { status: true },
+        })
+      : null;
+    const reservationCancelled = reservation?.status === 'CANCELLED';
     const guest = await tx.guest.findFirst({
       where: { tenantId, id: guestId },
       select: {
@@ -214,14 +235,19 @@ async function prepare(
         anonymizedAt: true,
       },
     });
-    if (!guest || row.channel !== 'WHATSAPP') return { guest, suppressed: false };
+    if (!guest || row.channel !== 'WHATSAPP') {
+      return { guest, suppressed: false, reservationCancelled };
+    }
     const lookup = phoneLookupOf(guest.phone);
-    if (!lookup) return { guest, suppressed: false };
+    if (!lookup) return { guest, suppressed: false, reservationCancelled };
     const rows = await tx.$queryRaw<{ suppressed: boolean }[]>`
       select public.whatsapp_is_suppressed(${lookup}) as suppressed`;
-    return { guest, suppressed: rows[0]?.suppressed ?? false };
+    return { guest, suppressed: rows[0]?.suppressed ?? false, reservationCancelled };
   });
-  const { guest, suppressed } = read;
+  const { guest, suppressed, reservationCancelled } = read;
+  // `cancelQueuedMessages` só pega `QUEUED`: a linha que estava `SENDING` no cancelamento e voltou
+  // à fila (nova tentativa, devolução, `SENDING` antigo) para aqui.
+  if (reservationCancelled) return { kind: 'cancel', code: 'RESERVATION_CANCELLED' };
   if (!guest) return { kind: 'cancel', code: 'NO_GUEST' };
   if (guest.anonymizedAt) return { kind: 'cancel', code: 'ANONYMIZED' };
 
@@ -230,11 +256,15 @@ async function prepare(
     if (hotel.suspended) return { kind: 'cancel', code: 'SUSPENDED' };
     if (whatsappOptInState(guest) !== 'OPTED_IN') return { kind: 'cancel', code: 'OPT_OUT' };
     const to = guest.phone ? normalizeWaId(guest.phone) : null;
+    if (!to) return { kind: 'cancel', code: 'NO_PHONE' };
     const toLookup = phoneLookupOf(guest.phone);
-    if (!to || !toLookup) return { kind: 'cancel', code: 'NO_PHONE' };
+    // O número é válido, mas não deu para calcular o hash: falta a chave no worker. Configuração,
+    // não a linha (e a supressão não pôde ser conferida): tenta de novo, como em `openParams`.
+    if (!toLookup) return { kind: 'retry', code: 'PARAMS_UNREADABLE' };
     if (suppressed) return { kind: 'cancel', code: 'SUPPRESSED' };
     const opened = openParams(tenantId, row);
     if (opened.kind !== 'params') return opened;
+    if (ctx.whatsappBlocked) return { kind: 'release' };
     return { kind: 'whatsapp', to, toLookup, template: row.template, params: opened.params };
   }
 
@@ -348,6 +378,13 @@ async function finish(
       });
       return count === 1 ? 'cancelled' : 'skipped';
     }
+    if (outcome.kind === 'release') {
+      const { count } = await tx.messageLog.updateMany({
+        where,
+        data: { status: 'QUEUED', attempts: { decrement: 1 } },
+      });
+      return count === 1 ? 'released' : 'skipped';
+    }
     if (outcome.kind === 'unauthorized') {
       // Não é culpa da linha: volta à fila sem gastar a tentativa.
       const { count } = await tx.messageLog.updateMany({
@@ -399,24 +436,16 @@ async function finish(
   });
 }
 
-/** Devolve à fila, sem gastar a tentativa, as linhas reivindicadas que não chegaram a sair. */
-async function release(tenantId: string, ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
-  await withTenant(tenantId, (tx) =>
-    tx.messageLog.updateMany({
-      where: { tenantId, id: { in: ids }, status: 'SENDING' },
-      data: { status: 'QUEUED', attempts: { decrement: 1 } },
-    }),
-  );
-}
-
 function tally(result: TenantSendResult, final: Final): void {
   if (final === 'sent') result.sent += 1;
   else if (final === 'failed') result.failed += 1;
   else if (final === 'cancelled') result.cancelled += 1;
 }
 
-/** Uma passada na caixa de saída de um hotel. */
+/**
+ * Uma passada na caixa de saída de um hotel. Com `UNAUTHORIZED`, liga `ctx.whatsappBlocked` (o
+ * mesmo objeto segue para os hotéis seguintes) e continua: o e-mail não depende do WhatsApp.
+ */
 export async function sendTenantMessages(
   tenantId: string,
   ctx: SendContext,
@@ -438,19 +467,14 @@ export async function sendTenantMessages(
   if (rows.length === 0) return result;
   const hotel = await readHotel(tenantId);
 
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i]!;
+  for (const row of rows) {
     const prepared = await prepare(tenantId, row, hotel, ctx);
     const outcome = isReady(prepared) ? await deliver(prepared, row.id, hotel, ctx) : prepared;
     tally(result, await finish(tenantId, row, outcome, ctx.now));
     if (outcome.kind === 'fail' && outcome.alert) result.alerts.push(outcome.alert);
     if (outcome.kind === 'unauthorized') {
       result.unauthorized = true;
-      await release(
-        tenantId,
-        rows.slice(i + 1).map((r) => r.id),
-      );
-      return result;
+      ctx.whatsappBlocked = true;
     }
   }
   return result;
