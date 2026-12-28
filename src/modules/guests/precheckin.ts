@@ -720,10 +720,10 @@ export async function submitPrecheckin(
     for (const p of planned) {
       const opts: WriteFichaOptions =
         p.input.slot === 0
-          ? { keepBlank: ['phone', 'email'] }
+          ? { keepBlank: ['phone', 'email'], now }
           : p.created
-            ? { keepBlank: SHARED_FIELDS }
-            : { onlyEmpty: true };
+            ? { keepBlank: SHARED_FIELDS, now }
+            : { onlyEmpty: true, now };
       try {
         ({ fields: p.fields } = await writeFicha(
           tx,

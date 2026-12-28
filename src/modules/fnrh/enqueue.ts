@@ -279,6 +279,27 @@ export async function reconcileFnrh(
   let guests: ReconcileGuest[] = [];
   if (live) {
     const rows = await reservationGuests(tx, tenantId, reservationId);
+    // Principal sem a linha em `reservation_guest` (reserva inserida por SQL cru): ela nasce
+    // aqui, antes de qualquer envio, para o job ter onde gravar o `fnrh_hospede_id` dele. Sem
+    // ela, depois do REGISTER SENT o principal pareceria fora do governo (ADD_GUEST sem fim).
+    const orphan = rows.find((r) => r.isPrimary && r.linkId === null);
+    if (orphan) {
+      const link = await tx.reservationGuest.upsert({
+        where: {
+          tenantId_reservationId_guestId: { tenantId, reservationId, guestId: orphan.guestId },
+        },
+        create: {
+          tenantId,
+          reservationId,
+          guestId: orphan.guestId,
+          isPrimary: true,
+          position: 0,
+        },
+        update: {},
+        select: { id: true },
+      });
+      orphan.linkId = link.id;
+    }
     const found = await tx.guest.findMany({
       where: { tenantId, id: { in: rows.map((r) => r.guestId) } },
       select: FNRH_READY_GUEST_SELECT,
@@ -344,8 +365,10 @@ export async function reconcileFnrh(
     }
     const reset = u.resetAttempts ? { attempts: 0, nextAttemptAt: now } : {};
     if (current) {
+      // Guarda otimista: o job `fnrh.submit` muda a linha (PROCESSING, SENT) sem a trava da
+      // reserva. Se ela saiu do status lido, fica como o job deixou (nada some nem reenvia).
       await tx.fnrhSubmission.updateMany({
-        where: { tenantId, idempotencyKey },
+        where: { tenantId, idempotencyKey, status: current.status },
         data: { status: u.status, lastError: u.lastError, ...reset },
       });
     } else {

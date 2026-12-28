@@ -55,6 +55,7 @@ export async function addCompanion(
   headers: Headers,
   tenantSlug: string,
   rawInput: AddCompanionInput,
+  now: Date = new Date(),
 ): Promise<{ guestId: string }> {
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate', {
     allowWhenSuspended: true,
@@ -93,6 +94,7 @@ export async function addCompanion(
     // O motivo e o transporte são da reserva: em branco aqui não apagam os do principal.
     await writeFicha(tx, tenantId, reservationId, guest.id, () => ficha, {
       keepBlank: ['travelReason', 'transportMode'],
+      now,
     });
     await recordAudit(tx, {
       actorUserId: userId,
@@ -101,7 +103,7 @@ export async function addCompanion(
       entityId: guest.id,
       metadata: { guestId: guest.id },
     });
-    await reconcileFnrh(tx, tenantId, reservationId);
+    await reconcileFnrh(tx, tenantId, reservationId, { now });
     return { guestId: guest.id };
   });
 }

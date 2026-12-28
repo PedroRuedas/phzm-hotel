@@ -96,21 +96,26 @@ function failureCode(err: unknown): string {
 }
 
 /**
- * Reservas com linhas paradas pela falta de conexão (`SEM_CONEXAO`) ou pela conexão recusada
- * (`CONEXAO_RECUSADA`). Conectar, reconectar e um teste que volta a passar recalculam essas
- * reservas com o `reconcileFnrh`, cada uma travada (a mesma trava do check-in e da ficha), em
- * ordem de id (sem 40P01 entre duas conexões).
+ * Reservas com alguma linha `BLOCKED` (qualquer motivo) ou `PENDING`. Conectar, reconectar e um
+ * teste que volta a passar recalculam essas reservas com o `reconcileFnrh`, cada uma travada (a
+ * mesma trava do check-in e da ficha), em ordem de id (sem 40P01 entre duas conexões). Qualquer
+ * motivo, não só `SEM_CONEXAO`/`CONEXAO_RECUSADA`: uma linha `FICHA_INCOMPLETA` cuja ficha foi
+ * completada com a conexão caída (a regra 1 não mexe nela) só volta a andar aqui.
  */
-async function reconcileBlockedByConnection(tx: TenantTx, tenantId: string): Promise<void> {
+async function reconcileBlockedByConnection(
+  tx: TenantTx,
+  tenantId: string,
+  now: Date,
+): Promise<void> {
   const rows = await tx.fnrhSubmission.findMany({
-    where: { tenantId, status: 'BLOCKED', lastError: { in: ['SEM_CONEXAO', 'CONEXAO_RECUSADA'] } },
+    where: { tenantId, status: { in: ['BLOCKED', 'PENDING'] } },
     select: { reservationId: true },
     distinct: ['reservationId'],
     orderBy: { reservationId: 'asc' },
   });
   for (const row of rows) {
     await lockReservation(tx, tenantId, row.reservationId);
-    await reconcileFnrh(tx, tenantId, row.reservationId);
+    await reconcileFnrh(tx, tenantId, row.reservationId, { now });
   }
 }
 
@@ -174,7 +179,7 @@ export async function connectFnrh(
       entityId: tenantId,
       metadata: {},
     });
-    await reconcileBlockedByConnection(tx, tenantId);
+    await reconcileBlockedByConnection(tx, tenantId, now);
   });
 }
 
@@ -239,7 +244,7 @@ export async function testFnrhConnection(
       entityId: tenantId,
       metadata: code === null ? { ok: true } : { ok: false, code },
     });
-    if (count > 0 && code === null) await reconcileBlockedByConnection(tx, tenantId);
+    if (count > 0 && code === null) await reconcileBlockedByConnection(tx, tenantId, now);
   });
   if (code !== null) throw new FnrhConnectError(rejected ? 'rejected' : 'unavailable');
 }

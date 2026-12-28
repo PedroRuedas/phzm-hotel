@@ -339,6 +339,8 @@ export interface WriteFichaOptions {
   keepBlank?: readonly KeepBlankField[];
   /** Só preenche o que hoje está vazio (pré-check-in que casou com um hóspede, gov.br). */
   onlyEmpty?: boolean;
+  /** Relógio injetável, repassado ao `reconcileFnrh` (próxima tentativa das linhas novas). */
+  now?: Date;
 }
 
 /**
@@ -358,7 +360,7 @@ export async function writeFicha(
   reservationId: string,
   guestId: string,
   parse: (checkIn: LocalDate, domains: FnrhDomains) => FichaData,
-  { keepBlank = [], onlyEmpty = false }: WriteFichaOptions = {},
+  { keepBlank = [], onlyEmpty = false, now }: WriteFichaOptions = {},
 ): Promise<{ guestId: string; fields: string[] }> {
   const r = await loadReservation(tx, { tenantId, id: reservationId });
   const rows = await reservationGuests(tx, tenantId, reservationId);
@@ -457,7 +459,7 @@ export async function writeFicha(
       data: reservationData,
     });
   }
-  if (fields.length > 0) await reconcileFnrh(tx, tenantId, reservationId);
+  if (fields.length > 0) await reconcileFnrh(tx, tenantId, reservationId, { now });
   return { guestId: g.id, fields };
 }
 
@@ -475,6 +477,7 @@ export async function saveFicha(
   headers: Headers,
   tenantSlug: string,
   rawInput: SaveFichaInput,
+  now: Date = new Date(),
 ): Promise<{ fields: string[] }> {
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate', {
     allowWhenSuspended: true,
@@ -499,7 +502,7 @@ export async function saveFicha(
       // Erros no caminho ['data', campo], como a action espera.
       (_checkIn, domains) => z.object({ data: fichaSchemaFor(domains) }).parse({ data }).data,
       // Acompanhante com motivo ou transporte em branco não apaga os da reserva.
-      { keepBlank: isPrimary ? [] : RESERVATION_FIELDS },
+      { keepBlank: isPrimary ? [] : RESERVATION_FIELDS, now },
     );
     if (fields.length === 0) return { fields };
     await recordAudit(tx, {

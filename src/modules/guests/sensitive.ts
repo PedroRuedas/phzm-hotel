@@ -287,6 +287,7 @@ export async function deleteSensitive(
   headers: Headers,
   tenantSlug: string,
   rawInput: SensitiveTarget,
+  now: Date = new Date(),
 ): Promise<{ deleted: boolean }> {
   const { userId, tenantId } = await authorize(headers, tenantSlug, true);
   const input = parseTarget(rawInput);
@@ -304,7 +305,7 @@ export async function deleteSensitive(
       entityId: input.guestId,
       metadata: { guestId: input.guestId },
     });
-    await reconcileFnrh(tx, tenantId, input.reservationId);
+    await reconcileFnrh(tx, tenantId, input.reservationId, { now });
     return { deleted: true };
   });
 }

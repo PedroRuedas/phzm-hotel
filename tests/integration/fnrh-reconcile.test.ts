@@ -369,4 +369,115 @@ describe('reconcileFnrh nos pontos que chamam', () => {
       { operation: 'REGISTER', status: 'PENDING', last_error: null },
     ]);
   });
+
+  it('ficha completada com a conexão caída: reconectar tira o REGISTER de FICHA_INCOMPLETA', async () => {
+    const h = await hotel('ficha-caida');
+    const r = await reservation(h);
+    await checkIn(h.desk, h.slug, { reservationId: r.reservationId }, { now: () => CHECK_IN_AT });
+    expect(await submissions(r.reservationId)).toMatchObject([
+      { operation: 'REGISTER', status: 'BLOCKED', last_error: 'FICHA_INCOMPLETA' },
+    ]);
+    await disconnectFnrh(h.headers, h.slug);
+
+    // Sem conexão a regra 1 não mexe na linha: ela segue parada pela ficha.
+    await saveFicha(h.desk, h.slug, {
+      reservationId: r.reservationId,
+      guestId: r.primaryId,
+      data: full,
+    });
+    expect(await submissions(r.reservationId)).toMatchObject([
+      { operation: 'REGISTER', status: 'BLOCKED', last_error: 'FICHA_INCOMPLETA' },
+    ]);
+
+    await connectFnrh(h.headers, h.slug, CREDENTIAL, { client: new FakeFnrh() });
+    expect(await submissions(r.reservationId)).toMatchObject([
+      { operation: 'REGISTER', status: 'PENDING', last_error: null },
+    ]);
+  });
+
+  it('linha que o job mudou no meio do reconcile fica como o job deixou', async () => {
+    const h = await hotel('corrida');
+    const r = await reservation(h);
+    await saveFicha(h.desk, h.slug, {
+      reservationId: r.reservationId,
+      guestId: r.primaryId,
+      data: full,
+    });
+    await checkIn(h.desk, h.slug, { reservationId: r.reservationId }, { now: () => CHECK_IN_AT });
+    expect(await submissions(r.reservationId)).toMatchObject([{ status: 'PENDING' }]);
+
+    // O "job" segura a linha do REGISTER; o reconcile lê PENDING e espera para gravar BLOCKED.
+    const job = new pg.Client(ownerUrl());
+    await job.connect();
+    try {
+      await job.query('begin');
+      const { rows } = await job.query<{ pid: number }>(
+        `select pg_backend_pid() as pid from fnrh_submission
+          where reservation_id = $1 for update`,
+        [r.reservationId],
+      );
+      const jobPid = rows[0]!.pid;
+      const adding = addCompanion(h.desk, h.slug, {
+        reservationId: r.reservationId,
+        data: { name: 'Ana Pereira' },
+      });
+      for (let i = 0; i < 100; i += 1) {
+        const waiting = await owner.query<{ n: number }>(
+          `select count(*)::int as n from pg_stat_activity
+            where wait_event_type = 'Lock' and $1 = any(pg_blocking_pids(pid))`,
+          [jobPid],
+        );
+        if (waiting.rows[0]!.n > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await job.query(
+        `update fnrh_submission set status = 'PROCESSING' where reservation_id = $1`,
+        [r.reservationId],
+      );
+      await job.query('commit');
+      await adding;
+    } finally {
+      await job.end();
+    }
+    expect(await submissions(r.reservationId)).toMatchObject([
+      { operation: 'REGISTER', status: 'PROCESSING' },
+    ]);
+  });
+
+  it('principal sem linha em reservation_guest: ganha a linha e não vira ADD_GUEST depois do REGISTER', async () => {
+    const h = await hotel('sem-linha');
+    const r = await reservation(h);
+    await saveFicha(h.desk, h.slug, {
+      reservationId: r.reservationId,
+      guestId: r.primaryId,
+      data: full,
+    });
+    // Como uma reserva inserida por SQL cru: sem a linha do principal.
+    await owner.query('delete from reservation_guest where reservation_id = $1', [r.reservationId]);
+
+    await checkIn(h.desk, h.slug, { reservationId: r.reservationId }, { now: () => CHECK_IN_AT });
+    const links = await owner.query<{ guest_id: string; is_primary: boolean }>(
+      'select guest_id, is_primary from reservation_guest where reservation_id = $1',
+      [r.reservationId],
+    );
+    expect(links.rows).toEqual([{ guest_id: r.primaryId, is_primary: true }]);
+
+    // O que o job deixa depois de enviar: REGISTER SENT e o id do principal no governo.
+    await owner.query(
+      `update fnrh_submission set status = 'SENT', sent_at = now() where reservation_id = $1`,
+      [r.reservationId],
+    );
+    await owner.query(
+      `update reservation_guest set fnrh_hospede_id = 'h-1' where reservation_id = $1 and guest_id = $2`,
+      [r.reservationId, r.primaryId],
+    );
+    await saveFicha(h.desk, h.slug, {
+      reservationId: r.reservationId,
+      guestId: r.primaryId,
+      data: { ...full, street: 'Rua Augusta' },
+    });
+    expect((await submissions(r.reservationId)).map((s) => [s.operation, s.status])).toEqual([
+      ['REGISTER', 'SENT'],
+    ]);
+  });
 });
