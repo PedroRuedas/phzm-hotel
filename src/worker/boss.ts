@@ -8,6 +8,8 @@ import type { ObjectStorage } from '@/server/storage/storage';
 import { runBillingTick } from './jobs/billing-tick';
 import { runDocumentsPurge } from './jobs/documents-purge';
 import { runExpireReservations } from './jobs/expire-reservations';
+import { runFnrhDomainsRefresh } from './jobs/fnrh-domains-refresh';
+import { runFnrhImportPrecheckins } from './jobs/fnrh-import-precheckins';
 import { runFnrhSubmit } from './jobs/fnrh-submit';
 import { runGuestsRetention } from './jobs/guests-retention';
 import { runHeartbeat } from './jobs/heartbeat';
@@ -33,6 +35,8 @@ export const QUEUES = {
   messagesSend: 'messages.send',
   messagesReminders: 'messages.reminders',
   fnrhSubmit: 'fnrh.submit',
+  fnrhDomainsRefresh: 'fnrh.domains-refresh',
+  fnrhImportPrecheckins: 'fnrh.import-precheckins',
 } as const;
 
 /**
@@ -136,4 +140,14 @@ export async function registerJobs(
   await boss.createQueue(QUEUES.fnrhSubmit);
   await work(QUEUES.fnrhSubmit, () => runFnrhSubmit(deps));
   await boss.schedule(QUEUES.fnrhSubmit, '* * * * *');
+
+  // Domínios oficiais da FNRH (cache global), com a credencial de qualquer hotel conectado.
+  await boss.createQueue(QUEUES.fnrhDomainsRefresh);
+  await work(QUEUES.fnrhDomainsRefresh, () => runFnrhDomainsRefresh(deps));
+  await boss.schedule(QUEUES.fnrhDomainsRefresh, '0 5 * * *');
+
+  // Pré-check-ins feitos no gov.br preenchendo o vazio da ficha dos hóspedes que casam.
+  await boss.createQueue(QUEUES.fnrhImportPrecheckins);
+  await work(QUEUES.fnrhImportPrecheckins, () => runFnrhImportPrecheckins(deps));
+  await boss.schedule(QUEUES.fnrhImportPrecheckins, '*/30 * * * *');
 }

@@ -40,8 +40,9 @@ const eslintConfig = defineConfig([
   },
   // Os jobs de expiração, de renovação dos tokens do MP, de varredura dos pagamentos e da
   // assinatura (billing-tick), a sincronização dos calendários, o expurgo dos documentos, a
-  // retenção dos hóspedes, o envio das mensagens, os lembretes e o envio das fichas à FNRH abrem a
-  // conexão owner (só para descobrir os hotéis).
+  // retenção dos hóspedes, o envio das mensagens, os lembretes, o envio das fichas à FNRH e a
+  // importação dos pré-check-ins do gov.br abrem a conexão owner (só para descobrir os hotéis). A
+  // atualização dos domínios da FNRH também escreve por ela a tabela global `fnrh_domain`.
   {
     files: [
       'src/worker/jobs/billing-tick.ts',
@@ -54,6 +55,8 @@ const eslintConfig = defineConfig([
       'src/worker/jobs/messages-send.ts',
       'src/worker/jobs/messages-reminders.ts',
       'src/worker/jobs/fnrh-submit.ts',
+      'src/worker/jobs/fnrh-domains-refresh.ts',
+      'src/worker/jobs/fnrh-import-precheckins.ts',
       'src/worker/index.ts',
     ],
     rules: { 'no-restricted-imports': ['error', { paths: [clientPath] }] },

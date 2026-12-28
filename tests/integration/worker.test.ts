@@ -150,6 +150,22 @@ describe('worker (pg-boss)', () => {
     expect(schedules.map((s) => s.cron)).toEqual(['* * * * *']);
   });
 
+  it('registerJobs schedules fnrh.domains-refresh daily at 05:00', async () => {
+    await registerJobs(boss, { now: () => BEAT });
+
+    const schedules = await boss.getSchedules(QUEUES.fnrhDomainsRefresh);
+    expect(QUEUES.fnrhDomainsRefresh).toBe('fnrh.domains-refresh');
+    expect(schedules.map((s) => s.cron)).toEqual(['0 5 * * *']);
+  });
+
+  it('registerJobs schedules fnrh.import-precheckins every 30 minutes', async () => {
+    await registerJobs(boss, { now: () => BEAT });
+
+    const schedules = await boss.getSchedules(QUEUES.fnrhImportPrecheckins);
+    expect(QUEUES.fnrhImportPrecheckins).toBe('fnrh.import-precheckins');
+    expect(schedules.map((s) => s.cron)).toEqual(['*/30 * * * *']);
+  });
+
   it('stop() resolves cleanly', async () => {
     await registerJobs(boss, { now: () => BEAT }, FAST);
     stopped = true;
