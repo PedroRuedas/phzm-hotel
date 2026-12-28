@@ -242,6 +242,21 @@ aprovação + 1 ciclo, então o dado do MP soma no máximo 7 + 3 = **10 dias** a
 (limite exato: hotel em atraso e MP dizendo aprovação + 1 ciclo + 7). No caso acima o fim vai a
 18/04 (15/04 + 3) e a cobrança de 15/04 encontra o hotel `ACTIVE`.
 
+**O MP pode atualizar o `next_payment_date` só depois da cobrança 🟡.** Aí o crédito ainda lê o valor
+velho (o dia da própria cobrança, 15/03, ou o `start_date`, 10/03), descartado por não ser plausível,
+e o fim fica no calendário (15/04, na hora do crédito), o dia da cobrança seguinte. Plano B: quando
+um sync seguinte (webhook do preapproval, varredura de 30 min ou o painel) lê um `next_payment_date`
+com o cartão `AUTHORIZED`, o fim da última cobrança `CARD_MP` aprovada é recalculado com ele
+(`extendCardPeriod`): a mesma regra acima, com a base (`period_start`), a aprovação (`approved_at`) e
+o `start_date` daquele crédito, como se o MP tivesse respondido a tempo. Só **aumenta**, e com o
+mesmo teto (o fim nunca passa do que o crédito daria com esse dado, então o presente continua no
+máximo 10 dias além do calendário). Vale só se o preapproval é o vigente, a cobrança não foi
+estornada e é o último crédito (o vencimento atual é o fim dela; um Pix ou confirmação manual
+depois já o levou além). Grava o fim na cobrança e na assinatura, recalcula o status (um hotel que
+ficou em atraso no dia da cobrança volta a `ACTIVE`) e audita `subscription.card_period_extended`
+`{from, to, nextPaymentAt}`. No caso acima, o sync de minutos depois leva o fim a 18/04, e o mês
+seguinte segue com a mesma folga. O mesmo dado não estende de novo.
+
 O dia da aprovação é o do relógio de quem credita (webhook, varredura), não o `debit_date` da
 cobrança: ele nunca vem antes da cobrança real, enquanto o `debit_date` de uma cobrança retentada ou
 processada perto da meia-noite pode cair dias antes. O dia de tolerância existe porque o MP pode

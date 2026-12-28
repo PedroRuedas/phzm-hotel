@@ -349,7 +349,11 @@ Na ordem, sem pular. Até o passo 4 o cartão fica desligado e a página "Assina
   2. depois de uma cobrança aprovada, consultar o preapproval em seguida e de novo 1 h depois:
      quando o MP passa o `next_payment_date` para a recorrência seguinte (antes do webhook da
      cobrança, junto ou mais tarde)? Conferir `card_preapproval.next_payment_at` e o fim do período
-     (`subscription.current_period_end` ≥ `next_payment_at` + 3 dias).
+     (`subscription.current_period_end` ≥ `next_payment_at` + 3 dias). Se o MP atualizar só depois
+     do crédito, o fim fica primeiro no dia da cobrança seguinte e o sync seguinte (webhook do
+     preapproval ou varredura, até 30 min) o estende: conferir o audit
+     `subscription.card_period_extended` `{from, to, nextPaymentAt}` e o `period_end` da linha
+     `CARD_MP`. Anotar quanto tempo o fim ficou no dia da cobrança.
   3. numa cobrança recusada (titular `OTHE`), anotar o `next_payment_date` durante o `recycling` e o
      que a página mostra ("O Mercado Pago está tentando cobrar de novo.").
 
@@ -363,6 +367,7 @@ Na ordem, sem pular. Até o passo 4 o cartão fica desligado e a página "Assina
 | O estorno de teste chegou como `payment` `refunded` na linha `CARD_MP`? | |
 | Com `start_date` já passado na autorização, o MP cobra quando e reancora a recorrência? | |
 | Quando o `next_payment_date` muda depois de uma cobrança aprovada (e durante o `recycling`)? | |
+| Se mudou depois do crédito, o `card_period_extended` veio e em quanto tempo? | |
 | Data do teste e quem fez | |
 
 Se o `payer_email` não precisar bater com a conta, o campo da ativação pode sair num PR seguinte.
