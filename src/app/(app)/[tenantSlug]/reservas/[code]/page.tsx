@@ -14,6 +14,7 @@ import { loadDeskDocuments } from '@/modules/documents/documents';
 import { getFicha } from '@/modules/guests/ficha';
 import { countryOptions } from '@/modules/guests/fnrh-domains';
 import { relatedGuests } from '@/modules/guests/lgpd';
+import { manualMessageChannels } from '@/modules/messages/manual';
 import { getReservationFolio, type ReservationFolio } from '@/modules/reservations/folio';
 import { refundMethodFor } from '@/modules/reservations/payment-methods';
 import { previewCancellation } from '@/modules/reservations/refunds';
@@ -97,6 +98,10 @@ export default async function ReservationFolioPage({
         }),
       )
     : null;
+  // "Enviar ao hóspede" (pré-check-in e link de pagamento): só com WhatsApp autorizado ou e-mail.
+  const sendChannels = primaryAnonymized
+    ? []
+    : await manualMessageChannels(await headers(), tenantSlug, folio.id);
   const canApprove = can(ctx.role, 'refunds.approve');
   // LGPD (Dono e Gerente): outras reservas possivelmente da mesma pessoa.
   const related = can(ctx.role, 'guests.export_delete')
@@ -274,6 +279,7 @@ export default async function ReservationFolioPage({
                 tenantSlug={tenantSlug}
                 reservationId={folio.id}
                 initialLink={folio.paymentLink}
+                sendChannels={sendChannels}
               />
             ) : null}
             {canWrite && folio.lifecycle.canCheckIn && fichaMissing > 0 ? (
@@ -393,6 +399,7 @@ export default async function ReservationFolioPage({
               <PrecheckinCard
                 tenantSlug={tenantSlug}
                 reservationId={ficha.reservationId}
+                sendChannels={sendChannels}
                 submittedLabel={
                   ficha.precheckin?.submittedAt
                     ? dateTimeIn(ficha.precheckin.submittedAt, folio.timezone)

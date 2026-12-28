@@ -5,7 +5,11 @@ import { formatBRL } from '@/lib/money';
 import { deleteDocument } from '@/modules/documents/documents';
 import { addCompanion, removeCompanion } from '@/modules/guests/companions';
 import { saveFicha } from '@/modules/guests/ficha';
-import { issuePrecheckinLink, type PrecheckinLink } from '@/modules/guests/precheckin';
+import {
+  issuePrecheckinLink,
+  type IssuedPrecheckinLink,
+  type PrecheckinLink,
+} from '@/modules/guests/precheckin';
 import {
   deleteSensitive,
   revealSensitive,
@@ -13,7 +17,12 @@ import {
   type SensitiveView,
 } from '@/modules/guests/sensitive';
 import { setWhatsappOptIn } from '@/modules/guests/whatsapp-consent';
-import { createPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
+import {
+  createPaymentLink,
+  sendPaymentLinkMessage,
+  type PaymentLink,
+  type SentPaymentLink,
+} from '@/modules/payments/payment-link';
 import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
 import {
   approveRefund,
@@ -308,5 +317,34 @@ export async function issuePrecheckinLinkAction(
 ): Promise<Guarded<PrecheckinLink>> {
   return runFichaAction(tenantSlug, (h) =>
     issuePrecheckinLink(h, tenantSlug, readReservationId(form)),
+  );
+}
+
+/**
+ * "Enviar ao hóspede" no cartão do pré-check-in (`frontdesk.operate`, recusado com o hotel
+ * suspenso): gera um link novo (o anterior para de valer) e põe na fila pelo WhatsApp autorizado
+ * e pelo e-mail do hóspede.
+ */
+export async function sendPrecheckinMessageAction(
+  tenantSlug: string,
+  _prev: Guarded<IssuedPrecheckinLink> | null,
+  form: FormData,
+): Promise<Guarded<IssuedPrecheckinLink>> {
+  return runFichaAction(tenantSlug, (h) =>
+    issuePrecheckinLink(h, tenantSlug, { ...readReservationId(form), send: true }),
+  );
+}
+
+/**
+ * "Enviar ao hóspede" no cartão do link de pagamento (`frontdesk.operate`, recusado com o hotel
+ * suspenso): o mesmo link de "Gerar link", na fila pelo WhatsApp autorizado e pelo e-mail.
+ */
+export async function sendPaymentLinkMessageAction(
+  tenantSlug: string,
+  _prev: Guarded<SentPaymentLink> | null,
+  form: FormData,
+): Promise<Guarded<SentPaymentLink>> {
+  return runFichaAction(tenantSlug, (h) =>
+    sendPaymentLinkMessage(h, tenantSlug, readReservationId(form)),
   );
 }

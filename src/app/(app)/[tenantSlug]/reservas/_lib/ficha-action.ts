@@ -20,6 +20,7 @@ import {
 } from '@/modules/guests/ficha-rules';
 import { PrecheckinClosedError } from '@/modules/guests/precheckin';
 import type { SetWhatsappOptInInput } from '@/modules/guests/whatsapp-consent';
+import { MessageNotSentError } from '@/modules/messages/manual';
 
 import { type ActionFailure, type Guarded, runMemberAction } from '../../_lib/member-action';
 import { FormInputError, FormReader } from '../../_lib/settings-action';
@@ -80,7 +81,8 @@ function translateFichaError(error: unknown, at: number): ActionFailure {
   if (
     error instanceof GuestAnonymizedError ||
     error instanceof PrecheckinClosedError ||
-    error instanceof CompanionLimitError
+    error instanceof CompanionLimitError ||
+    error instanceof MessageNotSentError
   ) {
     return { ok: false, at, error: error.message };
   }

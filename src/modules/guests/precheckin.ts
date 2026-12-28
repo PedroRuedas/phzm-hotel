@@ -22,7 +22,7 @@ import type { HotelBrand } from '@/brands/types';
 import { publicUrl } from '@/config/public-url';
 import { addDays, fromDbDate, startOfDayIn, type LocalDate } from '@/lib/dates';
 import { normalizeBrPhone } from '@/lib/phone';
-import type { GuestDocumentKind } from '@/generated/prisma/enums';
+import type { GuestDocumentKind, MessageChannel } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
 import {
   DOCUMENTS_CONSENT_VERSION,
@@ -34,6 +34,9 @@ import {
   type DocumentDeps,
 } from '@/modules/documents/documents';
 import { recordWhatsappOptIn } from '@/modules/messages/consent';
+import { brDate, firstNameOf } from '@/modules/messages/enqueue';
+import { enqueueManualMessage } from '@/modules/messages/manual';
+import { BUTTON_PARAM } from '@/modules/messages/templates';
 import { InvalidTransitionError, lockReservation, mapped } from '@/modules/reservations/shared';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
@@ -193,23 +196,40 @@ export async function issuePrecheckinToken(
   return { token, preCheckinId, expiresAt, rotated };
 }
 
+/** O link emitido e, com `send`, os canais que entraram na fila agora. */
+export interface IssuedPrecheckinLink extends PrecheckinLink {
+  queued: MessageChannel[];
+}
+
+/**
+ * Até quando o aviso `pre_checkin` ainda faz sentido (§5.5.5): o início do dia da entrada, no
+ * fuso do hotel. Mandado no dia da entrada ou com o hóspede já hospedado, vale o prazo do link
+ * (senão o job o cancelaria como velho logo em seguida).
+ */
+function precheckinStaleAt(timezone: string, checkIn: LocalDate, expiresAt: Date, now: Date) {
+  const arrival = startOfDayIn(timezone, checkIn);
+  return arrival > now ? arrival : expiresAt;
+}
+
 /**
  * Emite (ou troca) o link de pré-check-in da reserva. Reemitir troca o token; o envio já
- * recebido continua recebido.
+ * recebido continua recebido. Com `send` (spec 5B §5.5.5, "Enviar ao hóspede"), enfileira o
+ * `pre_checkin` para o principal na mesma transação, pelos canais elegíveis; sem nenhum, recusa
+ * (`MessageNotSentError`) e o link anterior continua valendo. Recusado com o hotel suspenso.
  */
 export async function issuePrecheckinLink(
   headers: Headers,
   slug: string,
-  { reservationId }: { reservationId: string },
+  { reservationId, send = false }: { reservationId: string; send?: boolean },
   now: Date = new Date(),
   deps: { generateToken?: () => string } = {},
-): Promise<PrecheckinLink> {
+): Promise<IssuedPrecheckinLink> {
   const { tenantId, userId } = await requireMembership(headers, slug, 'frontdesk.operate');
   if (!z.uuid().safeParse(reservationId).success) throw new NotFoundError();
 
   return mapped(() =>
     withTenant(tenantId, async (tx) => {
-      const { token, rotated } = await issuePrecheckinToken(
+      const { token, preCheckinId, expiresAt, rotated } = await issuePrecheckinToken(
         tx,
         tenantId,
         reservationId,
@@ -220,13 +240,16 @@ export async function issuePrecheckinLink(
         where: { tenantId_id: { tenantId, id: reservationId } },
         select: {
           code: true,
-          guest: { select: { phone: true } },
-          tenant: { select: { name: true, brandKey: true } },
+          guestId: true,
+          guest: { select: { name: true, phone: true } },
+          tenant: { select: { name: true, brandKey: true, timezone: true } },
+          stays: { orderBy: { checkIn: 'asc' }, take: 1, select: { checkIn: true } },
         },
       });
       const brand = r.tenant.brandKey ? getBrand(r.tenant.brandKey) : null;
+      const hotelName = brand?.displayName ?? r.tenant.name;
       const link = buildPrecheckinLink(token, {
-        hotelName: brand?.displayName ?? r.tenant.name,
+        hotelName,
         code: r.code,
         phone: r.guest.phone,
       });
@@ -235,9 +258,28 @@ export async function issuePrecheckinLink(
         action: 'guest.precheckin_link_issued',
         entity: 'reservation',
         entityId: reservationId,
-        metadata: { reservationId, rotated, hasWhatsapp: link.whatsappUrl !== null },
+        metadata: { reservationId, rotated, hasWhatsapp: link.whatsappUrl !== null, send },
       });
-      return link;
+      let queued: MessageChannel[] = [];
+      if (send) {
+        const checkIn = fromDbDate(r.stays[0]!.checkIn);
+        queued = await enqueueManualMessage(tx, tenantId, userId, {
+          template: 'pre_checkin',
+          reservationId,
+          guestId: r.guestId,
+          params: {
+            nome: firstNameOf(r.guest.name),
+            hotel: hotelName,
+            entrada: brDate(checkIn),
+            [BUTTON_PARAM]: token,
+          },
+          // Sem o token em claro: o prefixo do hash identifica este link.
+          idempotencyBase: `pre_checkin:${preCheckinId}:${precheckinTokenHash(token).slice(0, 16)}`,
+          staleAt: precheckinStaleAt(r.tenant.timezone, checkIn, expiresAt, now),
+          now,
+        });
+      }
+      return { ...link, queued };
     }),
   );
 }

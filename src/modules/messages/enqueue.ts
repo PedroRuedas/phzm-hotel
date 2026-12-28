@@ -56,6 +56,10 @@ export type EnqueueResult = {
   queued: MessageChannel[];
   /** As linhas novas, para o audit `message.queued` dos envios manuais. */
   messages: QueuedMessage[];
+  /** Canais elegíveis (já cruzados com `channels`), mesmo os que já estavam na fila. */
+  eligible: MessageChannel[];
+  /** Nada foi gravado por falta da chave de cifra. */
+  skipped: boolean;
 };
 
 function last4(phone: string): string | null {
@@ -63,21 +67,30 @@ function last4(phone: string): string | null {
   return waId ? waId.slice(-4) : null;
 }
 
+type GuestReach = {
+  /** O template que sai: a variante `_sem_contato` quando o hotel não tem `whatsappContact`. */
+  template: TemplateName;
+  /** O `botao` do `wa.me` já preenchido (ou tirado) conforme o template. */
+  params: Record<string, string>;
+  phone: string | null;
+  toLookup: string | null;
+  eligible: MessageChannel[];
+};
+
 /**
- * Grava as linhas `QUEUED` dos canais elegíveis para o hóspede, na transação do chamador.
- * Hotel sem `whatsappContact`: a variante `_sem_contato` (sem botão). Sem a chave de cifra
- * (`PAYMENTS_ENCRYPTION_KEY`, exigida só com Mercado Pago, WhatsApp, FNRH ou documentos), não
- * enfileira nada: o evento (a reserva) segue.
+ * Quem o aviso alcança: lê o hóspede, o hotel (status e `whatsappContact`) e a supressão do
+ * número, e decide a variante e os canais elegíveis. `null` quando o hóspede não existe.
  */
-export async function enqueueGuestMessage(
+async function reachOf(
   tx: TenantTx,
   tenantId: string,
-  input: EnqueueInput,
-): Promise<EnqueueResult> {
-  const nothing: EnqueueResult = { queued: [], messages: [] };
+  guestId: string,
+  template: TemplateName,
+  inputParams: Record<string, string>,
+): Promise<GuestReach | null> {
   // Uma consulta por vez: a transação é uma conexão só.
   const guest = await tx.guest.findFirst({
-    where: { tenantId, id: input.guestId },
+    where: { tenantId, id: guestId },
     select: {
       phone: true,
       email: true,
@@ -86,7 +99,7 @@ export async function enqueueGuestMessage(
       anonymizedAt: true,
     },
   });
-  if (!guest) return nothing;
+  if (!guest) return null;
   const tenant = await tx.tenant.findUniqueOrThrow({
     where: { id: tenantId },
     select: { status: true },
@@ -97,13 +110,13 @@ export async function enqueueGuestMessage(
   });
 
   const contact = settings?.whatsappContact ?? null;
-  const params = { ...input.params };
-  let template = input.template;
-  if (TEMPLATES[template].button === 'wa_me') {
+  const params = { ...inputParams };
+  let resolved = template;
+  if (TEMPLATES[resolved].button === 'wa_me') {
     if (contact) {
       params[BUTTON_PARAM] = contact;
     } else {
-      template = WITHOUT_CONTACT[template] ?? template;
+      resolved = WITHOUT_CONTACT[resolved] ?? resolved;
       delete params[BUTTON_PARAM];
     }
   }
@@ -124,12 +137,41 @@ export async function enqueueGuestMessage(
     suppressed,
     anonymized: guest.anonymizedAt !== null,
     suspended: isPanelLocked(tenant.status),
-    template,
+    template: resolved,
   });
-  const channels = input.channels ? eligible.filter((c) => input.channels!.includes(c)) : eligible;
-  if (channels.length === 0) return nothing;
+  return { template: resolved, params, phone: guest.phone, toLookup, eligible };
+}
 
-  const result: EnqueueResult = { queued: [], messages: [] };
+/** Canais por onde o aviso sairia agora para o hóspede (sem gravar nada). */
+export async function guestMessageChannels(
+  tx: TenantTx,
+  tenantId: string,
+  guestId: string,
+  template: TemplateName,
+): Promise<MessageChannel[]> {
+  return (await reachOf(tx, tenantId, guestId, template, {}))?.eligible ?? [];
+}
+
+/**
+ * Grava as linhas `QUEUED` dos canais elegíveis para o hóspede, na transação do chamador.
+ * Hotel sem `whatsappContact`: a variante `_sem_contato` (sem botão). Sem a chave de cifra
+ * (`PAYMENTS_ENCRYPTION_KEY`, exigida só com Mercado Pago, WhatsApp, FNRH ou documentos), não
+ * enfileira nada (`skipped`): o evento (a reserva) segue.
+ */
+export async function enqueueGuestMessage(
+  tx: TenantTx,
+  tenantId: string,
+  input: EnqueueInput,
+): Promise<EnqueueResult> {
+  const reach = await reachOf(tx, tenantId, input.guestId, input.template, input.params);
+  if (!reach) return { queued: [], messages: [], eligible: [], skipped: false };
+  const { template, params, phone, toLookup } = reach;
+  const channels = input.channels
+    ? reach.eligible.filter((c) => input.channels!.includes(c))
+    : reach.eligible;
+  if (channels.length === 0) return { queued: [], messages: [], eligible: [], skipped: false };
+
+  const result: EnqueueResult = { queued: [], messages: [], eligible: channels, skipped: false };
   const plain = JSON.stringify(params);
   for (const channel of channels) {
     const id = randomUUID();
@@ -141,7 +183,7 @@ export async function enqueueGuestMessage(
       console.error(
         JSON.stringify({ event: 'messages.enqueue_skipped', tenantId, code: 'NO_ENCRYPTION_KEY' }),
       );
-      return nothing;
+      return { queued: [], messages: [], eligible: channels, skipped: true };
     }
     const whatsapp = channel === 'WHATSAPP';
     const { count } = await tx.messageLog.createMany({
@@ -157,7 +199,7 @@ export async function enqueueGuestMessage(
           idempotencyKey: `${input.idempotencyBase}:${channel}`,
           paramsEnc,
           toLookup: whatsapp ? toLookup : null,
-          toLast4: whatsapp && guest.phone ? last4(guest.phone) : null,
+          toLast4: whatsapp && phone ? last4(phone) : null,
           senderId: whatsapp ? whatsappSenderId() : null,
           nextAttemptAt: input.now,
           staleAt: input.staleAt,
@@ -176,9 +218,14 @@ export async function enqueueGuestMessage(
 }
 
 /** `2034-02-10` → `10/02/2034`. */
-function brDate(d: LocalDate): string {
+export function brDate(d: LocalDate): string {
   const [y, m, day] = d.split('-');
   return `${day}/${m}/${y}`;
+}
+
+/** O `{{nome}}` dos templates: só o primeiro nome. */
+export function firstNameOf(name: string): string {
+  return name.trim().split(/\s+/)[0] ?? '';
 }
 
 /**
@@ -202,16 +249,17 @@ export async function enqueueReservationConfirmed(
       stays: { select: { checkIn: true, checkOut: true } },
     },
   });
-  if (reservation.stays.length === 0) return { queued: [], messages: [] };
+  if (reservation.stays.length === 0) {
+    return { queued: [], messages: [], eligible: [], skipped: false };
+  }
   const checkIns = reservation.stays.map((s) => fromDbDate(s.checkIn)).sort();
   const checkOuts = reservation.stays.map((s) => fromDbDate(s.checkOut)).sort();
-  const firstName = reservation.guest.name.trim().split(/\s+/)[0] ?? '';
   return enqueueGuestMessage(tx, tenantId, {
     template: 'reserva_confirmada',
     reservationId,
     guestId: reservation.guestId,
     params: {
-      nome: firstName,
+      nome: firstNameOf(reservation.guest.name),
       codigo: reservation.code,
       hotel: reservation.tenant.name,
       entrada: brDate(checkIns[0]!),

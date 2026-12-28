@@ -173,6 +173,8 @@ const FRONT_DESK_ALLOWED = new Set([
   'deleteDocumentAction',
   'issuePrecheckinLinkAction',
   'setWhatsappOptInAction',
+  'sendPrecheckinMessageAction',
+  'sendPaymentLinkMessageAction',
 ]);
 
 const TENANT_APP = path.resolve(__dirname, '../../src/app/(app)/[tenantSlug]');

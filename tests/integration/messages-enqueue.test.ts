@@ -1,10 +1,20 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import pg from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+let requestHeaders = new Headers();
+vi.mock('next/headers', () => ({ headers: async () => requestHeaders }));
+vi.mock('next/cache', () => ({ revalidatePath: () => undefined }));
+
+import {
+  sendPaymentLinkMessageAction,
+  sendPrecheckinMessageAction,
+} from '@/app/(app)/[tenantSlug]/reservas/[code]/actions';
+import { startOfDayIn, type LocalDate } from '@/lib/dates';
 import { createRoomType } from '@/modules/inventory/inventory';
 import { enqueueGuestMessage } from '@/modules/messages/enqueue';
+import { manualMessageChannels } from '@/modules/messages/manual';
 import { cancelReservation } from '@/modules/reservations/change';
 import { applyDepositApproved, confirmDeposit } from '@/modules/reservations/deposit';
 import { createDeskReservation } from '@/modules/reservations/desk';
@@ -344,6 +354,182 @@ describe('enqueueGuestMessage', () => {
     expect((await run()).queued).toEqual(['WHATSAPP']);
     expect((await run()).queued).toEqual([]);
     expect(await messagesOf(reservationId)).toHaveLength(2);
+  });
+});
+
+/** Form das actions da ficha: só a reserva. */
+function reservationForm(reservationId: string): FormData {
+  const form = new FormData();
+  form.set('reservationId', reservationId);
+  return form;
+}
+
+interface AuditRow {
+  actor_user_id: string | null;
+  entity: string;
+  entity_id: string | null;
+  metadata: Record<string, unknown>;
+}
+
+async function queuedAudits(tenantId: string): Promise<AuditRow[]> {
+  const { rows } = await owner.query<AuditRow>(
+    `select actor_user_id, entity, entity_id, metadata from audit_log
+      where tenant_id = $1 and action = 'message.queued' order by created_at, id`,
+    [tenantId],
+  );
+  return rows;
+}
+
+const SUSPENDED = 'Assinatura suspensa. Só o dono pode reativar, na página Assinatura.';
+
+describe('envio manual pela ficha (pré-check-in e link de pagamento)', () => {
+  it('pré-check-in: link novo na fila por canal, audit message.queued sem contato', async () => {
+    setWhatsAppClientForTests(new FakeWhatsApp());
+    const h = await hotel('manualpre');
+    const { reservationId } = await deskReservation(h);
+    requestHeaders = h.headers;
+    expect(await manualMessageChannels(h.headers, h.slug, reservationId)).toEqual([
+      'WHATSAPP',
+      'EMAIL',
+    ]);
+
+    const result = await sendPrecheckinMessageAction(h.slug, null, reservationForm(reservationId));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.queued).toEqual(['WHATSAPP', 'EMAIL']);
+    const token = result.value.url.split('/pre-checkin/')[1]!;
+    const prefix = createHash('sha256').update(token).digest('hex').slice(0, 16);
+    const { rows: pre } = await owner.query<{ id: string }>(
+      'select id from pre_checkin where reservation_id = $1',
+      [reservationId],
+    );
+    const preCheckinId = pre[0]!.id;
+
+    const rows = (await messagesOf(reservationId)).filter((r) => r.template === 'pre_checkin');
+    expect(rows.map((r) => r.idempotency_key).sort()).toEqual([
+      `pre_checkin:${preCheckinId}:${prefix}:EMAIL`,
+      `pre_checkin:${preCheckinId}:${prefix}:WHATSAPP`,
+    ]);
+    const { rows: tz } = await owner.query<{ timezone: string }>(
+      'select timezone from tenant where id = $1',
+      [h.tenantId],
+    );
+    const checkInStart = startOfDayIn(tz[0]!.timezone, '2034-02-10' as LocalDate);
+    for (const row of rows) {
+      expect(row.status).toBe('QUEUED');
+      expect(row.queued_by_user_id).not.toBeNull();
+      expect(row.stale_at?.toISOString()).toBe(checkInStart.toISOString());
+      expect(row.params_enc).not.toContain(token);
+      expect(paramsOf(row)).toEqual({
+        nome: 'Carlos',
+        hotel: h.name,
+        entrada: '10/02/2034',
+        botao: token,
+      });
+    }
+
+    const audits = await queuedAudits(h.tenantId);
+    expect(audits).toHaveLength(2);
+    for (const audit of audits) {
+      expect(audit.actor_user_id).toBe(rows[0]!.queued_by_user_id);
+      expect(audit.entity).toBe('message_log');
+      const row = rows.find((r) => r.id === audit.entity_id)!;
+      expect(audit.metadata).toEqual({
+        messageId: row.id,
+        template: 'pre_checkin',
+        channel: row.channel,
+      });
+      const text = JSON.stringify(audit.metadata);
+      for (const secret of [PHONE, WA_ID, '4321', EMAIL, token]) {
+        expect(text).not.toContain(secret);
+      }
+    }
+
+    // Enviar de novo troca o link (o anterior deixa de valer): duas linhas novas.
+    const again = await sendPrecheckinMessageAction(h.slug, null, reservationForm(reservationId));
+    expect(again.ok).toBe(true);
+    const all = (await messagesOf(reservationId)).filter((r) => r.template === 'pre_checkin');
+    expect(all).toHaveLength(4);
+  });
+
+  it('link de pagamento: chave pelo prefixo do token, duas vezes = uma linha por canal', async () => {
+    setWhatsAppClientForTests(new FakeWhatsApp());
+    const h = await hotel('manualpay');
+    const { reservationId, code } = await deskReservation(h, { awaitDeposit: true });
+    requestHeaders = h.headers;
+
+    const first = await sendPaymentLinkMessageAction(h.slug, null, reservationForm(reservationId));
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    if (!first.ok) return;
+    expect(first.value.queued).toEqual(['WHATSAPP', 'EMAIL']);
+    const { rows: res } = await owner.query<{ public_token: string; hold_expires_at: Date }>(
+      'select public_token, hold_expires_at from reservation where id = $1',
+      [reservationId],
+    );
+    const token = res[0]!.public_token;
+    expect(first.value.url).toContain(`/reservar/${h.slug}/r/${token}`);
+    const prefix = createHash('sha256').update(token).digest('hex').slice(0, 16);
+
+    const second = await sendPaymentLinkMessageAction(h.slug, null, reservationForm(reservationId));
+    expect(second.ok && second.value.queued).toEqual([]);
+
+    const rows = await messagesOf(reservationId);
+    expect(rows.map((r) => r.idempotency_key)).toEqual([
+      `link_pagamento:${reservationId}:${prefix}:EMAIL`,
+      `link_pagamento:${reservationId}:${prefix}:WHATSAPP`,
+    ]);
+    for (const row of rows) {
+      expect(row.template).toBe('link_pagamento');
+      expect(row.stale_at?.toISOString()).toBe(res[0]!.hold_expires_at.toISOString());
+      expect(paramsOf(row)).toEqual({
+        nome: 'Carlos',
+        codigo: code,
+        hotel: h.name,
+        botao: `${h.slug}/r/${token}`,
+      });
+    }
+    // Só as duas linhas novas viram audit: a repetição não grava nada.
+    expect(await queuedAudits(h.tenantId)).toHaveLength(2);
+  });
+
+  it('sem WhatsApp autorizado nem e-mail: recusa e não troca o link', async () => {
+    setWhatsAppClientForTests(new FakeWhatsApp());
+    const h = await hotel('manualnone');
+    const { reservationId } = await deskReservation(h, {
+      whatsappOptIn: false,
+      email: '',
+      awaitDeposit: true,
+    });
+    requestHeaders = h.headers;
+    expect(await manualMessageChannels(h.headers, h.slug, reservationId)).toEqual([]);
+    const pre = await sendPrecheckinMessageAction(h.slug, null, reservationForm(reservationId));
+    expect(pre).toMatchObject({ ok: false });
+    expect((pre as { error: string }).error).toMatch(/WhatsApp autorizado nem e-mail/);
+    const pay = await sendPaymentLinkMessageAction(h.slug, null, reservationForm(reservationId));
+    expect(pay).toMatchObject({ ok: false });
+    const { rows } = await owner.query(
+      `select (select count(*)::int from pre_checkin where reservation_id = $1) as pre,
+              (select public_token from reservation where id = $1) as token`,
+      [reservationId],
+    );
+    expect(rows[0]).toEqual({ pre: 0, token: null });
+    expect(await messagesOf(reservationId)).toHaveLength(0);
+    expect(await queuedAudits(h.tenantId)).toHaveLength(0);
+  });
+
+  it('hotel suspenso: as duas actions recusam sem gravar nada', async () => {
+    setWhatsAppClientForTests(new FakeWhatsApp());
+    const h = await hotel('manualsusp');
+    const { reservationId } = await deskReservation(h, { awaitDeposit: true });
+    await owner.query(`update tenant set status = 'SUSPENDED' where id = $1`, [h.tenantId]);
+    requestHeaders = h.headers;
+    expect(await manualMessageChannels(h.headers, h.slug, reservationId)).toEqual([]);
+    const pre = await sendPrecheckinMessageAction(h.slug, null, reservationForm(reservationId));
+    expect(pre).toMatchObject({ ok: false, error: SUSPENDED });
+    const pay = await sendPaymentLinkMessageAction(h.slug, null, reservationForm(reservationId));
+    expect(pay).toMatchObject({ ok: false, error: SUSPENDED });
+    expect(await messagesOf(reservationId)).toHaveLength(0);
+    expect(await queuedAudits(h.tenantId)).toHaveLength(0);
   });
 });
 
