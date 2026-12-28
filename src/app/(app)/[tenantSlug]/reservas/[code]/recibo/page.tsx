@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import Link from 'next/link';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { Button } from '@/components/ui/button';
 import { formatBRL } from '@/lib/money';
 import { formatPhone } from '@/lib/phone';
@@ -22,6 +23,8 @@ export default async function ReceiptPage({
   params,
 }: PageProps<'/[tenantSlug]/reservas/[code]/recibo'>) {
   const { tenantSlug, code } = await params;
+  const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   const requestHeaders = await headers();
   const back = `/${tenantSlug}/reservas/${code}`;
   const { folio, settings } = await guardPage(back, async () => {
@@ -37,7 +40,6 @@ export default async function ReceiptPage({
     );
     return { folio, settings };
   });
-  const ctx = await getTenantContext(tenantSlug);
   const { total, extras, paid, balance } = folio.balance;
   const items = folio.items.filter((item) => !item.voided);
   const payments = folio.payments.filter((payment) => payment.status === 'APPROVED');
