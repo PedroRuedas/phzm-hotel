@@ -24,11 +24,16 @@ import { createRoomType } from '@/modules/inventory/inventory';
 import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { recordDeskPayment } from '@/modules/reservations/payments';
+import { writeSensitive } from '@/modules/guests/sensitive';
 import { InvalidTransitionError } from '@/modules/reservations/shared';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
 import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 import { db } from '@/server/db/client';
+import type { OwnerQuery } from '@/server/db/owner';
+import { withTenant } from '@/server/db/tenant';
+import { MemoryStorage } from '@/server/storage/memory-storage';
+import { runDocumentsPurge } from '@/worker/jobs/documents-purge';
 
 import { signInHeaders } from '../setup/auth';
 import { ownerUrl } from '../setup/db';
@@ -288,6 +293,8 @@ describe('relatedGuests', () => {
     const row = found.find((f) => f.guestId === byEmail.guestId)!;
     expect(row).toEqual({
       guestId: byEmail.guestId,
+      relation: 'CONTACT',
+      name: null,
       reservationCode: byEmail.code,
       checkIn: '2034-02-10',
       status: 'CHECKED_OUT',
@@ -587,7 +594,13 @@ describe('anonymizeGuests', () => {
 
     const audit = await auditOf(h.tenantId, 'guest.anonymized');
     expect(audit).toHaveLength(1);
-    expect(audit[0]!.metadata).toEqual({ guests: 2, reservations: 2, preCheckins: 1 });
+    expect(audit[0]!.metadata).toEqual({
+      guests: 2,
+      reservations: 2,
+      preCheckins: 1,
+      documents: 0,
+      reason: 'MANUAL',
+    });
     expectNoPersonalData(audit);
 
     // De novo: o hóspede da reserva já foi anonimizado.
@@ -719,5 +732,222 @@ describe('anonymizeGuestsAction', () => {
     expect(ok).toMatchObject({ ok: true });
     expect((await guestRow(r.guestId)).name).toBe(ANONYMIZED_NAME);
     expect((await guestRow(active.guestId)).name).toBe('Ana Lima');
+  });
+});
+
+// Fase 5B §5.2.1 e §5.6: acompanhantes, dados sensíveis e fotos de documento na LGPD.
+
+/** Descoberta restrita aos hotéis do teste (os outros arquivos rodam no mesmo banco). */
+function only(...tenantIds: string[]): OwnerQuery {
+  return {
+    async query<R extends Record<string, unknown>>() {
+      return { rows: tenantIds.map((id) => ({ id })) as unknown as R[] };
+    },
+  };
+}
+
+/** Acompanhante só em `reservation_guest` (como o balcão ou o pré-check-in gravam). */
+async function companion(h: Hotel, reservationId: string, name: string): Promise<string> {
+  const { rows } = await owner.query<{ id: string }>(
+    `insert into guest (id, tenant_id, name, created_at)
+     values (gen_random_uuid(), $1, $2, now()) returning id`,
+    [h.tenantId, name],
+  );
+  const guestId = rows[0]!.id;
+  await owner.query(
+    `insert into reservation_guest (id, tenant_id, reservation_id, guest_id, is_primary, position, created_at)
+     values (gen_random_uuid(), $1, $2, $3, false, 1, now())`,
+    [h.tenantId, reservationId, guestId],
+  );
+  return guestId;
+}
+
+/** Foto de documento gravada direto no banco e no storage em memória. */
+async function doc(
+  storage: MemoryStorage,
+  h: Hotel,
+  reservationId: string,
+  opts: { guestId?: string; preCheckinId?: string } = {},
+): Promise<{ id: string; key: string }> {
+  const id = randomUUID();
+  const key = `${h.tenantId}/${id}`;
+  await owner.query(
+    `insert into guest_document
+       (id, tenant_id, guest_id, reservation_id, pre_checkin_id, slot, upload_token_prefix, kind,
+        storage_key, mime, size_bytes, sha256, consent_version, created_at)
+     values ($1, $2, $3, $4, $5, $6, $7, 'FRONT', $8, 'image/jpeg', 3, $9, '2026-12-22', now())`,
+    [
+      id,
+      h.tenantId,
+      opts.guestId ?? null,
+      reservationId,
+      opts.preCheckinId ?? null,
+      opts.guestId ? null : 0,
+      opts.guestId ? null : 'a'.repeat(16),
+      key,
+      'f'.repeat(64),
+    ],
+  );
+  await storage.put(key, new Uint8Array([1, 2, 3]));
+  return { id, key };
+}
+
+async function docRows(ids: string[]) {
+  const { rows } = await owner.query<{
+    id: string;
+    deleted_at: Date | null;
+    delete_reason: string | null;
+    purged_at: Date | null;
+    storage_key: string | null;
+    sha256: string | null;
+  }>(
+    `select id, deleted_at, delete_reason, purged_at, storage_key, sha256
+       from guest_document where id = any($1::uuid[]) order by id`,
+    [ids],
+  );
+  return rows;
+}
+
+async function preCheckinOf(reservationId: string): Promise<string> {
+  const { rows } = await owner.query<{ id: string }>(
+    'select id from pre_checkin where reservation_id = $1',
+    [reservationId],
+  );
+  return rows[0]!.id;
+}
+
+describe('LGPD com documentos, dados sensíveis e acompanhantes (Fase 5B)', () => {
+  it('exporta documentos só como registro e os dados sensíveis (auditados); anonimizar marca tudo e o expurgo apaga os arquivos', async () => {
+    const h = await hotel('docs');
+    const storage = new MemoryStorage();
+    const r = await fullReservation(h);
+    expect((await guestRow(r.guestId)).cpf_lookup).not.toBeNull();
+    await withTenant(h.tenantId, (tx) =>
+      writeSensitive(
+        tx,
+        h.tenantId,
+        r.guestId,
+        { race: 'PARDA', disability: 'NAO', disabilityType: null },
+        { source: 'DESK', consentedBy: 'DESK', now: NOW },
+      ),
+    );
+    const front = await doc(storage, h, r.reservationId, { guestId: r.guestId });
+    const back = await doc(storage, h, r.reservationId, { guestId: r.guestId });
+    const loose = await doc(storage, h, r.reservationId, {
+      preCheckinId: await preCheckinOf(r.reservationId),
+    });
+
+    const out = await exportGuests(h.headers, h.slug, [r.guestId], NOW);
+    const g = out.guests[0]!;
+    expect(g.documents).toHaveLength(2);
+    expect(g.documents[0]).toEqual({
+      kind: 'FRONT',
+      mime: 'image/jpeg',
+      sizeBytes: 3,
+      sha256: 'f'.repeat(64),
+      createdAt: expect.any(String),
+      deletedAt: null,
+    });
+    expect(g.sensitive).toMatchObject({
+      race: 'PARDA',
+      disability: 'NAO',
+      disabilityType: null,
+      consentedBy: 'DESK',
+    });
+    const text = JSON.stringify(out);
+    expect(text).not.toContain(front.key);
+    expect(text).not.toContain('storageKey');
+    const viewed = await auditOf(h.tenantId, 'guest.sensitive_viewed');
+    expect(viewed).toEqual([
+      { metadata: { guestId: r.guestId, reason: 'EXPORT' }, entity_id: r.guestId },
+    ]);
+
+    await anonymizeGuests(
+      h.headers,
+      h.slug,
+      { reservationId: r.reservationId, guestIds: [], confirmName: 'Ana Lima' },
+      NOW,
+    );
+    const ids = [front.id, back.id, loose.id];
+    const marked = await docRows(ids);
+    expect(marked.map((d) => d.delete_reason)).toEqual(['ANONYMIZED', 'ANONYMIZED', 'ANONYMIZED']);
+    expect(marked.every((d) => d.deleted_at && !d.purged_at)).toBe(true);
+    const { rows: sensitive } = await owner.query(
+      'select 1 from guest_sensitive where guest_id = $1',
+      [r.guestId],
+    );
+    expect(sensitive).toHaveLength(0);
+    expect((await guestRow(r.guestId)).cpf_lookup).toBeNull();
+    const audit = await auditOf(h.tenantId, 'guest.anonymized');
+    expect(audit[0]!.metadata).toMatchObject({ documents: 3, reason: 'MANUAL' });
+
+    const result = await runDocumentsPurge({ now: () => NOW, storage }, only(h.tenantId));
+    expect(result.purged).toBe(3);
+    expect(storage.objects.size).toBe(0);
+    const purged = await docRows(ids);
+    expect(purged.every((d) => d.purged_at && !d.storage_key && !d.sha256)).toBe(true);
+  });
+
+  it('acompanhante (só em reservation_guest) de reserva CHECKED_IN → recusa a anonimização, nada muda', async () => {
+    const h = await hotel('comp-active');
+    const main = await reservation(h, { name: 'Ana Lima' }, 'CHECKED_OUT');
+    const other = await reservation(h, { name: 'Bruno Costa' }, 'CHECKED_IN');
+    const carla = await companion(h, other.reservationId, 'Carla Dias');
+
+    const error = await anonymizeGuests(
+      h.headers,
+      h.slug,
+      { reservationId: main.reservationId, guestIds: [carla], confirmName: 'Ana Lima' },
+      NOW,
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(InvalidTransitionError);
+    expect((error as Error).message).toContain(other.code);
+    expect((await guestRow(carla)).name).toBe('Carla Dias');
+    expect((await guestRow(main.guestId)).name).toBe('Ana Lima');
+    expect(await auditOf(h.tenantId, 'guest.anonymized')).toHaveLength(0);
+  });
+
+  it('anonimizar um acompanhante de reserva encerrada marca a foto solta daquela reserva e conta a reserva', async () => {
+    const h = await hotel('comp-done');
+    const storage = new MemoryStorage();
+    const main = await reservation(h, { name: 'Ana Lima' }, 'CHECKED_OUT');
+    const other = await reservation(h, { name: 'Bruno Costa' }, 'CHECKED_OUT');
+    const carla = await companion(h, other.reservationId, 'Carla Dias');
+    const { rows } = await owner.query<{ id: string }>(
+      `insert into pre_checkin (id, tenant_id, reservation_id, token_hash, expires_at, created_at)
+       values (gen_random_uuid(), $1, $2, $3, now() + interval '1 day', now()) returning id`,
+      [h.tenantId, other.reservationId, randomBytes(32).toString('hex')],
+    );
+    const loose = await doc(storage, h, other.reservationId, { preCheckinId: rows[0]!.id });
+
+    await anonymizeGuests(
+      h.headers,
+      h.slug,
+      { reservationId: main.reservationId, guestIds: [carla], confirmName: 'Ana Lima' },
+      NOW,
+    );
+    expect((await docRows([loose.id]))[0]!.delete_reason).toBe('ANONYMIZED');
+    expect((await guestRow(carla)).name).toBe(ANONYMIZED_NAME);
+    expect((await guestRow(other.guestId)).name).toBe('Bruno Costa');
+    const audit = await auditOf(h.tenantId, 'guest.anonymized');
+    expect(audit[0]!.metadata).toMatchObject({ guests: 2, reservations: 2, documents: 1 });
+  });
+
+  it('relatedGuests do principal lista o acompanhante da reserva, com o nome', async () => {
+    const h = await hotel('comp-rel');
+    const main = await reservation(h, { name: 'Ana Lima' }, 'CONFIRMED');
+    const carla = await companion(h, main.reservationId, 'Carla Dias');
+
+    const found = await relatedGuests(h.headers, h.slug, main.reservationId);
+    expect(found).toEqual([
+      {
+        guestId: carla,
+        relation: 'COMPANION',
+        name: 'Carla Dias',
+        reservationCode: main.code,
+        checkIn: '2034-02-10',
+        status: 'CONFIRMED',
+      },
+    ]);
   });
 });

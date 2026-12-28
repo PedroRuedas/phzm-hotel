@@ -1,7 +1,11 @@
 import { PgBoss } from 'pg-boss';
 
+import type { ObjectStorage } from '@/server/storage/storage';
+
 import { runBillingTick } from './jobs/billing-tick';
+import { runDocumentsPurge } from './jobs/documents-purge';
 import { runExpireReservations } from './jobs/expire-reservations';
+import { runGuestsRetention } from './jobs/guests-retention';
 import { runHeartbeat } from './jobs/heartbeat';
 import { runIcalSync } from './jobs/ical-sync';
 import { runPaymentsSweep } from './jobs/payments-sweep';
@@ -18,10 +22,15 @@ export const QUEUES = {
   paymentsSweep: 'payments.sweep',
   icalSync: 'ical.sync',
   billingTick: 'billing.tick',
+  documentsPurge: 'documents.purge',
+  guestsRetention: 'guests.retention',
 } as const;
 
-/** Dependências injetadas nos handlers (relógio, e nas próximas fases, clientes externos). */
-export type JobDeps = { now: () => Date };
+/**
+ * Dependências injetadas nos handlers: o relógio e os clientes externos. `storage` ausente usa
+ * `getStorage()`; `null` = sem storage configurado.
+ */
+export type JobDeps = { now: () => Date; storage?: ObjectStorage | null };
 
 export type RegisterOptions = {
   /** Intervalo de polling dos workers, em segundos (mínimo 0.5). Padrão do pg-boss: 2. */
@@ -86,4 +95,14 @@ export async function registerJobs(
   await boss.createQueue(QUEUES.billingTick);
   await work(QUEUES.billingTick, () => runBillingTick(deps));
   await boss.schedule(QUEUES.billingTick, '15 3 * * *');
+
+  // Fotos de documento: órfãs, expurgo dos arquivos apagados e parâmetros de mensagens antigas.
+  await boss.createQueue(QUEUES.documentsPurge);
+  await work(QUEUES.documentsPurge, () => runDocumentsPurge(deps));
+  await boss.schedule(QUEUES.documentsPurge, '*/15 * * * *');
+
+  // Prazo das fotos de documento e os hashes de busca que faltam.
+  await boss.createQueue(QUEUES.guestsRetention);
+  await work(QUEUES.guestsRetention, () => runGuestsRetention(deps));
+  await boss.schedule(QUEUES.guestsRetention, '30 4 * * *');
 }

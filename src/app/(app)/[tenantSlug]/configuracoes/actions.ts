@@ -1,7 +1,13 @@
 'use server';
 
 import type { ActionResult, ActionState } from '@/lib/action-result';
-import { DEPOSIT_TYPES, PIX_KEY_TYPES, updateTenantSettings } from '@/modules/settings/settings';
+import {
+  DEPOSIT_TYPES,
+  PIX_KEY_TYPES,
+  PRECHECKIN_DOCUMENTS_MODES,
+  updatePrivacySettings,
+  updateTenantSettings,
+} from '@/modules/settings/settings';
 
 import { FormReader, runSettingsAction } from '../_lib/settings-action';
 
@@ -76,6 +82,52 @@ export async function updateSettingsAction(
     },
     async (h) => {
       await updateTenantSettings(h, tenantSlug, readSettings(form));
+    },
+  );
+}
+
+const PRIVACY_FIELDS = {
+  documentRetentionDays: 'Informe de 0 a 1.825 dias.',
+  precheckinDocuments: 'Escolha se o pré-check-in pede a foto do documento.',
+};
+
+/**
+ * Prazo das fotos de documento e documentos no pré-check-in (`settings.manage`). Sem storage no
+ * servidor, a escolha do pré-check-in não vem no formulário e fica como está.
+ */
+function readPrivacy(form: FormData) {
+  const f = new FormReader(form);
+  const documentRetentionDays = f.int(
+    'documentRetentionDays',
+    PRIVACY_FIELDS.documentRetentionDays,
+  );
+  const rawMode = f.text('precheckinDocuments');
+  const precheckinDocuments = rawMode ? oneOf(PRECHECKIN_DOCUMENTS_MODES, rawMode) : null;
+  if (rawMode && !precheckinDocuments) {
+    f.fail('precheckinDocuments', PRIVACY_FIELDS.precheckinDocuments);
+  }
+  f.done();
+  return {
+    documentRetentionDays,
+    ...(precheckinDocuments ? { precheckinDocuments } : {}),
+  };
+}
+
+export async function updatePrivacySettingsAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  return runSettingsAction(
+    tenantSlug,
+    {
+      page: 'configuracoes',
+      revalidate: ['configuracoes'],
+      success: 'Privacidade salva.',
+      fieldMessages: PRIVACY_FIELDS,
+    },
+    async (h) => {
+      await updatePrivacySettings(h, tenantSlug, readPrivacy(form));
     },
   );
 }

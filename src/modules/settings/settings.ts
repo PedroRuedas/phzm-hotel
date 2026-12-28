@@ -170,3 +170,87 @@ export async function updateTenantSettings(
     });
   });
 }
+
+/** Documentos no pré-check-in (Fase 5B §5.1.7). */
+export const PRECHECKIN_DOCUMENTS_MODES = ['OFF', 'OPTIONAL', 'REQUIRED'] as const;
+export type PrecheckinDocumentsSetting = (typeof PRECHECKIN_DOCUMENTS_MODES)[number];
+
+/** Privacidade (Fase 5B §5.1.6, §5.6): prazo das fotos de documento e documentos no pré-check-in. */
+export interface PrivacySettingsView {
+  /** Dias depois da saída até as fotos serem apagadas (0 = no dia seguinte). */
+  documentRetentionDays: number;
+  precheckinDocuments: PrecheckinDocumentsSetting;
+}
+
+export const PRIVACY_DEFAULTS: PrivacySettingsView = {
+  documentRetentionDays: 90,
+  precheckinDocuments: 'OPTIONAL',
+};
+
+export const MAX_DOCUMENT_RETENTION_DAYS = 1825;
+
+const privacyPatch = z
+  .object({
+    documentRetentionDays: z.number().int().min(0).max(MAX_DOCUMENT_RETENTION_DAYS),
+    precheckinDocuments: z.enum(PRECHECKIN_DOCUMENTS_MODES),
+  })
+  .partial();
+
+export type PrivacySettingsPatch = z.input<typeof privacyPatch>;
+
+/** Privacidade do hotel dentro de uma transação de tenant; sem linha, os padrões. */
+export async function getPrivacySettings(
+  tx: TenantTx,
+  tenantId: string,
+): Promise<PrivacySettingsView> {
+  const row = await tx.tenantSettings.findFirst({
+    where: { tenantId },
+    select: { documentRetentionDays: true, precheckinDocuments: true },
+  });
+  return row ? { ...row } : { ...PRIVACY_DEFAULTS };
+}
+
+/** Privacidade para a tela de configurações. Exige `settings.manage`. */
+export async function getTenantPrivacySettings(
+  headers: Headers,
+  tenantSlug: string,
+): Promise<PrivacySettingsView> {
+  const { tenantId } = await requireMembership(headers, tenantSlug, 'settings.manage', {
+    allowWhenSuspended: true,
+  });
+  return withTenant(tenantId, (tx) => getPrivacySettings(tx, tenantId));
+}
+
+/**
+ * Grava só as chaves presentes no patch cujo valor muda. Audita `settings.updated` com os nomes
+ * dos campos alterados; sem mudança, nada é gravado.
+ */
+export async function updatePrivacySettings(
+  headers: Headers,
+  tenantSlug: string,
+  rawPatch: PrivacySettingsPatch,
+): Promise<void> {
+  const { tenantId, userId } = await requireMembership(headers, tenantSlug, 'settings.manage');
+  const parsed = definedOnly(privacyPatch.parse(rawPatch));
+  await withTenant(tenantId, async (tx) => {
+    const current = await getPrivacySettings(tx, tenantId);
+    const patch = Object.fromEntries(
+      Object.entries(parsed).filter(
+        ([key, value]) => current[key as keyof PrivacySettingsView] !== value,
+      ),
+    ) as PrivacySettingsPatch;
+    if (Object.keys(patch).length === 0) return;
+    await tx.tenantSettings.upsert({
+      where: { tenantId },
+      create: { tenantId, ...patch },
+      update: patch,
+    });
+    await recordAudit(tx, {
+      actorUserId: userId,
+      action: 'settings.updated',
+      entity: 'tenant_settings',
+      entityId: tenantId,
+      metadata: { fields: Object.keys(patch) },
+    });
+  });
+}

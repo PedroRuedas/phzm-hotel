@@ -80,3 +80,40 @@ export async function guestCapacity(
   });
   return (sum._sum.adults ?? 0) + (sum._sum.children ?? 0);
 }
+
+export interface GuestReservationLink {
+  guestId: string;
+  reservationId: string;
+}
+
+/**
+ * Em que reservas cada hóspede de `guestIds` está: como principal (`Reservation.guestId`) ou como
+ * acompanhante (`reservation_guest`). Usado pela LGPD para achar as reservas afetadas e os
+ * acompanhantes. Sem repetição; ordem por reserva e hóspede.
+ */
+export async function guestReservationLinks(
+  tx: TenantTx,
+  tenantId: string,
+  guestIds: readonly string[],
+): Promise<GuestReservationLink[]> {
+  if (guestIds.length === 0) return [];
+  const ids = [...guestIds];
+  const primaries = await tx.reservation.findMany({
+    where: { tenantId, guestId: { in: ids } },
+    select: { id: true, guestId: true },
+  });
+  const links = await tx.reservationGuest.findMany({
+    where: { tenantId, guestId: { in: ids } },
+    select: { reservationId: true, guestId: true },
+  });
+  const seen = new Map<string, GuestReservationLink>();
+  for (const row of [
+    ...primaries.map((r) => ({ guestId: r.guestId, reservationId: r.id })),
+    ...links,
+  ]) {
+    seen.set(`${row.reservationId}:${row.guestId}`, row);
+  }
+  return [...seen.values()].sort(
+    (a, b) => a.reservationId.localeCompare(b.reservationId) || a.guestId.localeCompare(b.guestId),
+  );
+}

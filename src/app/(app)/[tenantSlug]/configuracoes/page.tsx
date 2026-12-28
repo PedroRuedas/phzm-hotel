@@ -3,11 +3,12 @@ import { headers } from 'next/headers';
 import { forbidden } from 'next/navigation';
 
 import { getEnv } from '@/env';
-import { getTenantSettings } from '@/modules/settings/settings';
+import { getTenantPrivacySettings, getTenantSettings } from '@/modules/settings/settings';
 import { can } from '@/server/auth/permissions';
+import { storageConfigured } from '@/server/storage/get-storage';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
-import { SettingsForm } from './settings-form';
+import { PrivacySettingsForm, SettingsForm } from './settings-form';
 
 export async function generateMetadata({
   params,
@@ -21,7 +22,9 @@ export default async function SettingsPage({ params }: PageProps<'/[tenantSlug]/
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
   if (!can(ctx.role, 'settings.manage')) forbidden();
-  const settings = await getTenantSettings(await headers(), tenantSlug);
+  const requestHeaders = await headers();
+  const settings = await getTenantSettings(requestHeaders, tenantSlug);
+  const privacy = await getTenantPrivacySettings(requestHeaders, tenantSlug);
   const publicUrl = `${getEnv().APP_URL.replace(/\/$/, '')}/reservar/${tenantSlug}`;
 
   return (
@@ -33,6 +36,11 @@ export default async function SettingsPage({ params }: PageProps<'/[tenantSlug]/
         </p>
       </header>
       <SettingsForm tenantSlug={tenantSlug} settings={settings} publicUrl={publicUrl} />
+      <PrivacySettingsForm
+        tenantSlug={tenantSlug}
+        privacy={privacy}
+        documentsAvailable={storageConfigured()}
+      />
     </div>
   );
 }

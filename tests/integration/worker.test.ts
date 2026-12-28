@@ -110,6 +110,22 @@ describe('worker (pg-boss)', () => {
     expect(schedules.map((s) => s.cron)).toEqual(['15 3 * * *']);
   });
 
+  it('registerJobs schedules documents.purge every 15 minutes', async () => {
+    await registerJobs(boss, { now: () => BEAT });
+
+    const schedules = await boss.getSchedules(QUEUES.documentsPurge);
+    expect(QUEUES.documentsPurge).toBe('documents.purge');
+    expect(schedules.map((s) => s.cron)).toEqual(['*/15 * * * *']);
+  });
+
+  it('registerJobs schedules guests.retention daily at 04:30', async () => {
+    await registerJobs(boss, { now: () => BEAT });
+
+    const schedules = await boss.getSchedules(QUEUES.guestsRetention);
+    expect(QUEUES.guestsRetention).toBe('guests.retention');
+    expect(schedules.map((s) => s.cron)).toEqual(['30 4 * * *']);
+  });
+
   it('stop() resolves cleanly', async () => {
     await registerJobs(boss, { now: () => BEAT }, FAST);
     stopped = true;

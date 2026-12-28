@@ -12,9 +12,9 @@ import { TextareaField } from '@/components/form/textarea-field';
 import { useActionForm } from '@/components/form/use-action-form';
 import { Button } from '@/components/ui/button';
 import { centsToInput } from '@/lib/money';
-import type { SettingsView } from '@/modules/settings/settings';
+import type { PrivacySettingsView, SettingsView } from '@/modules/settings/settings';
 
-import { updateSettingsAction } from './actions';
+import { updatePrivacySettingsAction, updateSettingsAction } from './actions';
 
 const FIELD_NAMES = [
   'depositType',
@@ -229,6 +229,80 @@ export function SettingsForm({
           Salvar configurações
         </SubmitButton>
       </div>
+    </form>
+  );
+}
+
+const PRIVACY_FIELD_NAMES = ['documentRetentionDays', 'precheckinDocuments'] as const;
+
+const PRECHECKIN_DOCUMENTS_OPTIONS = [
+  { value: 'OFF', label: 'Não pedir a foto' },
+  { value: 'OPTIONAL', label: 'Pedir a foto, sem obrigar' },
+  { value: 'REQUIRED', label: 'Exigir a foto de quem tem 18 anos ou mais' },
+];
+
+/** O texto da tela (§5.1.6), com o prazo gravado. */
+export function retentionCopy(days: number): string {
+  return `As fotos de documento são apagadas ${days} dias depois da saída. As cópias de segurança são apagadas em até 14 dias depois disso.`;
+}
+
+/**
+ * "Privacidade" (Fase 5B §5.1.6, §5.6): prazo das fotos de documento e se o pré-check-in pede a
+ * foto. Formulário separado do principal (não dá para aninhar `<form>`). Sem storage no
+ * servidor, a escolha do pré-check-in some e a tela avisa.
+ */
+export function PrivacySettingsForm({
+  tenantSlug,
+  privacy,
+  documentsAvailable,
+}: {
+  tenantSlug: string;
+  privacy: PrivacySettingsView;
+  documentsAvailable: boolean;
+}) {
+  const { formProps, pending, fieldErrors, formAlert } = useActionForm(
+    updatePrivacySettingsAction.bind(null, tenantSlug),
+    { fields: PRIVACY_FIELD_NAMES },
+  );
+  return (
+    <form {...formProps} aria-label="Privacidade" className="flex flex-col gap-5">
+      <Section
+        title="Privacidade"
+        hint="Por quanto tempo o hotel guarda as fotos de documento e se o pré-check-in pede a foto."
+      >
+        {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
+        <div className="grid gap-5 sm:grid-cols-2">
+          <TextField
+            label="Apagar as fotos de documento depois de (dias)"
+            name="documentRetentionDays"
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={1825}
+            defaultValue={privacy.documentRetentionDays}
+            error={fieldErrors.documentRetentionDays}
+            description={retentionCopy(privacy.documentRetentionDays)}
+          />
+          {documentsAvailable ? (
+            <SelectField
+              label="Foto do documento no pré-check-in"
+              name="precheckinDocuments"
+              options={PRECHECKIN_DOCUMENTS_OPTIONS}
+              defaultValue={privacy.precheckinDocuments}
+              error={fieldErrors.precheckinDocuments}
+            />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Documentos não disponíveis neste servidor
+            </p>
+          )}
+        </div>
+        <div>
+          <SubmitButton pending={pending} pendingLabel="Salvando…" className="min-h-11">
+            Salvar privacidade
+          </SubmitButton>
+        </div>
+      </Section>
     </form>
   );
 }

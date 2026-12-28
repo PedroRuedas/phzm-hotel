@@ -1,17 +1,21 @@
 /**
- * LGPD: exportar e anonimizar os dados de um hóspede (spec Fase 5A §5.6), só com
+ * LGPD: exportar e anonimizar os dados de um hóspede (spec Fase 5A §5.6 e Fase 5B §5.6), só com
  * `guests.export_delete` (Dono e Gerente).
  *
- * - Cada reserva tem o seu `Guest`. A ação parte do hóspede da reserva aberta; `relatedGuests`
- *   lista outras reservas do hotel com o mesmo e-mail (sem caixa) ou o mesmo telefone
- *   (normalizado) como "possivelmente da mesma pessoa". Quem atende marca as que são dela. O
- *   servidor só confia na lista para uma coisa: todo id precisa ser hóspede deste hotel.
- * - Exportar devolve os dados pessoais decifrados, reservas, estadias, consumos (sem os
- *   estornados) e pagamentos sem nada do provedor (id, QR, conta). Audita `guest.exported`.
- * - Anonimizar é tudo ou nada, numa transação: se algum hóspede marcado tem reserva
- *   `PENDING`, `CONFIRMED` ou `CHECKED_IN`, recusa e nada muda. Limpa os campos pessoais e da
- *   FNRH, troca o nome por "Hóspede anonimizado", grava `anonymizedAt` e apaga os
- *   pré-check-ins. Reservas, valores, pagamentos e auditoria ficam.
+ * - Cada reserva tem o seu `Guest` principal e pode ter acompanhantes. A ação parte do hóspede
+ *   da reserva aberta; `relatedGuests` lista os acompanhantes das reservas dele e outras
+ *   reservas do hotel com o mesmo e-mail (sem caixa) ou o mesmo telefone (normalizado) como
+ *   "possivelmente da mesma pessoa". Quem atende marca os que entram. O servidor só confia na
+ *   lista para uma coisa: todo id precisa ser hóspede deste hotel.
+ * - Exportar devolve os dados pessoais decifrados, reservas (como principal ou acompanhante),
+ *   estadias, consumos (sem os estornados), pagamentos sem nada do provedor (id, QR, conta),
+ *   dados sensíveis com o consentimento (auditados como `guest.sensitive_viewed`) e as fotos
+ *   de documento só como metadados. Audita `guest.exported`.
+ * - Anonimizar é tudo ou nada, numa transação: se alguma reserva de um hóspede marcado
+ *   (principal ou acompanhante) está `PENDING`, `CONFIRMED` ou `CHECKED_IN`, recusa e nada
+ *   muda. Limpa os campos pessoais e da FNRH, troca o nome por "Hóspede anonimizado", grava
+ *   `anonymizedAt`, apaga os dados sensíveis e os pré-check-ins e marca as fotos para o
+ *   expurgo. Reservas, valores, pagamentos e auditoria ficam.
  * - A auditoria leva só contagens, nunca o dado.
  */
 import { z } from 'zod';
@@ -27,6 +31,12 @@ import { withTenant, type TenantTx } from '@/server/db/tenant';
 import { openSecret } from '@/server/security/secrets';
 
 import { GuestAnonymizedError } from './ficha';
+import {
+  guestReservationLinks,
+  reservationGuests,
+  type GuestReservationLink,
+} from './reservation-guests';
+import { readSensitive, type SensitiveConsentBy } from './sensitive';
 
 export const ANONYMIZED_NAME = 'Hóspede anonimizado';
 
@@ -65,6 +75,13 @@ async function assertGuestsOfTenant(tx: TenantTx, tenantId: string, ids: readonl
 
 export interface RelatedGuest {
   guestId: string;
+  /**
+   * `COMPANION`: hóspede de uma reserva deste hóspede (a aberta incluída); `CONTACT`: outra
+   * reserva com o mesmo e-mail ou telefone, "possivelmente da mesma pessoa".
+   */
+  relation: 'COMPANION' | 'CONTACT';
+  /** Nome do acompanhante, para a lista (null nos de contato: a lista mostra a reserva). */
+  name: string | null;
   reservationCode: string;
   /** Primeira entrada da reserva (null: reserva sem estadia). */
   checkIn: LocalDate | null;
@@ -72,8 +89,10 @@ export interface RelatedGuest {
 }
 
 /**
- * Outras reservas do hotel com o mesmo e-mail (sem caixa) ou o mesmo telefone do hóspede da
- * reserva `reservationId`. Hóspedes já anonimizados não aparecem (não têm mais contato).
+ * Quem pode ser marcado junto com o hóspede da reserva `reservationId`: os acompanhantes de
+ * todas as reservas dele (Fase 5B §5.2.1) e outras reservas do hotel com o mesmo e-mail (sem
+ * caixa) ou o mesmo telefone. Um item por hóspede (acompanhante vence contato). Hóspedes já
+ * anonimizados não aparecem.
  */
 export async function relatedGuests(
   headers: Headers,
@@ -89,35 +108,76 @@ export async function relatedGuests(
     });
     if (!r) throw new NotFoundError();
     const { id, email, phone } = r.guest;
+
+    // Acompanhantes: os hóspedes de cada reserva deste hóspede, pelo helper único.
+    const own = await guestReservationLinks(tx, tenantId, [id]);
+    const companions: (GuestReservationLink & { relation: RelatedGuest['relation'] })[] = [];
+    for (const rid of unique([reservationId, ...own.map((link) => link.reservationId)])) {
+      for (const row of await reservationGuests(tx, tenantId, rid)) {
+        if (row.guestId !== id) {
+          companions.push({ guestId: row.guestId, reservationId: rid, relation: 'COMPANION' });
+        }
+      }
+    }
+
+    const contacts: (GuestReservationLink & { relation: RelatedGuest['relation'] })[] = [];
     const phones = phone ? unique([phone, normalizeBrPhone(phone) ?? phone]) : [];
-    if (!email && phones.length === 0) return [];
-    // `lower(email) = lower($1)` ao pé da letra: o `mode: 'insensitive'` do Prisma vira ILIKE,
-    // em que `_` e `%` do e-mail seriam curingas.
-    const matches = await tx.$queryRaw<{ id: string }[]>`
-      select id from guest
-       where tenant_id = ${tenantId}::uuid
-         and id <> ${id}::uuid
-         and anonymized_at is null
-         and ((${email}::text is not null and lower(email) = lower(${email}::text))
-              or phone = any(${phones}::text[]))`;
-    if (matches.length === 0) return [];
-    const rows = await tx.reservation.findMany({
-      where: { tenantId, guestId: { in: matches.map((m) => m.id) } },
+    if (email || phones.length > 0) {
+      // `lower(email) = lower($1)` ao pé da letra: o `mode: 'insensitive'` do Prisma vira ILIKE,
+      // em que `_` e `%` do e-mail seriam curingas.
+      const matches = await tx.$queryRaw<{ id: string }[]>`
+        select id from guest
+         where tenant_id = ${tenantId}::uuid
+           and id <> ${id}::uuid
+           and anonymized_at is null
+           and ((${email}::text is not null and lower(email) = lower(${email}::text))
+                or phone = any(${phones}::text[]))`;
+      const links = await guestReservationLinks(
+        tx,
+        tenantId,
+        matches.map((m) => m.id),
+      );
+      contacts.push(...links.map((link) => ({ ...link, relation: 'CONTACT' as const })));
+    }
+
+    const byGuest = new Map<string, (typeof companions)[number]>();
+    for (const item of [...companions, ...contacts]) {
+      if (!byGuest.has(item.guestId)) byGuest.set(item.guestId, item);
+    }
+    if (byGuest.size === 0) return [];
+    const guests = await tx.guest.findMany({
+      where: { tenantId, id: { in: [...byGuest.keys()] }, anonymizedAt: null },
+      select: { id: true, name: true },
+    });
+    const names = new Map(guests.map((g) => [g.id, g.name]));
+    const reservations = await tx.reservation.findMany({
+      where: { tenantId, id: { in: unique([...byGuest.values()].map((i) => i.reservationId)) } },
       select: {
+        id: true,
         code: true,
         status: true,
-        guestId: true,
+        createdAt: true,
         stays: { orderBy: { checkIn: 'asc' }, take: 1, select: { checkIn: true } },
       },
-      orderBy: { createdAt: 'desc' },
-      take: MAX_GUESTS,
     });
-    return rows.map((row) => ({
-      guestId: row.guestId,
-      reservationCode: row.code,
-      checkIn: row.stays[0] ? fromDbDate(row.stays[0].checkIn) : null,
-      status: row.status,
-    }));
+    const byId = new Map(reservations.map((row) => [row.id, row]));
+    return [...byGuest.values()]
+      .filter((item) => names.has(item.guestId) && byId.has(item.reservationId))
+      .map((item) => ({ item, row: byId.get(item.reservationId)! }))
+      .sort(
+        (a, b) =>
+          Number(b.item.relation === 'COMPANION') - Number(a.item.relation === 'COMPANION') ||
+          b.row.createdAt.getTime() - a.row.createdAt.getTime(),
+      )
+      .slice(0, MAX_GUESTS)
+      .map(({ item, row }) => ({
+        guestId: item.guestId,
+        relation: item.relation,
+        name: item.relation === 'COMPANION' ? names.get(item.guestId)! : null,
+        reservationCode: row.code,
+        checkIn: row.stays[0] ? fromDbDate(row.stays[0].checkIn) : null,
+        status: row.status,
+      }));
   });
 }
 
@@ -170,8 +230,30 @@ export interface GuestExport {
         submittedAt: string | null;
       }[];
     };
+    /** Raça e deficiência decifradas, com o consentimento (null: nada informado). */
+    sensitive: {
+      race: string | null;
+      disability: string | null;
+      disabilityType: string | null;
+      consentVersion: string;
+      consentAt: string;
+      consentedBy: SensitiveConsentBy;
+    } | null;
+    /** Fotos de documento só como registro: nunca o arquivo nem a chave do storage. */
+    documents: {
+      kind: string;
+      mime: string;
+      sizeBytes: number;
+      sha256: string | null;
+      createdAt: string;
+      deletedAt: string | null;
+    }[];
     reservations: {
       code: string;
+      /** O hóspede é o principal da reserva (senão, acompanhante). */
+      primary: boolean;
+      /** Os outros hóspedes desta reserva que estão nesta mesma exportação (os marcados). */
+      companions: { name: string }[];
       status: ReservationStatus;
       channel: string;
       createdAt: string;
@@ -210,6 +292,7 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
 async function buildExport(
   tx: TenantTx,
   tenantId: string,
+  actorUserId: string | null,
   ids: readonly string[],
   now: Date,
 ): Promise<GuestExport> {
@@ -221,6 +304,7 @@ async function buildExport(
     where: { tenantId, id: { in: [...ids] } },
     orderBy: { createdAt: 'asc' },
     select: {
+      id: true,
       name: true,
       socialName: true,
       phone: true,
@@ -247,125 +331,200 @@ async function buildExport(
       anonymizedAt: true,
       consentVersion: true,
       consentAt: true,
-      reservations: {
-        orderBy: { createdAt: 'asc' },
-        select: {
-          code: true,
-          status: true,
-          channel: true,
-          createdAt: true,
-          total: true,
-          notes: true,
-          travelReason: true,
-          transportMode: true,
-          stays: {
-            orderBy: { checkIn: 'asc' },
-            select: {
-              checkIn: true,
-              checkOut: true,
-              adults: true,
-              children: true,
-              total: true,
-              room: { select: { name: true } },
-            },
-          },
-          folioItems: {
-            where: { voidedAt: null },
-            orderBy: { createdAt: 'asc' },
-            select: {
-              description: true,
-              quantity: true,
-              unitPrice: true,
-              amount: true,
-              createdAt: true,
-            },
-          },
-          // Só o que é do hóspede: nada do provedor (id, QR, conta, erros).
-          payments: {
-            orderBy: { createdAt: 'asc' },
-            select: { kind: true, method: true, amount: true, status: true, approvedAt: true },
-          },
-          preCheckins: { select: { consentVersion: true, submittedAt: true } },
-        },
-      },
     },
   });
   if (guests.length !== ids.length) throw new NotFoundError();
 
+  // Reservas de cada hóspede: como principal ou como acompanhante (Fase 5B §5.2.1).
+  const links = await guestReservationLinks(tx, tenantId, ids);
+  const reservations = await tx.reservation.findMany({
+    where: { tenantId, id: { in: unique(links.map((link) => link.reservationId)) } },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      guestId: true,
+      code: true,
+      status: true,
+      channel: true,
+      createdAt: true,
+      total: true,
+      notes: true,
+      travelReason: true,
+      transportMode: true,
+      stays: {
+        orderBy: { checkIn: 'asc' },
+        select: {
+          checkIn: true,
+          checkOut: true,
+          adults: true,
+          children: true,
+          total: true,
+          room: { select: { name: true } },
+        },
+      },
+      folioItems: {
+        where: { voidedAt: null },
+        orderBy: { createdAt: 'asc' },
+        select: {
+          description: true,
+          quantity: true,
+          unitPrice: true,
+          amount: true,
+          createdAt: true,
+        },
+      },
+      // Só o que é do hóspede: nada do provedor (id, QR, conta, erros).
+      payments: {
+        orderBy: { createdAt: 'asc' },
+        select: { kind: true, method: true, amount: true, status: true, approvedAt: true },
+      },
+      preCheckins: { select: { consentVersion: true, submittedAt: true } },
+    },
+  });
+  const names = new Map(guests.map((g) => [g.id, g.name]));
+  const guestsOf = (reservationId: string) =>
+    links.filter((link) => link.reservationId === reservationId).map((link) => link.guestId);
+  const reservationsOf = (guestId: string) => {
+    const mine = new Set(
+      links.filter((link) => link.guestId === guestId).map((link) => link.reservationId),
+    );
+    return reservations.filter((r) => mine.has(r.id));
+  };
+
+  const documents = await tx.guestDocument.findMany({
+    where: { tenantId, guestId: { in: [...ids] } },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      guestId: true,
+      kind: true,
+      mime: true,
+      sizeBytes: true,
+      sha256: true,
+      createdAt: true,
+      deletedAt: true,
+    },
+  });
+
+  // Dados sensíveis: cada leitura fica auditada como no "Mostrar" da ficha (§5.6).
+  const sensitive = new Map<string, GuestExport['guests'][number]['sensitive']>();
+  for (const g of guests) {
+    let view: Awaited<ReturnType<typeof readSensitive>> = null;
+    try {
+      view = await readSensitive(tx, tenantId, g.id);
+    } catch {
+      // Selo ilegível (chave trocada): sai como não informado, sem derrubar a exportação.
+      view = null;
+    }
+    if (!view) continue;
+    await recordAudit(tx, {
+      actorUserId,
+      action: 'guest.sensitive_viewed',
+      entity: 'guest',
+      entityId: g.id,
+      metadata: { guestId: g.id, reason: 'EXPORT' },
+    });
+    sensitive.set(g.id, {
+      race: view.race,
+      disability: view.disability,
+      disabilityType: view.disabilityType,
+      consentVersion: view.consentVersion,
+      consentAt: view.consentAt.toISOString(),
+      consentedBy: view.consentedBy,
+    });
+  }
+
   return {
     exportedAt: now.toISOString(),
     hotel: { name: tenant.name, timezone: tenant.timezone },
-    guests: guests.map((g) => ({
-      personal: {
-        name: g.name,
-        socialName: g.socialName,
-        phone: g.phone,
-        email: g.email,
-        notes: g.notes,
-        birthDate: g.birthDate ? fromDbDate(g.birthDate) : null,
-        gender: g.gender,
-        nationalityType: g.nationalityType,
-        nationalityCountry: g.nationalityCountry,
-        residenceCountry: g.residenceCountry,
-        cpf: open(g.cpfEnc),
-        documentType: g.documentType,
-        documentNumber: open(g.documentNumberEnc),
-        guardianDocument: open(g.guardianDocumentEnc),
-        zipCode: g.zipCode,
-        street: g.street,
-        number: g.number,
-        complement: g.complement,
-        district: g.district,
-        cityCode: g.cityCode,
-        cityName: g.cityName,
-        state: g.state,
-        createdAt: g.createdAt.toISOString(),
-        anonymizedAt: iso(g.anonymizedAt),
-      },
-      consent: {
-        version: g.consentVersion,
-        at: iso(g.consentAt),
-        precheckins: g.reservations.flatMap((r) =>
-          r.preCheckins.map((p) => ({
-            reservationCode: r.code,
-            version: p.consentVersion,
-            submittedAt: iso(p.submittedAt),
+    guests: guests.map((g) => {
+      const own = reservationsOf(g.id);
+      return {
+        personal: {
+          name: g.name,
+          socialName: g.socialName,
+          phone: g.phone,
+          email: g.email,
+          notes: g.notes,
+          birthDate: g.birthDate ? fromDbDate(g.birthDate) : null,
+          gender: g.gender,
+          nationalityType: g.nationalityType,
+          nationalityCountry: g.nationalityCountry,
+          residenceCountry: g.residenceCountry,
+          cpf: open(g.cpfEnc),
+          documentType: g.documentType,
+          documentNumber: open(g.documentNumberEnc),
+          guardianDocument: open(g.guardianDocumentEnc),
+          zipCode: g.zipCode,
+          street: g.street,
+          number: g.number,
+          complement: g.complement,
+          district: g.district,
+          cityCode: g.cityCode,
+          cityName: g.cityName,
+          state: g.state,
+          createdAt: g.createdAt.toISOString(),
+          anonymizedAt: iso(g.anonymizedAt),
+        },
+        consent: {
+          version: g.consentVersion,
+          at: iso(g.consentAt),
+          precheckins: own.flatMap((r) =>
+            r.preCheckins.map((p) => ({
+              reservationCode: r.code,
+              version: p.consentVersion,
+              submittedAt: iso(p.submittedAt),
+            })),
+          ),
+        },
+        sensitive: sensitive.get(g.id) ?? null,
+        documents: documents
+          .filter((d) => d.guestId === g.id)
+          .map((d) => ({
+            kind: d.kind,
+            mime: d.mime,
+            sizeBytes: d.sizeBytes,
+            sha256: d.sha256,
+            createdAt: d.createdAt.toISOString(),
+            deletedAt: iso(d.deletedAt),
           })),
-        ),
-      },
-      reservations: g.reservations.map((r) => ({
-        code: r.code,
-        status: r.status,
-        channel: r.channel,
-        createdAt: r.createdAt.toISOString(),
-        total: r.total,
-        notes: r.notes,
-        travelReason: r.travelReason,
-        transportMode: r.transportMode,
-        stays: r.stays.map((s) => ({
-          roomName: s.room.name,
-          checkIn: fromDbDate(s.checkIn),
-          checkOut: fromDbDate(s.checkOut),
-          adults: s.adults,
-          children: s.children,
-          total: s.total,
+        reservations: own.map((r) => ({
+          code: r.code,
+          primary: r.guestId === g.id,
+          companions: guestsOf(r.id)
+            .filter((id) => id !== g.id)
+            .map((id) => ({ name: names.get(id)! })),
+          status: r.status,
+          channel: r.channel,
+          createdAt: r.createdAt.toISOString(),
+          total: r.total,
+          notes: r.notes,
+          travelReason: r.travelReason,
+          transportMode: r.transportMode,
+          stays: r.stays.map((st) => ({
+            roomName: st.room.name,
+            checkIn: fromDbDate(st.checkIn),
+            checkOut: fromDbDate(st.checkOut),
+            adults: st.adults,
+            children: st.children,
+            total: st.total,
+          })),
+          charges: r.folioItems.map((i) => ({
+            description: i.description,
+            quantity: i.quantity,
+            unitPrice: i.unitPrice,
+            amount: i.amount,
+            createdAt: i.createdAt.toISOString(),
+          })),
+          payments: r.payments.map((p) => ({
+            kind: p.kind,
+            method: p.method,
+            amount: p.amount,
+            status: p.status,
+            approvedAt: iso(p.approvedAt),
+          })),
         })),
-        charges: r.folioItems.map((i) => ({
-          description: i.description,
-          quantity: i.quantity,
-          unitPrice: i.unitPrice,
-          amount: i.amount,
-          createdAt: i.createdAt.toISOString(),
-        })),
-        payments: r.payments.map((p) => ({
-          kind: p.kind,
-          method: p.method,
-          amount: p.amount,
-          status: p.status,
-          approvedAt: iso(p.approvedAt),
-        })),
-      })),
-    })),
+      };
+    }),
   };
 }
 
@@ -379,7 +538,7 @@ async function exportIn(
   now: Date,
   format: ExportFormat,
 ): Promise<GuestExport> {
-  const data = await buildExport(tx, tenantId, ids, now);
+  const data = await buildExport(tx, tenantId, userId, ids, now);
   await recordAudit(tx, {
     actorUserId: userId,
     action: 'guest.exported',
@@ -497,9 +656,88 @@ export async function clearGuestPersonalData(
   });
 }
 
+/** As reservas em que algum hóspede de `ids` está, como principal ou acompanhante (por id). */
+async function affectedReservationIds(
+  tx: TenantTx,
+  tenantId: string,
+  ids: readonly string[],
+): Promise<string[]> {
+  const links = await guestReservationLinks(tx, tenantId, ids);
+  return unique(links.map((link) => link.reservationId)).sort();
+}
+
+export type AnonymizeReason = 'MANUAL' | 'RETENTION';
+
+export interface AnonymizeCoreOptions {
+  /** null: o job de retenção. */
+  actorUserId: string | null;
+  reason: AnonymizeReason;
+  now: Date;
+}
+
+/**
+ * O núcleo da anonimização, sem sessão (Fase 5B §5.6): usado por `anonymizeGuests`, depois das
+ * checagens e das travas, e pelo job `guests.retention`. Quem chama garante que nenhuma reserva
+ * afetada está ativa. As reservas afetadas são as dos hóspedes marcados como principal ou como
+ * acompanhante (`guestReservationLinks`). Para cada hóspede: limpa os dados pessoais, apaga os
+ * dados sensíveis e marca as fotos de documento `ANONYMIZED` (o `documents.purge` apaga os
+ * arquivos). Também marca as fotos soltas do pré-check-in das reservas afetadas (sem hóspede,
+ * antes de o `pre_checkin` ser apagado: a FK vira null). Audita `guest.anonymized` só com
+ * contagens e o motivo.
+ */
+export async function anonymizeGuestsCore(
+  tx: TenantTx,
+  tenantId: string,
+  guestIds: readonly string[],
+  opts: AnonymizeCoreOptions,
+): Promise<{ guests: number; reservations: number }> {
+  const ids = unique(guestIds);
+  if (ids.length === 0) return { guests: 0, reservations: 0 };
+  const reservationIds = await affectedReservationIds(tx, tenantId, ids);
+
+  const pending = await tx.guest.findMany({
+    where: { tenantId, id: { in: ids }, anonymizedAt: null },
+    select: { id: true },
+    orderBy: { id: 'asc' },
+  });
+  for (const { id } of pending) await clearGuestPersonalData(tx, tenantId, id, opts.now);
+  await tx.guestSensitive.deleteMany({ where: { tenantId, guestId: { in: ids } } });
+  const documents = await tx.guestDocument.updateMany({
+    where: {
+      tenantId,
+      deletedAt: null,
+      OR: [{ guestId: { in: ids } }, { guestId: null, reservationId: { in: reservationIds } }],
+    },
+    data: { deletedAt: opts.now, deleteReason: 'ANONYMIZED' },
+  });
+  await tx.reservation.updateMany({
+    where: { tenantId, id: { in: reservationIds } },
+    // Observações da reserva podem ter dado pessoal; o link público da reserva deixa de valer.
+    data: { travelReason: null, transportMode: null, notes: null, publicToken: null },
+  });
+  const preCheckins = await tx.preCheckin.deleteMany({
+    where: { tenantId, reservationId: { in: reservationIds } },
+  });
+  await recordAudit(tx, {
+    actorUserId: opts.actorUserId,
+    action: 'guest.anonymized',
+    entity: 'guest',
+    entityId: ids[0],
+    metadata: {
+      guests: pending.length,
+      reservations: reservationIds.length,
+      preCheckins: preCheckins.count,
+      documents: documents.count,
+      reason: opts.reason,
+    },
+  });
+  return { guests: pending.length, reservations: reservationIds.length };
+}
+
 /**
  * Anonimiza o hóspede da reserva e os marcados (`guestIds`). `confirmName` precisa ser o nome
- * do hóspede da reserva (sem caixa, espaços nas pontas não contam). Tudo ou nada.
+ * do hóspede da reserva (sem caixa, espaços nas pontas não contam). Tudo ou nada: se alguma
+ * reserva afetada (de um marcado como principal ou como acompanhante) está ativa, recusa.
  */
 export async function anonymizeGuests(
   headers: Headers,
@@ -525,12 +763,14 @@ export async function anonymizeGuests(
       const ids = unique([r.guest.id, ...guestIds]);
       await assertGuestsOfTenant(tx, tenantId, ids);
 
-      // Trava as reservas dos marcados: uma reserva expirada não volta a valer no meio.
+      // Trava as reservas afetadas (as mesmas que o núcleo vai tocar): uma reserva expirada não
+      // volta a valer no meio, e um acompanhante de reserva em curso é recusado como o principal.
+      const affected = await affectedReservationIds(tx, tenantId, ids);
       const reservations = await tx.$queryRaw<
         { id: string; code: string; status: ReservationStatus }[]
       >`
         select id, code, status::text as status from reservation
-         where tenant_id = ${tenantId}::uuid and guest_id = any(${ids}::uuid[])
+         where tenant_id = ${tenantId}::uuid and id = any(${affected}::uuid[])
          order by id
            for update`;
       const active = reservations.find((row) => ACTIVE.includes(row.status));
@@ -542,34 +782,12 @@ export async function anonymizeGuests(
         );
       }
 
-      const reservationIds = reservations.map((row) => row.id);
-      const pending = await tx.guest.findMany({
-        where: { tenantId, id: { in: ids }, anonymizedAt: null },
-        select: { id: true },
-        orderBy: { id: 'asc' },
-      });
-      for (const { id } of pending) await clearGuestPersonalData(tx, tenantId, id, now);
-      const updated = { count: pending.length };
-      await tx.reservation.updateMany({
-        where: { tenantId, id: { in: reservationIds } },
-        // Observações da reserva podem ter dado pessoal; o link público da reserva deixa de valer.
-        data: { travelReason: null, transportMode: null, notes: null, publicToken: null },
-      });
-      const preCheckins = await tx.preCheckin.deleteMany({
-        where: { tenantId, reservationId: { in: reservationIds } },
-      });
-      await recordAudit(tx, {
+      const result = await anonymizeGuestsCore(tx, tenantId, ids, {
         actorUserId: userId,
-        action: 'guest.anonymized',
-        entity: 'guest',
-        entityId: r.guest.id,
-        metadata: {
-          guests: updated.count,
-          reservations: reservationIds.length,
-          preCheckins: preCheckins.count,
-        },
+        reason: 'MANUAL',
+        now,
       });
-      return { guests: updated.count };
+      return { guests: result.guests };
     }),
   );
 }

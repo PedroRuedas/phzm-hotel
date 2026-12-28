@@ -26,6 +26,10 @@ const ACTIVE: readonly ReservationStatus[] = ['PENDING', 'CONFIRMED', 'CHECKED_I
 
 export interface RelatedReservation {
   guestId: string;
+  /** `COMPANION`: acompanhante de uma reserva deste hóspede; `CONTACT`: mesmo e-mail ou telefone. */
+  relation: 'COMPANION' | 'CONTACT';
+  /** Nome do acompanhante (null nos de contato). */
+  name: string | null;
   reservationCode: string;
   checkIn: LocalDate | null;
   status: ReservationStatus;
@@ -39,8 +43,8 @@ function sameName(a: string, b: string): boolean {
 
 /**
  * "Dados do hóspede" (LGPD) na ficha da reserva, só para quem tem `guests.export_delete`.
- * Lista as outras reservas com o mesmo e-mail ou telefone, desmarcadas: quem atende marca as
- * que são da mesma pessoa. Exportar (JSON ou versão para imprimir) e anonimizar valem para o
+ * Lista os acompanhantes das reservas do hóspede e as outras reservas com o mesmo e-mail ou
+ * telefone, desmarcados: quem atende marca os que entram no pedido. Exportar (JSON ou versão para imprimir) e anonimizar valem para o
  * hóspede desta reserva e os marcados. Anonimizar pede o nome digitado e é recusado se alguma
  * reserva ainda estiver ativa.
  */
@@ -83,6 +87,8 @@ export function GuestDataMenu({
   const base = `/${tenantSlug}/reservas/${code}/dados`;
   const suffix = query ? `?${query}` : '';
   const marked = related.filter((r) => selected.includes(r.guestId));
+  const companions = related.filter((r) => r.relation === 'COMPANION');
+  const contacts = related.filter((r) => r.relation === 'CONTACT');
   const blocking = [
     ...(ACTIVE.includes(status) ? [code] : []),
     ...marked.filter((r) => ACTIVE.includes(r.status)).map((r) => r.reservationCode),
@@ -106,37 +112,22 @@ export function GuestDataMenu({
         </p>
       </div>
 
-      {related.length > 0 ? (
-        <fieldset className="flex flex-col gap-1">
-          <legend className="mb-1 text-sm">
-            Outras reservas com o mesmo e-mail ou telefone. Marque só as que forem desta pessoa:
-          </legend>
-          {related.map((r) => {
-            const tone = STATUS[r.status];
-            const Icon = tone.icon;
-            return (
-              <label
-                key={r.guestId}
-                className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-1 text-sm hover:bg-muted"
-              >
-                <input
-                  type="checkbox"
-                  className="size-5 shrink-0 accent-primary"
-                  checked={selected.includes(r.guestId)}
-                  onChange={(event) => toggle(r.guestId, event.target.checked)}
-                />
-                <span className="flex min-w-0 flex-wrap items-center gap-x-2">
-                  <span className="font-medium tabular-nums">{r.reservationCode}</span>
-                  {r.checkIn ? <span>chegada {shortDate(r.checkIn)}</span> : null}
-                  <span className="inline-flex items-center gap-1 text-muted-foreground">
-                    <Icon aria-hidden="true" className="size-3.5" />
-                    {tone.label}
-                  </span>
-                </span>
-              </label>
-            );
-          })}
-        </fieldset>
+      {companions.length > 0 ? (
+        <RelatedList
+          legend="Acompanhantes das reservas deste hóspede. Marque os que também pediram:"
+          items={companions}
+          selected={selected}
+          onToggle={toggle}
+        />
+      ) : null}
+
+      {contacts.length > 0 ? (
+        <RelatedList
+          legend="Outras reservas com o mesmo e-mail ou telefone. Marque só as que forem desta pessoa:"
+          items={contacts}
+          selected={selected}
+          onToggle={toggle}
+        />
       ) : null}
 
       <div className="flex flex-wrap gap-2">
@@ -178,6 +169,52 @@ export function GuestDataMenu({
   );
 }
 
+function RelatedList({
+  legend,
+  items,
+  selected,
+  onToggle,
+}: {
+  legend: string;
+  items: RelatedReservation[];
+  selected: string[];
+  onToggle: (guestId: string, on: boolean) => void;
+}) {
+  return (
+    <fieldset className="flex flex-col gap-1">
+      <legend className="mb-1 text-sm">{legend}</legend>
+      {items.map((r) => {
+        const tone = STATUS[r.status];
+        const Icon = tone.icon;
+        return (
+          <label
+            key={r.guestId}
+            className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-1 text-sm hover:bg-muted"
+          >
+            <input
+              type="checkbox"
+              className="size-5 shrink-0 accent-primary"
+              checked={selected.includes(r.guestId)}
+              onChange={(event) => onToggle(r.guestId, event.target.checked)}
+            />
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+              {r.name ? <span className="font-medium break-words">{r.name}</span> : null}
+              <span className={r.name ? 'tabular-nums' : 'font-medium tabular-nums'}>
+                {r.reservationCode}
+              </span>
+              {r.checkIn ? <span>chegada {shortDate(r.checkIn)}</span> : null}
+              <span className="inline-flex items-center gap-1 text-muted-foreground">
+                <Icon aria-hidden="true" className="size-3.5" />
+                {tone.label}
+              </span>
+            </span>
+          </label>
+        );
+      })}
+    </fieldset>
+  );
+}
+
 function AnonymizeDialog({
   tenantSlug,
   reservationId,
@@ -209,10 +246,11 @@ function AnonymizeDialog({
         <DialogHeader>
           <DialogTitle>Anonimizar os dados de {guestName}?</DialogTitle>
           <DialogDescription>
-            Apagamos nome, telefone, e-mail, documentos, observações e a ficha
+            Apagamos nome, telefone, e-mail, fotos e números de documento, dados opcionais,
+            observações e a ficha
             {markedCount > 0
-              ? ` desta reserva e de mais ${markedCount === 1 ? '1 reserva marcada' : `${markedCount} reservas marcadas`}`
-              : ' desta reserva'}
+              ? ` deste hóspede e de mais ${markedCount === 1 ? '1 cadastro marcado' : `${markedCount} cadastros marcados`}`
+              : ' deste hóspede'}
             . Reservas, valores e pagamentos continuam no histórico. Não dá para desfazer.
           </DialogDescription>
         </DialogHeader>
