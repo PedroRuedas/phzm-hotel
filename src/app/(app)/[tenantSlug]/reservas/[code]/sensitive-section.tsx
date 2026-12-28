@@ -13,17 +13,14 @@ import { activeOptions, type DomainOption, labelOf } from '@/modules/guests/fnrh
 import type { GuestFichaView } from '@/modules/guests/ficha';
 import type { SensitiveView } from '@/modules/guests/sensitive';
 
+import { SENSITIVE_CONSENTED_BY } from '../_lib/labels';
 import { deleteSensitiveAction, revealSensitiveAction, saveSensitiveAction } from './actions';
 import type { FichaContext } from './guest-ficha-form';
 
 /** Os campos do formulário que mostram o próprio erro (os do `sensitive-action`). */
 const SENSITIVE_FORM_FIELDS = ['guestAsked', 'race', 'disability', 'disabilityType'];
 
-const CONSENTED_BY: Record<SensitiveView['consentedBy'], string> = {
-  SELF: 'pelo próprio hóspede',
-  GUARDIAN: 'pelo responsável',
-  DESK: 'na recepção, a pedido do hóspede',
-};
+const CONSENTED_BY: Record<SensitiveView['consentedBy'], string> = SENSITIVE_CONSENTED_BY;
 
 function options(list: readonly DomainOption[]) {
   return [

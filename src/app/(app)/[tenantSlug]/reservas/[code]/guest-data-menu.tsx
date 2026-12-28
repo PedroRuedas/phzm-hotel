@@ -33,6 +33,8 @@ export interface RelatedReservation {
   reservationCode: string;
   checkIn: LocalDate | null;
   status: ReservationStatus;
+  /** Reservas ainda ativas deste hóspede (qualquer uma, não só a da linha). */
+  activeCodes: string[];
 }
 
 /** "  ana   LIMA " e "Ana Lima" são o mesmo nome (o servidor confere de novo). */
@@ -90,8 +92,10 @@ export function GuestDataMenu({
   const companions = related.filter((r) => r.relation === 'COMPANION');
   const contacts = related.filter((r) => r.relation === 'CONTACT');
   const blocking = [
-    ...(ACTIVE.includes(status) ? [code] : []),
-    ...marked.filter((r) => ACTIVE.includes(r.status)).map((r) => r.reservationCode),
+    ...new Set([
+      ...(ACTIVE.includes(status) ? [code] : []),
+      ...marked.flatMap((r) => r.activeCodes),
+    ]),
   ];
 
   function toggle(guestId: string, on: boolean) {

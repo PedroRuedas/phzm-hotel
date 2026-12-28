@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import type { GuestFichaView } from '@/modules/guests/ficha';
 
 import { Overlay, type Surface, surfaceForViewport } from '../../mapa/overlay';
+import { DOCUMENT_KINDS } from '../_lib/labels';
 import { deleteDocumentAction } from './actions';
 import type { FichaContext } from './guest-ficha-form';
 
@@ -37,12 +38,7 @@ export interface DocumentsContext extends FichaContext {
   configured: boolean;
 }
 
-const KIND_LABEL: Record<DocumentKind, string> = {
-  FRONT: 'Frente do documento',
-  BACK: 'Verso do documento',
-  PASSPORT: 'Passaporte',
-  OTHER: 'Outro documento',
-};
+const KIND_LABEL: Record<DocumentKind, string> = DOCUMENT_KINDS;
 
 const ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf';
 const MAX_ACTIVE = 6;

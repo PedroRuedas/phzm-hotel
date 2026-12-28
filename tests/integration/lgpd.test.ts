@@ -298,6 +298,7 @@ describe('relatedGuests', () => {
       reservationCode: byEmail.code,
       checkIn: '2034-02-10',
       status: 'CHECKED_OUT',
+      activeCodes: [],
     });
   });
 
@@ -947,7 +948,29 @@ describe('LGPD com documentos, dados sensíveis e acompanhantes (Fase 5B)', () =
         reservationCode: main.code,
         checkIn: '2034-02-10',
         status: 'CONFIRMED',
+        activeCodes: [main.code],
       },
     ]);
+  });
+
+  it('relatedGuests diz as reservas ativas do acompanhante, mesmo as de outra reserva', async () => {
+    const h = await hotel('comp-rel-active');
+    const main = await reservation(h, { name: 'Ana Lima' }, 'CHECKED_OUT');
+    const carla = await companion(h, main.reservationId, 'Carla Dias');
+    const other = await reservation(h, { name: 'Bruno Costa' }, 'CHECKED_IN');
+    await owner.query(
+      `insert into reservation_guest (id, tenant_id, reservation_id, guest_id, is_primary, position, created_at)
+       values (gen_random_uuid(), $1, $2, $3, false, 1, now())`,
+      [h.tenantId, other.reservationId, carla],
+    );
+
+    const found = await relatedGuests(h.headers, h.slug, main.reservationId);
+    const row = found.find((f) => f.guestId === carla)!;
+    expect(row).toMatchObject({
+      relation: 'COMPANION',
+      reservationCode: main.code,
+      status: 'CHECKED_OUT',
+      activeCodes: [other.code],
+    });
   });
 });

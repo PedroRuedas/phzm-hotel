@@ -7,11 +7,19 @@ import { forbidden, notFound, redirect } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { formatPhone } from '@/lib/phone';
 import { formatBRL } from '@/lib/money';
+import { LOCAL_LABELS } from '@/modules/guests/fnrh-domains';
 import { exportReservationGuests, type GuestExport } from '@/modules/guests/lgpd';
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@/server/auth/errors';
 
 import { STATUS, shortDate } from '../../../../mapa/labels';
-import { PAYMENT_KINDS, PAYMENT_METHODS, PAYMENT_STATUS, dateTimeIn } from '../../../_lib/labels';
+import {
+  DOCUMENT_KINDS,
+  PAYMENT_KINDS,
+  PAYMENT_METHODS,
+  PAYMENT_STATUS,
+  SENSITIVE_CONSENTED_BY,
+  dateTimeIn,
+} from '../../../_lib/labels';
 import { PrintButton } from './print-button';
 
 export const metadata: Metadata = { title: 'Dados do hóspede' };
@@ -48,11 +56,30 @@ function Item({ label, value }: { label: string; value: string | null | undefine
 const isoDate = (d: string | null) =>
   d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : null;
 
+/** Código oficial da FNRH → rótulo em pt-BR (código novo do governo sai como veio). */
+const domainLabel = (domain: keyof typeof LOCAL_LABELS, code: string | null) =>
+  code ? (LOCAL_LABELS[domain][code] ?? code) : null;
+
+const FORMATS: Record<string, string> = {
+  'image/jpeg': 'JPEG',
+  'image/png': 'PNG',
+  'image/webp': 'WebP',
+  'application/pdf': 'PDF',
+};
+
+/** "820 KB", "1,4 MB". */
+function fileSize(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} MB`;
+}
+
 /**
- * Versão para imprimir dos dados do hóspede (mesmo conteúdo do JSON), só com
- * `guests.export_delete`. O PDF sai pelo "Imprimir → Salvar como PDF" do navegador; na
+ * Versão para imprimir dos dados do hóspede (mesmo conteúdo do JSON, Fase 5B §5.6: dados
+ * pessoais, consentimentos, dados opcionais, registro das fotos de documento e reservas), só
+ * com `guests.export_delete`. O PDF sai pelo "Imprimir → Salvar como PDF" do navegador; na
  * impressão só esta folha aparece (sem a navegação do painel). Abrir a página audita
- * `guest.exported` (formato `print`).
+ * `guest.exported` (formato `print`) e, por hóspede com dados opcionais, `guest.sensitive_viewed`
+ * (motivo `EXPORT`): a folha mostra esses valores.
  */
 export default async function GuestDataPrintPage({
   params,
@@ -173,6 +200,58 @@ export default async function GuestDataPrintPage({
               </ul>
             ) : null}
 
+            {g.sensitive ? (
+              <div className="flex flex-col gap-3 break-inside-avoid">
+                <h3 className="text-base font-semibold">Dados opcionais</h3>
+                <dl className="grid gap-4 sm:grid-cols-2">
+                  <Item
+                    label="Raça ou cor"
+                    value={domainLabel('pessoas/racas', g.sensitive.race) ?? 'Não informado'}
+                  />
+                  <Item
+                    label="Deficiência"
+                    value={
+                      domainLabel('pessoas/opcao_deficiencia', g.sensitive.disability) ??
+                      'Não informado'
+                    }
+                  />
+                  <Item
+                    label="Tipo de deficiência"
+                    value={domainLabel('pessoas/tipos_deficiencia', g.sensitive.disabilityType)}
+                  />
+                  <Item
+                    label="Autorização"
+                    value={`Versão ${g.sensitive.consentVersion}, em ${at(g.sensitive.consentAt)}, ${SENSITIVE_CONSENTED_BY[g.sensitive.consentedBy]}`}
+                  />
+                </dl>
+              </div>
+            ) : null}
+
+            {g.documents.length > 0 ? (
+              <div className="flex flex-col gap-2 break-inside-avoid">
+                <h3 className="text-base font-semibold">Fotos de documento</h3>
+                <p className="text-sm text-muted-foreground">
+                  Só o registro de cada foto; o arquivo não vai nesta cópia.
+                </p>
+                <ul className="flex flex-col gap-1 text-sm">
+                  {g.documents.map((d, j) => (
+                    <li key={j} className="break-words">
+                      {DOCUMENT_KINDS[d.kind as keyof typeof DOCUMENT_KINDS] ?? d.kind},{' '}
+                      {FORMATS[d.mime] ?? d.mime}, {fileSize(d.sizeBytes)}, enviada em{' '}
+                      {at(d.createdAt)}
+                      {d.deletedAt ? `, apagada em ${at(d.deletedAt)}` : ''}
+                      {d.sha256 ? (
+                        <>
+                          {' '}
+                          · SHA-256 <span className="font-mono text-xs break-all">{d.sha256}</span>
+                        </>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
             {g.reservations.map((r) => (
               <div
                 key={r.code}
@@ -182,6 +261,12 @@ export default async function GuestDataPrintPage({
                   Reserva <span className="tabular-nums">{r.code}</span> · {STATUS[r.status].label}{' '}
                   · total <span className="tabular-nums">{formatBRL(r.total)}</span>
                 </h3>
+                <p className="text-sm">
+                  {r.primary ? 'Hóspede principal' : 'Acompanhante'}
+                  {r.companions.length > 0
+                    ? ` · também nesta cópia: ${r.companions.map((c) => c.name).join(', ')}`
+                    : ''}
+                </p>
                 {r.notes ? (
                   <p className="text-sm whitespace-pre-line">
                     <span className="font-medium">Observações:</span> {r.notes}

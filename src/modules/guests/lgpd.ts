@@ -86,6 +86,11 @@ export interface RelatedGuest {
   /** Primeira entrada da reserva (null: reserva sem estadia). */
   checkIn: LocalDate | null;
   status: ReservationStatus;
+  /**
+   * Códigos das reservas ainda ativas em que este hóspede está, como principal ou acompanhante
+   * (não só a da linha): marcá-lo trava a anonimização, como no servidor.
+   */
+  activeCodes: string[];
 }
 
 /**
@@ -161,6 +166,23 @@ export async function relatedGuests(
       },
     });
     const byId = new Map(reservations.map((row) => [row.id, row]));
+    // As reservas ativas de cada um, pelas mesmas ligações que a anonimização trava.
+    const allLinks = await guestReservationLinks(tx, tenantId, [...names.keys()]);
+    const active = await tx.reservation.findMany({
+      where: {
+        tenantId,
+        id: { in: unique(allLinks.map((link) => link.reservationId)) },
+        status: { in: [...ACTIVE] },
+      },
+      select: { id: true, code: true },
+    });
+    const activeCode = new Map(active.map((row) => [row.id, row.code]));
+    const activeCodesOf = (guestId: string) =>
+      unique(
+        allLinks
+          .filter((link) => link.guestId === guestId && activeCode.has(link.reservationId))
+          .map((link) => activeCode.get(link.reservationId)!),
+      ).sort();
     return [...byGuest.values()]
       .filter((item) => names.has(item.guestId) && byId.has(item.reservationId))
       .map((item) => ({ item, row: byId.get(item.reservationId)! }))
@@ -177,6 +199,7 @@ export async function relatedGuests(
         reservationCode: row.code,
         checkIn: row.stays[0] ? fromDbDate(row.stays[0].checkIn) : null,
         status: row.status,
+        activeCodes: activeCodesOf(item.guestId),
       }));
   });
 }

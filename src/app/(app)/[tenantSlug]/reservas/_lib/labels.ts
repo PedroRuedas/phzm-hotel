@@ -1,4 +1,10 @@
-import type { PaymentKind, PaymentMethod, PaymentStatus } from '@/generated/prisma/enums';
+import type {
+  GuestDocumentKind,
+  PaymentKind,
+  PaymentMethod,
+  PaymentStatus,
+  SensitiveConsentBy,
+} from '@/generated/prisma/enums';
 import type { LocalDate } from '@/lib/dates';
 // O módulo da lista, não `payments.ts`: este arquivo vai para o cliente, e `payments.ts`
 // importa o banco. `payments.ts` reexporta a mesma constante.
@@ -47,6 +53,21 @@ export const PAYMENT_STATUS: Record<PaymentStatus, string> = {
   REJECTED: 'Recusado',
   EXPIRED: 'Expirado',
   REFUNDED: 'Estornado',
+};
+
+/** Tipo da foto de documento (ficha, painel e versão para imprimir dos dados). */
+export const DOCUMENT_KINDS: Record<GuestDocumentKind, string> = {
+  FRONT: 'Frente do documento',
+  BACK: 'Verso do documento',
+  PASSPORT: 'Passaporte',
+  OTHER: 'Outro documento',
+};
+
+/** Quem autorizou guardar raça e deficiência ("autorizado ..."). */
+export const SENSITIVE_CONSENTED_BY: Record<SensitiveConsentBy, string> = {
+  SELF: 'pelo próprio hóspede',
+  GUARDIAN: 'pelo responsável',
+  DESK: 'na recepção, a pedido do hóspede',
 };
 
 /** "qui, 10/06/2031". */
