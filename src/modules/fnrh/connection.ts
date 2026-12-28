@@ -11,6 +11,7 @@
 import { z } from 'zod';
 
 import { recordAudit } from '@/modules/audit/audit';
+import { lockReservation } from '@/modules/reservations/shared';
 import { isValidCnpj, isValidCpf, normalizeCpf } from '@/modules/payments/cpf';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
@@ -19,6 +20,7 @@ import { openBound, sealBound, SecretError } from '@/server/security/secrets';
 import { markFnrhNeedsReconnect, openFnrhCredential } from './access';
 import { FnrhError, type FnrhClient, type FnrhCredential } from './api/client';
 import { fnrhEnvironment, getFnrhClient } from './api/get-client';
+import { reconcileFnrh } from './enqueue';
 
 export { getFnrhAccess, markFnrhNeedsReconnect } from './access';
 
@@ -93,22 +95,23 @@ function failureCode(err: unknown): string {
   return err instanceof FnrhError ? err.detail.slice(0, 64) : 'FNRH_UNKNOWN';
 }
 
-/** Ponto único onde o `reconcileFnrh` entra (Task 21). Hoje não faz nada. */
-type Reconcile = (tx: TenantTx, tenantId: string, reservationId: string) => Promise<void>;
-const reconcileAfterConnection: Reconcile = async () => {};
-
 /**
  * Reservas com linhas paradas pela falta de conexão (`SEM_CONEXAO`) ou pela conexão recusada
  * (`CONEXAO_RECUSADA`). Conectar, reconectar e um teste que volta a passar recalculam essas
- * reservas com o `reconcileFnrh` (Task 21 liga a chamada; até lá as linhas ficam paradas).
+ * reservas com o `reconcileFnrh`, cada uma travada (a mesma trava do check-in e da ficha), em
+ * ordem de id (sem 40P01 entre duas conexões).
  */
 async function reconcileBlockedByConnection(tx: TenantTx, tenantId: string): Promise<void> {
   const rows = await tx.fnrhSubmission.findMany({
     where: { tenantId, status: 'BLOCKED', lastError: { in: ['SEM_CONEXAO', 'CONEXAO_RECUSADA'] } },
     select: { reservationId: true },
     distinct: ['reservationId'],
+    orderBy: { reservationId: 'asc' },
   });
-  for (const row of rows) await reconcileAfterConnection(tx, tenantId, row.reservationId);
+  for (const row of rows) {
+    await lockReservation(tx, tenantId, row.reservationId);
+    await reconcileFnrh(tx, tenantId, row.reservationId);
+  }
 }
 
 /**

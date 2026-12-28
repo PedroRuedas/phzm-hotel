@@ -11,10 +11,12 @@
  *   de decifrar. Gravar e remover exigem também `frontdesk.operate`. Os audits levam só o id do
  *   hóspede e os nomes dos campos, nunca os códigos.
  * - A Limpeza nunca chega aqui. Tudo passa com o hotel suspenso, como a ficha.
+ * - Salvar e remover pelo balcão recalculam os envios à FNRH (`reconcileFnrh`), como a ficha.
  */
 import { z } from 'zod';
 
 import { recordAudit } from '@/modules/audit/audit';
+import { reconcileFnrh } from '@/modules/fnrh/enqueue';
 import { lockReservation } from '@/modules/reservations/shared';
 import { ForbiddenError, NotFoundError } from '@/server/auth/errors';
 import { can } from '@/server/auth/permissions';
@@ -275,6 +277,7 @@ export async function saveSensitive(
       entityId: input.guestId,
       metadata: { guestId: input.guestId, fields },
     });
+    await reconcileFnrh(tx, tenantId, input.reservationId, { now });
     return { fields };
   });
 }
@@ -301,6 +304,7 @@ export async function deleteSensitive(
       entityId: input.guestId,
       metadata: { guestId: input.guestId },
     });
+    await reconcileFnrh(tx, tenantId, input.reservationId);
     return { deleted: true };
   });
 }

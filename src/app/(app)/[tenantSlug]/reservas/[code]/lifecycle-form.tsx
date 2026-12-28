@@ -13,7 +13,7 @@ import type { LocalDate } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 
 import { shortDate } from '../../mapa/labels';
-import { fichaIncompleteText } from '../_lib/messages';
+import { FNRH_CHECKIN_WARNING } from '../_lib/messages';
 import { checkInAction, checkOutAction, markNoShowAction } from '../actions';
 
 export type LifecycleKind = 'checkIn' | 'checkOut' | 'noShow';
@@ -175,7 +175,7 @@ export function LifecycleForm({
   early,
   today,
   paid,
-  fichaMissing = 0,
+  fnrhBlocked = false,
   money,
   onDone,
 }: {
@@ -188,8 +188,8 @@ export function LifecycleForm({
   today: LocalDate;
   /** Centavos já pagos (o que fica retido no no-show). */
   paid: number;
-  /** Dados que faltam na ficha do hóspede: o check-in avisa, mas não bloqueia. */
-  fichaMissing?: number;
+  /** Algum hóspede a enviar sem ficha pronta para a FNRH: o check-in avisa, mas não bloqueia. */
+  fnrhBlocked?: boolean;
   money: CheckOutMoney;
   onDone: () => void;
 }) {
@@ -212,10 +212,10 @@ export function LifecycleForm({
         </p>
       ) : null}
 
-      {kind === 'checkIn' && fichaMissing > 0 ? (
+      {kind === 'checkIn' && fnrhBlocked ? (
         <Note>
-          {fichaIncompleteText(fichaMissing)}. Dá para fazer o check-in agora e completar a ficha
-          depois, na seção Hóspede.
+          {FNRH_CHECKIN_WARNING}. Dá para fazer o check-in agora e completar a ficha depois, em
+          Hóspedes da reserva.
         </Note>
       ) : null}
 

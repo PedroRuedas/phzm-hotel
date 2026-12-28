@@ -1,6 +1,7 @@
 /**
- * Check-in, check-out e não comparecimento (no-show), no mínimo da Fase 3A: só o status,
- * a ocupação e a auditoria. FNRH, pré-check-in e o acerto do folio ficam para a Fase 5.
+ * Check-in, check-out e não comparecimento (no-show): status, ocupação e auditoria. Check-in e
+ * check-out gravam a hora do evento (`checkedInAt`/`checkedOutAt`, o que vai à FNRH) e chamam o
+ * `reconcileFnrh` (Fase 5B §5.3.3); ficha incompleta só avisa, nunca bloqueia o check-in.
  *
  * As regras de "pode ou não pode" são funções puras sobre `LifecycleFacts` (status, datas
  * das estadias, hoje e a hora no fuso do hotel, horário de corte): os serviços as aplicam
@@ -14,6 +15,7 @@ import type { ReservationStatus } from '@/generated/prisma/enums';
 import { addDays, fromDbDate, todayIn, type LocalDate } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 import { recordAudit } from '@/modules/audit/audit';
+import { reconcileFnrh } from '@/modules/fnrh/enqueue';
 import { markRoomsDirty } from '@/modules/housekeeping/status';
 import { getSettings } from '@/modules/settings/settings';
 import { ForbiddenError } from '@/server/auth/errors';
@@ -285,7 +287,8 @@ function clock(options: LifecycleOptions): Date {
 
 /**
  * Check-in (exige `reservations.write`): `CONFIRMED` → `CHECKED_IN`, a partir do dia da
- * primeira entrada no fuso do hotel e antes da última saída. Audita `reservation.checked_in`.
+ * primeira entrada no fuso do hotel e antes da última saída. Grava `checkedInAt`, audita
+ * `reservation.checked_in` e recalcula os envios à FNRH (ficha incompleta deixa o envio parado).
  */
 export async function checkIn(
   headers: Headers,
@@ -303,7 +306,7 @@ export async function checkIn(
       if (blocker) throw blocker;
       await tx.reservation.updateMany({
         where: { id: reservationId, tenantId },
-        data: { status: 'CHECKED_IN' },
+        data: { status: 'CHECKED_IN', checkedInAt: now },
       });
       await recordAudit(tx, {
         actorUserId: userId,
@@ -312,6 +315,7 @@ export async function checkIn(
         entityId: reservationId,
         metadata: { code: locked.code, from: locked.status, on: facts.today },
       });
+      await reconcileFnrh(tx, tenantId, reservationId, { now });
     }),
   );
 }
@@ -385,6 +389,7 @@ export async function checkOut(
         where: { id: reservationId, tenantId },
         data: {
           status: 'CHECKED_OUT',
+          checkedOutAt: now,
           pendingBalance,
           pendingReason: pending ? pendingReason : null,
           ...(removedAmount > 0 ? { total: locked.total - removedAmount } : {}),
@@ -413,6 +418,7 @@ export async function checkOut(
           dirtied,
         },
       });
+      await reconcileFnrh(tx, tenantId, reservationId, { now });
       return { early, pending: pendingBalance, removedAmount };
     }),
   );

@@ -10,12 +10,14 @@
  *   final. Campo de documento em branco mantém o que já está gravado. CPF e passaporte também
  *   gravam o hash de busca (`cpfLookup`, `passportLookup`), sem o valor em claro.
  * - O audit `guest.ficha_updated` leva só os nomes dos campos que mudaram, nunca valores.
- * - Ficha incompleta não bloqueia nada: `fichaStatus` só avisa.
+ * - Ficha incompleta não bloqueia nada: `fichaStatus` só avisa. O que vai ao governo é decidido
+ *   por `fnrhReady`, e gravar a ficha recalcula os envios (`reconcileFnrh`, Fase 5B §5.3.3).
  */
 import { ZodError, z } from 'zod';
 
 import { fromDbDate, parseLocalDate, toDbDate, type LocalDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
+import { readinessOf, reconcileFnrh } from '@/modules/fnrh/enqueue';
 import {
   phoneLookupOf,
   whatsappOptInState,
@@ -188,6 +190,10 @@ export interface GuestFichaView {
   anonymized: boolean;
   /** Já foi ao governo (FNRH): não dá mais para remover da reserva. */
   sentToFnrh: boolean;
+  /** A ficha pode ir ao governo (`fnrhReady`: completa e com documento aceito). */
+  fnrhReady: boolean;
+  /** A recepção marcou "Não enviar este hóspede ao governo". */
+  fnrhExcluded: boolean;
   values: Record<(typeof PLAIN_GUEST_FIELDS)[number], string> & {
     birthDate: string;
     travelReason: string;
@@ -255,6 +261,7 @@ export async function getFicha(
       select: { guestId: true },
     });
     const sensitiveIds = new Set(sensitive.map((s) => s.guestId));
+    const ready = readinessOf(rows, byId, r, domains, r.checkIn);
 
     const views = rows.flatMap((row): GuestFichaView[] => {
       const g = byId.get(row.guestId);
@@ -280,6 +287,8 @@ export async function getFicha(
           guardianGuestId: row.guardianGuestId,
           anonymized: g.anonymizedAt !== null,
           sentToFnrh: row.fnrhHospedeId !== null || sentIds.has(g.id),
+          fnrhReady: ready.get(g.id) ?? false,
+          fnrhExcluded: row.fnrhExcludedAt !== null,
           values,
           documents: {
             cpf: maskedCpf(g.cpfEnc),
@@ -340,7 +349,8 @@ export interface WriteFichaOptions {
  * Campos em branco ficam vazios, menos os documentos: em branco mantém o já gravado.
  * `keepBlank` estende isso a outros campos (o pré-check-in mantém o telefone e o e-mail da
  * reserva). Não audita: devolve o hóspede e os campos que mudaram (vazio: nada gravado) para o
- * chamador auditar.
+ * chamador auditar. Gravou algo: recalcula os envios à FNRH da reserva (`reconcileFnrh`; quem
+ * muda mais coisas depois, como o responsável no pré-check-in, chama de novo no fim).
  */
 export async function writeFicha(
   tx: TenantTx,
@@ -447,6 +457,7 @@ export async function writeFicha(
       data: reservationData,
     });
   }
+  if (fields.length > 0) await reconcileFnrh(tx, tenantId, reservationId);
   return { guestId: g.id, fields };
 }
 

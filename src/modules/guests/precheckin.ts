@@ -24,6 +24,7 @@ import { addDays, fromDbDate, startOfDayIn, type LocalDate } from '@/lib/dates';
 import { normalizeBrPhone } from '@/lib/phone';
 import type { GuestDocumentKind, MessageChannel } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
+import { reconcileFnrh } from '@/modules/fnrh/enqueue';
 import {
   DOCUMENTS_CONSENT_VERSION,
   DocumentError,
@@ -908,6 +909,8 @@ export async function submitPrecheckin(
         whatsappOptIn,
       },
     });
+    // Depois do responsável do menor e dos acompanhantes novos: o estado final decide a FNRH.
+    await reconcileFnrh(tx, tenantId, reservationId, { now });
     return {
       fields: primaryFields,
       guests: planned.map((p) => ({

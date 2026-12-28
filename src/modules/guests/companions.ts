@@ -7,10 +7,13 @@
  *   hóspede de nenhuma outra reserva: os dados dele são limpos (`clearGuestPersonalData`), os
  *   documentos vão para o expurgo (`MANUAL`) e os dados sensíveis são apagados.
  * - Audit `guest.companion_added` / `guest.companion_removed` só com o id do hóspede.
+ * - Adicionar e remover recalculam os envios à FNRH (`reconcileFnrh`); o removido leva junto as
+ *   linhas dele que ainda não foram ao governo.
  */
 import { z } from 'zod';
 
 import { recordAudit } from '@/modules/audit/audit';
+import { reconcileFnrh } from '@/modules/fnrh/enqueue';
 import { InvalidTransitionError, lockReservation } from '@/modules/reservations/shared';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
@@ -98,6 +101,7 @@ export async function addCompanion(
       entityId: guest.id,
       metadata: { guestId: guest.id },
     });
+    await reconcileFnrh(tx, tenantId, reservationId);
     return { guestId: guest.id };
   });
 }
@@ -128,8 +132,9 @@ export async function removeCompanion(
     const row = rows.find((r) => r.guestId === guestId);
     if (!row) throw new NotFoundError();
     if (row.isPrimary) throw new InvalidTransitionError(status, null, PRIMARY_NOT_REMOVABLE);
+    // Em voo (`PROCESSING`) conta como enviado: o job pode estar incluindo agora.
     const sent = await tx.fnrhSubmission.count({
-      where: { tenantId, guestId, status: 'SENT' },
+      where: { tenantId, guestId, status: { in: ['SENT', 'PROCESSING'] } },
     });
     if (row.fnrhHospedeId || sent > 0) {
       throw new InvalidTransitionError(status, null, ALREADY_SENT_TO_FNRH);
@@ -143,6 +148,10 @@ export async function removeCompanion(
     if (row.linkId) {
       await tx.reservationGuest.delete({ where: { id: row.linkId } });
     }
+    await tx.fnrhSubmission.updateMany({
+      where: { tenantId, reservationId, guestId, status: { in: ['PENDING', 'BLOCKED', 'FAILED'] } },
+      data: { status: 'CANCELLED' },
+    });
     await tx.guestSensitive.deleteMany({ where: { tenantId, guestId } });
     await tx.guestDocument.updateMany({
       where: { tenantId, guestId, deletedAt: null },
@@ -156,5 +165,6 @@ export async function removeCompanion(
       entityId: guestId,
       metadata: { guestId },
     });
+    await reconcileFnrh(tx, tenantId, reservationId, { now });
   });
 }

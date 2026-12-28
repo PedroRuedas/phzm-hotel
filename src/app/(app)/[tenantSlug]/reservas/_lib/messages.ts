@@ -24,6 +24,10 @@ export function nightsLabel(n: number): string {
   return n === 1 ? '1 noite' : `${n} noites`;
 }
 
+/** Aviso do check-in quando algum hóspede a enviar não tem a ficha pronta para a FNRH. */
+export const FNRH_CHECKIN_WARNING =
+  'Ficha incompleta: o envio ao governo fica parado até completar';
+
 /** "Ficha incompleta: faltam 3 dados" (1 → "falta 1 dado"). */
 export function fichaIncompleteText(missing: number): string {
   return missing === 1

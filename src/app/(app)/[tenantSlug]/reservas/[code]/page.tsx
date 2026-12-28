@@ -26,7 +26,7 @@ import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 import { StatusBadge } from '../../mapa/bar-details';
 import { CHANNEL, nothingOwed, owedFor, shortDate } from '../../mapa/labels';
 import { dateTimeIn, refundMethodOptions } from '../_lib/labels';
-import { fichaIncompleteText } from '../_lib/messages';
+import { FNRH_CHECKIN_WARNING } from '../_lib/messages';
 import { describePolicy } from '../_lib/policy-text';
 import { ChargesSection } from './charges-section';
 import { FolioActions } from './folio-actions';
@@ -73,9 +73,10 @@ export default async function ReservationFolioPage({
   if (!can(ctx.role, 'frontdesk.operate')) forbidden();
   const folio = await loadFolio(tenantSlug, code);
   const ficha = await getFicha(await headers(), tenantSlug, code);
-  // O principal decide o aviso do check-in e o que a LGPD mostra (os acompanhantes, na lista).
+  // O principal decide o que a LGPD mostra (os acompanhantes, na lista). O aviso do check-in
+  // olha todos os hóspedes a enviar: um sem ficha pronta deixa o envio ao governo parado.
   const primary = ficha.guests.find((g) => g.isPrimary);
-  const fichaMissing = primary?.status.missing.length ?? 0;
+  const fnrhBlocked = ficha.guests.some((g) => !g.fnrhExcluded && !g.fnrhReady);
   const primaryAnonymized = primary?.anonymized ?? false;
   const canWrite = can(ctx.role, 'reservations.write');
   const canViewDocuments = can(ctx.role, 'guests.view_documents');
@@ -274,7 +275,7 @@ export default async function ReservationFolioPage({
                     ? { amount: folio.depositAmount, expired: folio.status === 'EXPIRED' }
                     : null
                 }
-                lifecycle={{ ...folio.lifecycle, paid: Math.max(paid, 0), fichaMissing }}
+                lifecycle={{ ...folio.lifecycle, paid: Math.max(paid, 0), fnrhBlocked }}
               />
             ) : null}
             {folio.canCreatePaymentLink ? (
@@ -286,10 +287,10 @@ export default async function ReservationFolioPage({
                 sendChannels={sendChannels}
               />
             ) : null}
-            {canWrite && folio.lifecycle.canCheckIn && fichaMissing > 0 ? (
+            {canWrite && folio.lifecycle.canCheckIn && fnrhBlocked ? (
               <p data-field="ficha-warning" className="text-sm text-muted-foreground">
-                {fichaIncompleteText(fichaMissing)}. O check-in não depende dela: complete na seção
-                Hóspede quando puder.
+                {FNRH_CHECKIN_WARNING}. O check-in não depende disso: complete a ficha em Hóspedes
+                da reserva quando puder.
               </p>
             ) : null}
             {canWrite && folio.lifecycle.checkInHint ? (
