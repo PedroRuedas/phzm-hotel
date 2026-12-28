@@ -640,6 +640,54 @@ describe('envio do pré-check-in com acompanhantes, documentos e dados sensívei
     expect(row.rows[0]!.name).toBe('Ana Lima');
     expect(row.rows[0]!.birth_date?.toISOString().slice(0, 10)).toBe(ana.birthDate);
     expect(row.rows[0]!.email).toBe(ana.email);
+
+    // O audit do envio diz quais campos daquele hóspede mudaram (só nomes).
+    const audit = await owner.query<{ metadata: { guests: Array<Record<string, unknown>> } }>(
+      `select metadata from audit_log
+        where tenant_id = $1 and action = 'guest.precheckin_submitted'`,
+      [h.tenantId],
+    );
+    const entry = audit.rows[0]!.metadata.guests.find((g) => g.slot === 1)!;
+    expect(entry).toMatchObject({ guestId, created: false });
+    expect(entry.fields).toEqual(expect.arrayContaining(['birthDate', 'email']));
+    expect(entry.fields).not.toContain('name');
+    expect(JSON.stringify(audit.rows[0]!.metadata)).not.toContain(ana.email);
+  });
+
+  it('motivo e transporte diferentes no acompanhante: a reserva fica com os do principal', async () => {
+    const h = await hotel('shared');
+    const r = await family(h, 3);
+    await submitPrecheckin(
+      r.token,
+      {
+        consent: true,
+        guests: [
+          { slot: 0, data: full },
+          { slot: 1, data: { ...ana, travelReason: 'COMPRAS', transportMode: 'ONIBUS' } },
+          {
+            slot: 2,
+            data: {
+              ...ana,
+              name: 'Clara Pereira',
+              email: 'clara.pereira@example.com',
+              cpf: '123.456.789-09',
+              travelReason: 'ESTUDOS_CURSOS',
+              transportMode: 'MOTO',
+            },
+          },
+        ],
+      },
+      ip(),
+      NOW,
+    );
+    const { rows } = await owner.query<{ travel_reason: string; transport_mode: string }>(
+      'select travel_reason, transport_mode from reservation where id = $1',
+      [r.reservationId],
+    );
+    expect(rows[0]).toEqual({
+      travel_reason: full.travelReason,
+      transport_mode: full.transportMode,
+    });
   });
 
   it('acompanhantes novos além da capacidade: COMPANION_LIMIT e nada gravado', async () => {
@@ -703,6 +751,50 @@ describe('envio do pré-check-in com acompanhantes, documentos e dados sensívei
     expect(guests.map((g) => g.name)).toEqual([full.name, ana.name, bia.name]);
     // A menor tem a responsável hóspede da reserva (o principal).
     expect(guests[2]!.guardian_guest_id).toBe(guests[0]!.guest_id);
+  });
+
+  it('REQUIRED: foto de outra reserva não vale; a mensagem usa o nome digitado no link', async () => {
+    const h = await hotel('reqmatch');
+    await owner.query(
+      `insert into tenant_settings (tenant_id, precheckin_documents, updated_at) values ($1, 'REQUIRED', now())
+       on conflict (tenant_id) do update set precheckin_documents = 'REQUIRED'`,
+      [h.tenantId],
+    );
+    const r = await family(h, 2);
+    const earlier = await family(h, 1);
+    const { guestId } = await addCompanion(h.desk, h.slug, {
+      reservationId: r.reservationId,
+      data: { name: 'Ana Lima', cpf: CPF_ANA },
+    });
+    const balcaoDocument = (reservationId: string) =>
+      owner.query(
+        `insert into guest_document
+           (id, tenant_id, guest_id, reservation_id, kind, mime, size_bytes, consent_version)
+         values (gen_random_uuid(), $1, $2, $3, 'PASSPORT', 'image/jpeg', 200, $4)`,
+        [h.tenantId, guestId, reservationId, DOCUMENTS_CONSENT_VERSION],
+      );
+    // Foto ligada à hóspede, mas de outra reserva: não conta nesta.
+    await balcaoDocument(earlier.reservationId);
+    await upload(r.token, 0, 'PASSPORT');
+    const submission = (): PrecheckinSubmission => ({
+      consent: true,
+      documentsConsent: true,
+      guests: [
+        { slot: 0, data: full },
+        { slot: 1, data: ana },
+      ],
+    });
+
+    const error = await submitPrecheckin(r.token, submission(), ip(), NOW).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PrecheckinSubmitError);
+    expect((error as PrecheckinSubmitError).code).toBe('DOCUMENTS_REQUIRED');
+    // O nome que quem tem o link digitou, nunca o do cadastro da recepção.
+    expect((error as Error).message).toBe('Falta a foto do documento de Ana Pereira.');
+
+    // A foto que a recepção ligou nesta reserva vale.
+    await balcaoDocument(r.reservationId);
+    const result = await submitPrecheckin(r.token, submission(), ip(), NOW);
+    expect(result.guests[1]).toEqual({ slot: 1, guestId, created: false });
   });
 
   it('dados sensíveis do principal: sem o aceite, ignorados; com o aceite, SELF', async () => {

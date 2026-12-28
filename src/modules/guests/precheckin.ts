@@ -427,7 +427,10 @@ const submissionSchema = z
     }
   });
 
-/** Campos da reserva (valem para todos): o acompanhante em branco herda os do principal. */
+/**
+ * Campos da reserva (valem para todos): o acompanhante sempre recebe os do principal, mesmo que
+ * mande outro valor. Senão o último acompanhante gravaria por cima da resposta do titular.
+ */
 const SHARED_FIELDS = ['travelReason', 'transportMode'] as const;
 
 function blank(value: unknown): boolean {
@@ -463,6 +466,8 @@ interface PlannedGuest {
   sensitive: SensitiveData | null;
   guestId: string | null;
   created: boolean;
+  /** Campos da ficha que o envio mudou neste hóspede (só nomes, para o audit). */
+  fields: string[];
 }
 
 /**
@@ -477,12 +482,14 @@ interface PlannedGuest {
  *   de menores com o principal como responsável e `guardianConfirmed` (`GUARDIAN`). Acompanhante
  *   adulto (ou menor sem a confirmação) que manda esses dados: `SENSITIVE_NOT_ALLOWED`.
  * - Modo `REQUIRED`: cada hóspede com 18 anos ou mais na chegada precisa de `PASSPORT` ou de
- *   `FRONT` + `BACK` entre as fotos do link atual (ou já ligadas a ele pelo balcão), senão
- *   `DOCUMENTS_REQUIRED` com o nome.
+ *   `FRONT` + `BACK` entre as fotos do link atual (ou já ligadas a ele nesta reserva pelo
+ *   balcão), senão `DOCUMENTS_REQUIRED` com o nome que ele digitou.
+ * - Motivo da viagem e meio de transporte são da reserva: valem os do principal para todos.
  * - As fotos do link atual (`uploadTokenPrefix`) são ligadas ao hóspede do seu slot; as de link
  *   anterior já são `ORPHAN` e ficam como estão.
- * - Audits sem ator e só com ids e nomes de campos: `guest.precheckin_submitted` (principal),
- *   `guest.companion_added` (novos) e `guest.sensitive_updated`.
+ * - Audits sem ator e só com ids e nomes de campos: `guest.precheckin_submitted` (com os campos
+ *   mudados de cada hóspede em `guests[].fields`), `guest.companion_added` (novos) e
+ *   `guest.sensitive_updated`.
  */
 export async function submitPrecheckin(
   token: string,
@@ -540,9 +547,7 @@ export async function submitPrecheckin(
     for (const guest of ordered) {
       const data = { ...guest.data };
       if (guest.slot > 0) {
-        for (const field of SHARED_FIELDS) {
-          if (blank(data[field])) data[field] = primaryData[field];
-        }
+        for (const field of SHARED_FIELDS) data[field] = primaryData[field];
       }
       const guardianSlot = guest.slot > 0 ? guest.guardianSlot : undefined;
       if (guardianSlot !== undefined && (guardianSlot === guest.slot || !slots.has(guardianSlot))) {
@@ -564,7 +569,14 @@ export async function submitPrecheckin(
         else issues.push(...underSlot(guest.slot, parsed.error.issues, ['sensitive']));
       }
       if (ficha.success) {
-        planned.push({ input: guest, ficha: ficha.data, sensitive, guestId: null, created: false });
+        planned.push({
+          input: guest,
+          ficha: ficha.data,
+          sensitive,
+          guestId: null,
+          created: false,
+          fields: [],
+        });
       }
     }
     if (issues.length > 0) throw new ZodError(issues);
@@ -655,9 +667,8 @@ export async function submitPrecheckin(
           : p.created
             ? { keepBlank: SHARED_FIELDS }
             : { onlyEmpty: true };
-      let fields: string[];
       try {
-        ({ fields } = await writeFicha(
+        ({ fields: p.fields } = await writeFicha(
           tx,
           tenantId,
           reservationId,
@@ -669,7 +680,7 @@ export async function submitPrecheckin(
         if (error instanceof ZodError) throw new ZodError(underSlot(p.input.slot, error.issues));
         throw error;
       }
-      if (p.input.slot === 0) primaryFields = fields;
+      if (p.input.slot === 0) primaryFields = p.fields;
     }
 
     // 5. Responsável do menor: outro hóspede deste envio (o balcão não é sobrescrito).
@@ -677,7 +688,7 @@ export async function submitPrecheckin(
       (
         await tx.guest.findMany({
           where: { tenantId, id: { in: [...guestIdOfSlot.values()] } },
-          select: { id: true, name: true, birthDate: true },
+          select: { id: true, birthDate: true },
         })
       ).map((g) => [g.id, g]),
     );
@@ -742,7 +753,12 @@ export async function submitPrecheckin(
     });
     if ((await documentsModeOf(tx, tenantId)) === 'REQUIRED') {
       const linked = await tx.guestDocument.findMany({
-        where: { tenantId, guestId: { in: [...guestIdOfSlot.values()] }, deletedAt: null },
+        where: {
+          tenantId,
+          reservationId,
+          guestId: { in: [...guestIdOfSlot.values()] },
+          deletedAt: null,
+        },
         select: { guestId: true, kind: true },
       });
       for (const p of planned) {
@@ -752,10 +768,10 @@ export async function submitPrecheckin(
           ...linked.filter((d) => d.guestId === p.guestId).map((d) => d.kind),
         ]);
         if (!kinds.has('PASSPORT') && !(kinds.has('FRONT') && kinds.has('BACK'))) {
-          const name = births.get(p.guestId!)?.name ?? p.ficha.name;
+          // O nome que o próprio hóspede digitou: o do cadastro da recepção não sai pelo link.
           throw new PrecheckinSubmitError(
             'DOCUMENTS_REQUIRED',
-            `Falta a foto do documento de ${name}.`,
+            `Falta a foto do documento de ${p.ficha.name}.`,
             p.input.slot,
           );
         }
@@ -805,6 +821,7 @@ export async function submitPrecheckin(
           slot: p.input.slot,
           guestId: p.guestId,
           created: p.created,
+          fields: p.fields,
         })),
         documentsLinked,
         hasSensitive: sensitiveWritten,
