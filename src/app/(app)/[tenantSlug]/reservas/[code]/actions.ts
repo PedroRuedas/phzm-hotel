@@ -3,6 +3,12 @@
 import type { ActionResult, ActionState } from '@/lib/action-result';
 import { formatBRL } from '@/lib/money';
 import { deleteDocument } from '@/modules/documents/documents';
+import {
+  cancelFnrhSubmission,
+  excludeFnrhGuest,
+  resubmitFnrh,
+  submitFnrh,
+} from '@/modules/fnrh/desk';
 import { addCompanion, removeCompanion } from '@/modules/guests/companions';
 import { saveFicha } from '@/modules/guests/ficha';
 import {
@@ -347,4 +353,68 @@ export async function sendPaymentLinkMessageAction(
   return runFichaAction(tenantSlug, (h) =>
     sendPaymentLinkMessage(h, tenantSlug, readReservationId(form)),
   );
+}
+
+/**
+ * "Enviar ao governo" no cartão FNRH (`frontdesk.operate`, passa com o hotel suspenso): cria ou
+ * reativa os envios da reserva. Quem envia é o job, em até um minuto.
+ */
+export async function submitFnrhAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runFichaAction(tenantSlug, (h) =>
+    submitFnrh(h, tenantSlug, readReservationId(form)),
+  );
+  return result.ok ? { ok: true, at: result.at, message: 'Ficha na fila para o governo.' } : result;
+}
+
+/** "Reenviar" um envio com erro (`frontdesk.operate`): volta à fila com as tentativas zeradas. */
+export async function resubmitFnrhAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runFichaAction(tenantSlug, (h) =>
+    resubmitFnrh(h, tenantSlug, { submissionId: new FormReader(form).text('submissionId') }),
+  );
+  return result.ok
+    ? { ok: true, at: result.at, message: 'Envio de novo na fila para o governo.' }
+    : result;
+}
+
+/** "Não enviar" um envio à FNRH (`reservations.write`), com motivo. */
+export async function cancelFnrhSubmissionAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runDeskAction(tenantSlug, 'reservas', (h) => {
+    const f = new FormReader(form);
+    return cancelFnrhSubmission(h, tenantSlug, {
+      submissionId: f.text('submissionId'),
+      reason: f.text('reason'),
+    });
+  });
+  return result.ok ? { ok: true, at: result.at, message: 'Envio ao governo cancelado.' } : result;
+}
+
+/** "Não enviar este hóspede ao governo" (`reservations.write`), com motivo. */
+export async function excludeFnrhGuestAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runDeskAction(tenantSlug, 'reservas', (h) => {
+    const f = new FormReader(form);
+    return excludeFnrhGuest(h, tenantSlug, {
+      reservationId: f.text('reservationId'),
+      guestId: f.text('guestId'),
+      reason: f.text('reason'),
+    });
+  });
+  return result.ok
+    ? { ok: true, at: result.at, message: 'Hóspede fora do envio ao governo.' }
+    : result;
 }

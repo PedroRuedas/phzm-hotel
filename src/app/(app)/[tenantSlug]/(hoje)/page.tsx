@@ -16,6 +16,7 @@ import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 import { TrialBadge } from '../_shell/trial-badge';
 
 import { CalendarAlerts } from './calendar-alerts';
+import { FnrhAlerts } from './fnrh-alerts';
 import { MessageAlerts } from './message-alerts';
 import { OnboardingCard } from './onboarding-card';
 
@@ -111,6 +112,7 @@ export default async function TodayPage({ params }: PageProps<'/[tenantSlug]'>) 
         <>
           <CalendarAlerts tenantSlug={tenantSlug} timezone={ctx.tenant.timezone} />
           <MessageAlerts tenantSlug={tenantSlug} timezone={ctx.tenant.timezone} />
+          <FnrhAlerts tenantSlug={tenantSlug} role={ctx.role} />
         </>
       ) : null}
 

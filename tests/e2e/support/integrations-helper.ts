@@ -1,9 +1,11 @@
 import { createHmac } from 'node:crypto';
 
+import { FakeFnrh } from '@/modules/fnrh/api/fake-client';
 import { FakeWhatsApp } from '@/modules/whatsapp/api/fake-client';
 import { closeOwner } from '@/server/db/owner';
 import { db } from '@/server/db/client';
 import type { EmailSender } from '@/server/email/email';
+import { runFnrhSubmit } from '@/worker/jobs/fnrh-submit';
 import { runMessagesSend } from '@/worker/jobs/messages-send';
 
 /**
@@ -17,7 +19,10 @@ import { runMessagesSend } from '@/worker/jobs/messages-send';
  *   remetente que só conta, sem console nem Resend);
  * - `wa-status <messageId> <delivered|read>`: o corpo do webhook da Meta para o `wamid`
  *   `messageId` e o cabeçalho `X-Hub-Signature-256` assinado com `E2E_WA_SECRET`. O spec posta
- *   os dois em `/api/webhooks/whatsapp`.
+ *   os dois em `/api/webhooks/whatsapp`;
+ * - `run-fnrh-submit`: roda uma passada do job `fnrh.submit` com uma FNRH falsa própria deste
+ *   processo (a conexão do hotel foi testada pela FNRH falsa do servidor; o envio só precisa de
+ *   uma que aceite o registro).
  */
 async function main(): Promise<unknown> {
   const [command, ...args] = process.argv.slice(2);
@@ -30,6 +35,9 @@ async function main(): Promise<unknown> {
     };
     const result = await runMessagesSend({ now: () => new Date(), email });
     return { ...result, emails };
+  }
+  if (command === 'run-fnrh-submit') {
+    return runFnrhSubmit({ now: () => new Date(), fnrh: new FakeFnrh() });
   }
   if (command === 'wa-status') {
     const [messageId, status] = args;

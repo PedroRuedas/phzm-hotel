@@ -189,6 +189,11 @@ const FRONT_DESK_ALLOWED = new Set([
   'setWhatsappOptInAction',
   'sendPrecheckinMessageAction',
   'sendPaymentLinkMessageAction',
+  // Cartão FNRH: enviar e reenviar (`frontdesk.operate`), "Não enviar" (`reservations.write`).
+  'submitFnrhAction',
+  'resubmitFnrhAction',
+  'cancelFnrhSubmissionAction',
+  'excludeFnrhGuestAction',
 ]);
 
 const TENANT_APP = path.resolve(__dirname, '../../src/app/(app)/[tenantSlug]');
@@ -253,6 +258,7 @@ function plausibleForm(): FormData {
     'refundPaymentId',
     'paymentId',
     'itemId',
+    'submissionId',
   ]) {
     form.set(key, id);
   }

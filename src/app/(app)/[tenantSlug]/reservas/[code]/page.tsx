@@ -11,6 +11,7 @@ import { diffDays } from '@/lib/dates';
 import { formatBRL } from '@/lib/money';
 import { formatPhone } from '@/lib/phone';
 import { loadDeskDocuments } from '@/modules/documents/documents';
+import { reservationFnrh } from '@/modules/fnrh/view';
 import { getFicha } from '@/modules/guests/ficha';
 import { countryOptions } from '@/modules/guests/fnrh-domains';
 import { relatedGuests } from '@/modules/guests/lgpd';
@@ -29,6 +30,7 @@ import { dateTimeIn, refundMethodOptions } from '../_lib/labels';
 import { FNRH_CHECKIN_WARNING } from '../_lib/messages';
 import { describePolicy } from '../_lib/policy-text';
 import { ChargesSection } from './charges-section';
+import { FnrhCard } from './fnrh-card';
 import { FolioActions } from './folio-actions';
 import { GuestDataMenu } from './guest-data-menu';
 import { GuestsSection } from './guests-section';
@@ -107,6 +109,8 @@ export default async function ReservationFolioPage({
     : await manualMessageChannels(await headers(), tenantSlug, folio.id);
   // Cartão "Mensagens": os avisos ao hóspede e a autorização do WhatsApp do principal.
   const messages = await reservationMessages(await headers(), tenantSlug, folio.id);
+  // Cartão "Ficha no governo (FNRH)": o status de cada hóspede no envio ao governo.
+  const fnrh = await reservationFnrh(await headers(), tenantSlug, folio.id);
   const canApprove = can(ctx.role, 'refunds.approve');
   // LGPD (Dono e Gerente): outras reservas possivelmente da mesma pessoa.
   const related = can(ctx.role, 'guests.export_delete')
@@ -438,6 +442,14 @@ export default async function ReservationFolioPage({
               />
             ) : null}
           </section>
+          {fnrh.available || fnrh.hasSubmissions ? (
+            <FnrhCard
+              tenantSlug={tenantSlug}
+              reservationId={folio.id}
+              view={fnrh}
+              timezone={folio.timezone}
+            />
+          ) : null}
           <MessagesCard messages={messages} timezone={folio.timezone} />
           <section aria-labelledby="politica" className="flex flex-col gap-3">
             <h2 id="politica" className="text-xl font-semibold tracking-tight">

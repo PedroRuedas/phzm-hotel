@@ -231,6 +231,40 @@ export function readinessOf(
   return out;
 }
 
+/** O que `loadReadiness` lê da reserva (a primeira estadia decide quem é menor). */
+export interface ReadinessReservation extends FichaReservation {
+  createdAt: Date;
+  /** Ordenadas pela entrada; basta a primeira. */
+  stays: { checkIn: Date }[];
+}
+
+/**
+ * `fnrhReady` de cada hóspede da reserva lido do banco, com o nome (para os avisos "falta a
+ * ficha de Ana"). Usado pelo `reconcileFnrh` e pelo cartão FNRH da ficha.
+ */
+export async function loadReadiness(
+  tx: TenantTx,
+  tenantId: string,
+  rows: readonly ReservationGuestRow[],
+  reservation: ReadinessReservation,
+): Promise<{ ready: Map<string, boolean>; names: Map<string, string> }> {
+  const found = await tx.guest.findMany({
+    where: { tenantId, id: { in: rows.map((r) => r.guestId) } },
+    select: FNRH_READY_GUEST_SELECT,
+  });
+  const first = reservation.stays[0];
+  // Reserva sempre tem estadia; sem ela, a data de criação decide quem é menor (como a ficha).
+  const checkIn = first ? fromDbDate(first.checkIn) : fromDbDate(reservation.createdAt);
+  const ready = readinessOf(
+    rows,
+    new Map(found.map((g) => [g.id, g])),
+    reservation,
+    await loadFnrhDomains(tx),
+    checkIn,
+  );
+  return { ready, names: new Map(found.map((g) => [g.id, g.name])) };
+}
+
 export interface ReconcileOptions {
   /** "Enviar ao governo" no cartão: cria mesmo sem envio automático e reativa FAILED/CANCELLED. */
   manual?: boolean;
@@ -300,20 +334,7 @@ export async function reconcileFnrh(
       });
       orphan.linkId = link.id;
     }
-    const found = await tx.guest.findMany({
-      where: { tenantId, id: { in: rows.map((r) => r.guestId) } },
-      select: FNRH_READY_GUEST_SELECT,
-    });
-    const first = reservation.stays[0];
-    // Reserva sempre tem estadia; sem ela, a data de criação decide quem é menor (como a ficha).
-    const checkIn = first ? fromDbDate(first.checkIn) : fromDbDate(reservation.createdAt);
-    const ready = readinessOf(
-      rows,
-      new Map(found.map((g) => [g.id, g])),
-      reservation,
-      await loadFnrhDomains(tx),
-      checkIn,
-    );
+    const { ready } = await loadReadiness(tx, tenantId, rows, reservation);
     guests = rows.map((r) => ({
       guestId: r.guestId,
       excluded: r.fnrhExcludedAt !== null,
