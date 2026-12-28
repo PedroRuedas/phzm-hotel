@@ -7,6 +7,11 @@ export interface EmailMessage {
   subject: string;
   html: string;
   text: string;
+  /**
+   * Vai ao Resend como header `Idempotency-Key` (vale 24 h, até 256 caracteres): o reenvio da
+   * mesma linha do `message_log` (a volta de `SENDING` para `QUEUED`) não repete o e-mail.
+   */
+  idempotencyKey?: string;
 }
 
 export interface EmailSender {
@@ -27,13 +32,10 @@ function createResendSender(apiKey: string, from: string): EmailSender {
   const resend = new Resend(apiKey);
   return {
     async send(msg) {
-      const { error } = await resend.emails.send({
-        from,
-        to: msg.to,
-        subject: msg.subject,
-        html: msg.html,
-        text: msg.text,
-      });
+      const { error } = await resend.emails.send(
+        { from, to: msg.to, subject: msg.subject, html: msg.html, text: msg.text },
+        msg.idempotencyKey ? { idempotencyKey: msg.idempotencyKey } : {},
+      );
       if (error) throw new Error(`Falha ao enviar e-mail: ${error.message}`);
     },
   };
