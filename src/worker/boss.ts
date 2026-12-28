@@ -1,5 +1,6 @@
 import { PgBoss } from 'pg-boss';
 
+import type { FnrhClient } from '@/modules/fnrh/api/client';
 import type { WhatsAppClient } from '@/modules/whatsapp/api/client';
 import type { EmailSender } from '@/server/email/email';
 import type { ObjectStorage } from '@/server/storage/storage';
@@ -7,6 +8,7 @@ import type { ObjectStorage } from '@/server/storage/storage';
 import { runBillingTick } from './jobs/billing-tick';
 import { runDocumentsPurge } from './jobs/documents-purge';
 import { runExpireReservations } from './jobs/expire-reservations';
+import { runFnrhSubmit } from './jobs/fnrh-submit';
 import { runGuestsRetention } from './jobs/guests-retention';
 import { runHeartbeat } from './jobs/heartbeat';
 import { runIcalSync } from './jobs/ical-sync';
@@ -30,18 +32,20 @@ export const QUEUES = {
   guestsRetention: 'guests.retention',
   messagesSend: 'messages.send',
   messagesReminders: 'messages.reminders',
+  fnrhSubmit: 'fnrh.submit',
 } as const;
 
 /**
  * Dependências injetadas nos handlers: o relógio e os clientes externos. Ausente usa o padrão
- * do processo (`getStorage()`, `getWhatsAppClient()`, `getEmailSender()`); `null` = não
- * configurado.
+ * do processo (`getStorage()`, `getWhatsAppClient()`, `getEmailSender()`, `getFnrhClient()`);
+ * `null` = não configurado.
  */
 export type JobDeps = {
   now: () => Date;
   storage?: ObjectStorage | null;
   whatsapp?: WhatsAppClient | null;
   email?: EmailSender;
+  fnrh?: FnrhClient | null;
 };
 
 export type RegisterOptions = {
@@ -127,4 +131,9 @@ export async function registerJobs(
   await boss.createQueue(QUEUES.messagesReminders);
   await work(QUEUES.messagesReminders, () => runMessagesReminders(deps));
   await boss.schedule(QUEUES.messagesReminders, '5 * * * *');
+
+  // Fila de envio das fichas ao governo (FNRH), com novas tentativas.
+  await boss.createQueue(QUEUES.fnrhSubmit);
+  await work(QUEUES.fnrhSubmit, () => runFnrhSubmit(deps));
+  await boss.schedule(QUEUES.fnrhSubmit, '* * * * *');
 }

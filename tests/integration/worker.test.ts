@@ -142,6 +142,14 @@ describe('worker (pg-boss)', () => {
     expect(schedules.map((s) => s.cron)).toEqual(['5 * * * *']);
   });
 
+  it('registerJobs schedules fnrh.submit every minute', async () => {
+    await registerJobs(boss, { now: () => BEAT });
+
+    const schedules = await boss.getSchedules(QUEUES.fnrhSubmit);
+    expect(QUEUES.fnrhSubmit).toBe('fnrh.submit');
+    expect(schedules.map((s) => s.cron)).toEqual(['* * * * *']);
+  });
+
   it('stop() resolves cleanly', async () => {
     await registerJobs(boss, { now: () => BEAT }, FAST);
     stopped = true;

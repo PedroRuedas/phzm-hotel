@@ -22,6 +22,17 @@ export function reportJobError(queue: string, error: unknown): void {
   Sentry.captureException(error, { tags: { queue } });
 }
 
+/**
+ * Alerta por código (§7.4): uma `Error` nova, sem a mensagem original, e só `{ event, tenantId,
+ * code }` como extra. Nunca CPF, nome, corpo enviado ou credencial.
+ */
+export function reportJobAlert(
+  error: Error,
+  extra: { event: string; tenantId?: string; code: string },
+): void {
+  Sentry.captureException(error, { extra });
+}
+
 /** Envia o que estiver pendente antes de o processo sair. */
 export async function flushWorkerSentry(): Promise<void> {
   await Sentry.flush(2000);
