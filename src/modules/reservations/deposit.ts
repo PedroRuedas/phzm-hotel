@@ -15,6 +15,7 @@ import { recordAudit } from '@/modules/audit/audit';
 import { requireMembership } from '@/server/auth/session';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 import type { PaymentMethod } from '@/generated/prisma/enums';
+import { enqueueReservationConfirmed } from '@/modules/messages/enqueue';
 import { closeOpenPix } from '@/modules/payments/open-pix';
 
 import { syncPendingBalance } from './balance';
@@ -138,8 +139,9 @@ export type DepositPayment =
  * Aplica um sinal recebido a uma reserva já travada (`lockReservation`) em `PENDING` ou
  * `EXPIRED`: reocupa os quartos da `EXPIRED` (pode lançar `LateDepositRoomTakenError`,
  * `LateDepositPastCheckInError` ou, com o hóspede anonimizado, `LateDepositGuestAnonymizedError`), lança o pagamento novo ou reaproveita o existente (o Pix do
- * MP não ganha um segundo DEPOSIT), passa a reserva para `CONFIRMED` sem prazo e audita
- * `reservation.deposit_confirmed`. Quem chama decide o que fazer com uma recusa.
+ * MP não ganha um segundo DEPOSIT), passa a reserva para `CONFIRMED` sem prazo, audita
+ * `reservation.deposit_confirmed` e enfileira o aviso `reserva_confirmada` (idempotente por
+ * reserva; Fase 5B §5.5.5). Quem chama decide o que fazer com uma recusa.
  */
 export async function applyDepositApproved(
   tx: TenantTx,
@@ -202,6 +204,7 @@ export async function applyDepositApproved(
       reactivated,
     },
   });
+  await enqueueReservationConfirmed(tx, tenantId, reservation.id, now);
   return { reactivated, paymentId };
 }
 

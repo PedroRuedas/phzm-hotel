@@ -18,6 +18,7 @@ import { quoteStay, type Quote } from '@/modules/rates/quote';
 import { CancellationPolicy, getPricingContext } from '@/modules/rates/rates';
 import { depositFor } from '@/modules/settings/deposit';
 import { phoneLookupOf, recordWhatsappOptIn } from '@/modules/messages/consent';
+import { enqueueReservationConfirmed } from '@/modules/messages/enqueue';
 import { getSettings } from '@/modules/settings/settings';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
@@ -129,6 +130,8 @@ export interface CoreOptions {
   actorUserId: string | null;
   /** Campos extras do audit `reservation.created`. */
   auditMetadata?: Record<string, unknown>;
+  /** Relógio da transação (fila de avisos da reserva que nasce `CONFIRMED`). */
+  now: Date;
 }
 
 export interface DeskReservationOptions {
@@ -195,7 +198,8 @@ async function priceStays(tx: TenantTx, tenantId: string, input: CoreInput): Pro
  * quartos, precifica pelo `quoteStay`, grava hóspede, reserva, estadias e ocupações e audita
  * `reservation.created`. Qualquer recusa (`SubscriptionRestrictedError`, `RoomUnavailableError`,
  * `RoomInactiveError`, `MinStayError`, `InvalidStayError`, `NotFoundError`) desfaz a transação
- * inteira.
+ * inteira. A reserva que nasce `CONFIRMED` enfileira o aviso `reserva_confirmada` na mesma
+ * transação, depois da autorização do WhatsApp (Fase 5B §5.5.5).
  */
 export async function createReservationCore(
   tx: TenantTx,
@@ -321,6 +325,11 @@ export async function createReservationCore(
     },
   });
 
+  // Depois da autorização e do `phoneLookup` gravados acima: senão a linha do WhatsApp não nasce.
+  if (options.status === 'CONFIRMED') {
+    await enqueueReservationConfirmed(tx, tenantId, reservation.id, options.now);
+  }
+
   return { reservationId: reservation.id, code };
 }
 
@@ -374,6 +383,7 @@ async function book(
     actorUserId: userId,
     ...(input.whatsappOptIn ? { whatsappOptIn: { source: 'DESK' as const, at: now } } : {}),
     auditMetadata: { awaitDeposit: input.awaitDeposit },
+    now,
   });
 }
 

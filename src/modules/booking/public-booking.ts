@@ -327,6 +327,7 @@ export async function createPublicReservation(
         consent: { version: CONSENT_VERSION, at },
         ...(input.whatsappOptIn ? { whatsappOptIn: { source: 'CHECKOUT' as const, at } } : {}),
         actorUserId: null,
+        now: at,
       },
     );
     if (cpf) {

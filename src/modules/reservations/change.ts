@@ -7,6 +7,7 @@ import { z } from 'zod';
 
 import { fromDbDate, toDbDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
+import { cancelQueuedMessages } from '@/modules/messages/enqueue';
 import { closeOpenPix } from '@/modules/payments/open-pix';
 import { executeRefunds } from '@/modules/payments/refund-mp';
 import { quoteStay } from '@/modules/rates/quote';
@@ -393,6 +394,8 @@ export async function cancelReservation(
         where: { id: reservationId, tenantId },
         data: { status: 'CANCELLED', cancelledAt: now },
       });
+      // Os avisos ainda na fila (confirmação, link de pagamento...) não saem mais.
+      await cancelQueuedMessages(tx, tenantId, reservationId);
 
       let outcome: CancelResult['refund'] = 'none';
       let paymentId: string | null = null;
