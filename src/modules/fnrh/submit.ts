@@ -3,7 +3,9 @@
  *
  * Por hotel, tudo em `withTenant` (a `fnrh_submission` não tem política para o owner):
  * 1. Linhas `PROCESSING` paradas há mais de 10 min (o worker caiu no meio) voltam a `PENDING`.
- * 2. Sem acesso (`getFnrhAccess`: sem conexão, `NEEDS_RECONNECT` ou selo que não abre): nada sai.
+ * 2. Sem acesso (`getFnrhAccess`: sem conexão, `NEEDS_RECONNECT` ou selo que não abre): nada sai,
+ *    e as linhas `PENDING` (as que voltaram no passo 1 ou de uma nova tentativa gravada com a
+ *    conexão caindo no meio) viram `BLOCKED`/`SEM_CONEXAO` ou `CONEXAO_RECUSADA`.
  * 3. Por linha `PENDING` vencida, na ordem de criação das reservas: numa transação que trava a
  *    reserva (a mesma trava do check-in, da ficha e dos acompanhantes), relê a linha, exige o
  *    `REGISTER` `SENT` para `ADD_GUEST` e `CHECKOUT`, confere `fnrhReady` de novo (não pronto →
@@ -11,6 +13,8 @@
  * 4. Chama o governo fora de transação e grava o resultado numa transação nova, com a mesma
  *    trava e a guarda pelo status lido (`PROCESSING`): `SENT` com os ids, nova tentativa,
  *    `FAILED` ou, no `UNAUTHORIZED`, a conexão vira `NEEDS_RECONNECT` e o hotel para nesta passada.
+ *    No `ADD_GUEST`, o id do hóspede incluído vai para a linha logo depois do POST, antes dos
+ *    PATCH: uma nova tentativa não inclui de novo quem não tem documento próprio (o menor).
  *
  * Roda com o hotel suspenso (a ficha é obrigação legal). Nada daqui vai para log, audit ou Sentry
  * com CPF, nome ou corpo enviado: só ids e códigos curtos (`FNRH_400_numero_documento`).
@@ -285,7 +289,8 @@ type Prepared =
       kind: 'add';
       attempts: number;
       reservaId: string;
-      body: AddGuestBody;
+      /** Já incluído numa tentativa anterior (o id ficou na linha): só faltam os PATCH. */
+      source: { hospedeId: string } | { body: AddGuestBody };
       guest: SentGuest;
       checkedInAt: Date;
       checkedOutAt: Date | null;
@@ -374,7 +379,7 @@ async function prepare(
   await lockReservation(tx, tenantId, row.reservationId);
   const current = await tx.fnrhSubmission.findFirst({
     where: { tenantId, id: row.id },
-    select: { status: true, attempts: true },
+    select: { status: true, attempts: true, fnrhId: true },
   });
   if (current?.status !== 'PENDING') return { kind: 'done', outcome: 'skipped' };
   let registerFnrhId: string | null = null;
@@ -428,7 +433,9 @@ async function prepare(
           await cancel(tx, tenantId, row);
           return { kind: 'done', outcome: 'skipped' };
         }
-        if (!guest.ready) return await block();
+        // Incluído numa tentativa anterior: o governo já tem o hóspede, nada de corpo novo.
+        const included = current.fnrhId;
+        if (!included && !guest.ready) return await block();
         const reservaId = input.fnrhReservaId ?? registerFnrhId;
         if (!reservaId) {
           await fail(tx, tenantId, row, 'PENDING', 'FNRH_SEM_RESERVA');
@@ -438,12 +445,18 @@ async function prepare(
           kind: 'add',
           attempts,
           reservaId,
-          body: buildAddGuestBody(input.reservation, {
-            pessoa: toFnrhPessoa(guest.input, guest.sensitive),
-            birthDate: guest.birthDate,
-            guardian: guest.guardian,
-          }),
-          guest: sentGuest(guest),
+          source: included
+            ? { hospedeId: included }
+            : {
+                body: buildAddGuestBody(input.reservation, {
+                  pessoa: toFnrhPessoa(guest.input, guest.sensitive),
+                  birthDate: guest.birthDate,
+                  guardian: guest.guardian,
+                }),
+              },
+          guest: included
+            ? { guestId: guest.guestId, isPrimary: guest.isPrimary, documentNumber: null }
+            : sentGuest(guest),
           checkedInAt: input.reservation.checkedInAt,
           checkedOutAt: input.reservation.checkedOutAt,
           hasSensitive: guest.sensitive !== null,
@@ -498,11 +511,15 @@ function alreadyDone(err: unknown): boolean {
   return err instanceof FnrhError && err.code === 'CONFLICT';
 }
 
-/** A chamada ao governo, fora de transação. */
+/**
+ * A chamada ao governo, fora de transação. `saveIncluded` grava o id do hóspede incluído antes
+ * dos PATCH do `ADD_GUEST`.
+ */
 async function call(
   client: FnrhClient,
   cred: FnrhCredential,
   p: Exclude<Prepared, { kind: 'done' }>,
+  saveIncluded: (hospedeId: string) => Promise<void>,
 ): Promise<Called> {
   if (p.kind === 'register') {
     try {
@@ -522,11 +539,19 @@ async function call(
     }
   }
   if (p.kind === 'add') {
-    // Antes de incluir, confere se uma tentativa anterior já incluiu (pelo documento).
-    const list = await client.listReservationGuests(cred, p.reservaId);
-    const doc = p.guest.documentNumber;
-    let hospedeId = doc ? list.find((h) => h.numeroDocumento === doc)?.hospedeId : undefined;
-    hospedeId ??= (await client.addGuest(cred, p.reservaId, p.body)).hospedeId;
+    let hospedeId: string;
+    if ('hospedeId' in p.source) {
+      hospedeId = p.source.hospedeId;
+    } else {
+      // Antes de incluir, confere se uma tentativa anterior já incluiu (pelo documento; sem
+      // documento próprio, só o id gravado na linha evita a inclusão repetida).
+      const list = await client.listReservationGuests(cred, p.reservaId);
+      const doc = p.guest.documentNumber;
+      hospedeId =
+        (doc ? list.find((h) => h.numeroDocumento === doc)?.hospedeId : undefined) ??
+        (await client.addGuest(cred, p.reservaId, p.source.body)).hospedeId;
+      await saveIncluded(hospedeId);
+    }
     // 🟡 a validar em homologação se o POST já faz o check-in: o PATCH garante os dois passos.
     try {
       await client.checkinGuest(cred, hospedeId, p.checkedInAt);
@@ -542,7 +567,12 @@ async function call(
     }
     return { kind: 'added', hospedeId };
   }
-  await client.checkoutGuest(cred, p.hospedeId, p.checkedOutAt);
+  try {
+    await client.checkoutGuest(cred, p.hospedeId, p.checkedOutAt);
+  } catch (err) {
+    // Saída já informada (nova tentativa depois de um PROCESSING preso): está feito.
+    if (!alreadyDone(err)) throw err;
+  }
   return { kind: 'checked_out' };
 }
 
@@ -661,10 +691,13 @@ function codeOf(err: unknown): string {
   return err instanceof FnrhError ? err.detail : 'FNRH_UNEXPECTED';
 }
 
-/** Falha que uma nova tentativa pode resolver (fora do ar, rede, conflito não resolvido). */
-function retryable(err: unknown): boolean {
+/**
+ * Falha que uma nova tentativa pode resolver: fora do ar, rede e o conflito do `REGISTER` que
+ * a busca pelo código ainda não achou. No check-in/check-out o conflito já é "feito".
+ */
+function retryable(err: unknown, operation: QueueRow['operation']): boolean {
   if (!(err instanceof FnrhError)) return true;
-  return err.code === 'UNAVAILABLE' || err.code === 'CONFLICT';
+  return err.code === 'UNAVAILABLE' || (err.code === 'CONFLICT' && operation === 'REGISTER');
 }
 
 type RowOutcome = 'sent' | 'failed' | 'blocked' | 'retry' | 'skipped' | 'unauthorized';
@@ -679,9 +712,19 @@ async function processRow(
   const prepared = await withTenant(tenantId, (tx) => prepare(tx, tenantId, row, now));
   if (prepared.kind === 'done') return prepared.outcome;
 
+  // O governo já tem o hóspede: o id vale qualquer que seja o status da linha agora.
+  const saveIncluded = (hospedeId: string) =>
+    withTenant(tenantId, async (tx) => {
+      await lockReservation(tx, tenantId, row.reservationId);
+      await tx.fnrhSubmission.updateMany({
+        where: { tenantId, id: row.id, fnrhId: null },
+        data: { fnrhId: hospedeId },
+      });
+    });
+
   let res: Called;
   try {
-    res = await call(client, cred, prepared);
+    res = await call(client, cred, prepared, saveIncluded);
   } catch (err) {
     if (err instanceof FnrhError && err.code === 'UNAUTHORIZED') {
       // A linha volta à fila sem gastar a tentativa; a marcação a para junto com as outras.
@@ -695,7 +738,7 @@ async function processRow(
       return 'unauthorized';
     }
     const code = codeOf(err);
-    const delay = retryable(err) ? fnrhRetryDelayMs(prepared.attempts) : null;
+    const delay = retryable(err, row.operation) ? fnrhRetryDelayMs(prepared.attempts) : null;
     return withTenant(tenantId, async (tx) => {
       await lockReservation(tx, tenantId, row.reservationId);
       if (delay !== null) {
@@ -722,8 +765,9 @@ async function processRow(
 }
 
 /**
- * Envia a fila FNRH de um hotel. Sem acesso (sem conexão ou recusada), só devolve as linhas
- * presas. `UNAUTHORIZED` para o hotel nesta passada (quem chama manda um alerta).
+ * Envia a fila FNRH de um hotel. Sem acesso (sem conexão ou recusada), as linhas `PENDING`
+ * param como no desconectar e no 401. `UNAUTHORIZED` para o hotel nesta passada (quem chama
+ * manda um alerta).
  */
 export async function submitTenantFnrh(
   tenantId: string,
@@ -742,7 +786,23 @@ export async function submitTenantFnrh(
     }),
   );
   const access = await getFnrhAccess(tenantId);
-  if (!access) return result;
+  if (!access) {
+    // Linha que voltou a `PENDING` depois do desconectar ou do 401 (o passo acima, ou a nova
+    // tentativa gravada com a conexão caindo durante a chamada) para com o mesmo motivo.
+    await withTenant(tenantId, async (tx) => {
+      const conn = await tx.fnrhConnection.findFirst({
+        where: { tenantId },
+        select: { status: true },
+      });
+      // Reconectou entre a leitura do acesso e aqui: a reconexão já recalcula a fila.
+      if (conn?.status === 'CONNECTED') return;
+      await tx.fnrhSubmission.updateMany({
+        where: { tenantId, status: 'PENDING' },
+        data: { status: 'BLOCKED', lastError: conn ? 'CONEXAO_RECUSADA' : 'SEM_CONEXAO' },
+      });
+    });
+    return result;
+  }
 
   const raw = await withTenant(tenantId, (tx) =>
     tx.fnrhSubmission.findMany({

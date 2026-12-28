@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import type { FnrhCredential, RegisterBody } from '@/modules/fnrh/api/client';
 import { FakeFnrh } from '@/modules/fnrh/api/fake-client';
-import { connectFnrh } from '@/modules/fnrh/connection';
+import { connectFnrh, disconnectFnrh } from '@/modules/fnrh/connection';
 import { fnrhRetryDelayMs, loadRegisterInput } from '@/modules/fnrh/submit';
 import { addCompanion } from '@/modules/guests/companions';
 import { getFicha, saveFicha } from '@/modules/guests/ficha';
@@ -445,6 +445,103 @@ describe('job fnrh.submit', () => {
       status: 'SENT',
       fnrh_id: hospedeId,
     });
+  });
+
+  it('menor sem documento: o PATCH falha depois do POST e a nova tentativa não inclui de novo', async () => {
+    const h = await hotel('menor');
+    const r = await checkedIn(h, { adults: 1, children: 1 });
+    await run(h, new FakeFnrh());
+    const lia = await addCompanion(
+      h.desk,
+      h.slug,
+      { reservationId: r.reservationId, guardianGuestId: r.primaryId, data: minor },
+      RUN_AT,
+    );
+
+    // O check-in do hóspede incluído falha uma vez (governo fora do ar entre o POST e o PATCH).
+    class PatchFails extends FakeFnrh {
+      failed = false;
+      override async checkinGuest(cred: FnrhCredential, hospedeId: string, at: Date) {
+        if (!this.failed) {
+          this.failed = true;
+          this.failNext('UNAVAILABLE');
+        }
+        return super.checkinGuest(cred, hospedeId, at);
+      }
+    }
+    const fake = new PatchFails(100);
+    await run(h, fake, new Date(RUN_AT.getTime() + 60_000));
+    expect(fake.callsTo('addGuest')).toHaveLength(1);
+    // O id que o POST devolveu (o alvo do PATCH que falhou) já está na linha.
+    const included = fake.callsTo('checkinGuest')[0]!.target;
+    expect(included).toMatch(/^FAKE-H-/);
+    expect((await submissions(r.reservationId))[1]).toMatchObject({
+      operation: 'ADD_GUEST',
+      status: 'PENDING',
+      attempts: 1,
+      last_error: 'FNRH_503',
+      fnrh_id: included,
+    });
+
+    await run(h, fake, new Date(RUN_AT.getTime() + 180_000));
+    expect(fake.callsTo('addGuest')).toHaveLength(1);
+    expect(fake.callsTo('checkinGuest').map((c) => c.target)).toEqual([included, included]);
+    expect((await submissions(r.reservationId))[1]).toMatchObject({
+      operation: 'ADD_GUEST',
+      status: 'SENT',
+      fnrh_id: included,
+    });
+    expect((await hospedeIds(r.reservationId)).get(lia.guestId)).toBe(included);
+  });
+
+  it('check-out repetido (409) conta como feito: SENT, não nova tentativa', async () => {
+    const h = await hotel('saida409');
+    const r = await checkedIn(h);
+    const fake = new FakeFnrh();
+    await run(h, fake);
+    await checkOut(
+      h.headers,
+      h.slug,
+      { reservationId: r.reservationId, pendingReason: 'Acerto depois' },
+      { now: () => CHECK_OUT_AT },
+    );
+    fake.failNext('CONFLICT');
+    expect(await run(h, fake, AFTER_OUT)).toEqual({ sent: 1, failed: 0, blocked: 0 });
+    expect(fake.callsTo('checkoutGuest')).toHaveLength(1);
+    expect((await submissions(r.reservationId)).map((s) => [s.operation, s.status])).toEqual([
+      ['REGISTER', 'SENT'],
+      ['CHECKOUT', 'SENT'],
+    ]);
+  });
+
+  it('sem conexão: a linha presa que volta a PENDING para como BLOCKED com o motivo', async () => {
+    const h = await hotel('semconexao');
+    const r = await checkedIn(h);
+    const later = new Date(RUN_AT.getTime() + 3_600_000);
+    await owner.query(
+      `update fnrh_submission set status = 'PROCESSING', updated_at = $2 where reservation_id = $1`,
+      [r.reservationId, new Date(later.getTime() - 11 * 60_000)],
+    );
+    await disconnectFnrh(h.headers, h.slug);
+    const fake = new FakeFnrh();
+    await run(h, fake, later);
+    expect(fake.calls).toEqual([]);
+    expect(await submissions(r.reservationId)).toMatchObject([
+      { operation: 'REGISTER', status: 'BLOCKED', last_error: 'SEM_CONEXAO' },
+    ]);
+
+    // Conexão recusada com uma linha PENDING (nova tentativa gravada com a conexão caindo).
+    const h2 = await hotel('recusada2');
+    const r2 = await checkedIn(h2);
+    await owner.query(
+      `update fnrh_connection set status = 'NEEDS_RECONNECT' where tenant_id = $1`,
+      [h2.tenantId],
+    );
+    await run(h2, fake, later);
+    expect(fake.calls).toEqual([]);
+    expect(await submissions(r2.reservationId)).toMatchObject([
+      { operation: 'REGISTER', status: 'BLOCKED', last_error: 'CONEXAO_RECUSADA' },
+    ]);
   });
 
   it('check-out com o REGISTER enviado: CHECKOUT com a hora gravada na saída', async () => {
