@@ -113,8 +113,8 @@ function text(form: FormData, name: string): string | null {
 
 /**
  * Lê o formulário inteiro: a ficha de cada hóspede (`g<slot>.<campo>`), o responsável do menor,
- * raça e deficiência com o consentimento de cada um e as caixas das fotos. Erros de formato de
- * todas as fichas saem juntos.
+ * raça e deficiência com o consentimento de cada um, as caixas das fotos e os ids das fotos que
+ * cada um subiu (`g<slot>.documentIds`). Erros de formato de todas as fichas saem juntos.
  */
 function readSubmission(form: FormData): PrecheckinSubmission {
   const errors: Record<string, string> = {};
@@ -133,6 +133,9 @@ function readSubmission(form: FormData): PrecheckinSubmission {
     const sensitive: SensitiveInput = {};
     for (const field of SENSITIVE_FIELDS) sensitive[field] = text(form, `${prefix}${field}`);
     if (form.get(`${prefix}documentsConsent`) === 'on') documentsConsent = true;
+    const documentIds = form
+      .getAll(`${prefix}documentIds`)
+      .filter((value): value is string => typeof value === 'string' && value !== '');
     guests.push({
       slot,
       data,
@@ -142,6 +145,7 @@ function readSubmission(form: FormData): PrecheckinSubmission {
       sensitive,
       sensitiveConsent: form.get(`${prefix}sensitiveConsent`) === 'on',
       guardianConfirmed: form.get(`${prefix}guardianConfirmed`) === 'on',
+      documentIds,
     });
   }
   if (Object.keys(errors).length > 0) throw new FormInputError(errors);

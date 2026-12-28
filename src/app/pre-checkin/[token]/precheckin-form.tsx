@@ -55,10 +55,17 @@ const ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf';
 const UPLOAD_FAILED = 'Não deu para enviar a foto. Confira a conexão e tente de novo.';
 const WAIT_UPLOAD = 'Aguarde a foto terminar de enviar';
 
-type Upload = { status: 'pending' } | { status: 'done' } | { status: 'error'; error: string };
+type Upload =
+  | { status: 'pending' }
+  | { status: 'done'; documentId: string }
+  | { status: 'error'; error: string };
 type Uploads = Readonly<Record<string, Upload>>;
 
-const uploadKey = (slot: number, kind: UploadKind) => `${slot}:${kind}`;
+/**
+ * As fotos ficam presas à pessoa do bloco (a chave do bloco), não ao slot: o slot de quem foi
+ * removido pode voltar a ser usado por outra pessoa.
+ */
+const uploadKey = (guestKey: number, kind: UploadKind) => `${guestKey}:${kind}`;
 
 /** Campos de cada hóspede que mostram o próprio erro, com o prefixo do slot. */
 const GUEST_FIELDS = [
@@ -84,10 +91,13 @@ function plural(n: number, one: string, many: string): string {
 /**
  * Fotos do documento de um hóspede do formulário. Cada arquivo sobe assim que é escolhido
  * (`POST /pre-checkin/<token>/documentos`), depois da caixa de autorização: a do próprio
- * hóspede no slot 0 e "Este acompanhante autorizou o envio" nos demais.
+ * hóspede no slot 0 e "Este acompanhante autorizou o envio" nos demais. Os ids que o upload
+ * devolve vão no envio (`g<slot>.documentIds`): o servidor só liga a esta pessoa as fotos
+ * listadas, e as soltas que ninguém listou viram órfãs.
  */
 function DocumentUploads({
   token,
+  guestKey,
   slot,
   mode,
   consentVersion,
@@ -96,18 +106,19 @@ function DocumentUploads({
   onUpload,
 }: {
   token: string;
+  guestKey: number;
   slot: number;
   mode: Exclude<PrecheckinDocumentsMode, 'OFF'>;
   consentVersion: string;
   uploads: Uploads;
   disabled: boolean;
-  onUpload: (slot: number, kind: UploadKind, upload: Upload) => void;
+  onUpload: (guestKey: number, kind: UploadKind, upload: Upload) => void;
 }) {
   const [authorized, setAuthorized] = useState(false);
   const companion = slot > 0;
 
   async function send(kind: UploadKind, file: File) {
-    onUpload(slot, kind, { status: 'pending' });
+    onUpload(guestKey, kind, { status: 'pending' });
     try {
       const body = await prepareUpload(file);
       const params = new URLSearchParams({ slot: String(slot), kind, consent: '1' });
@@ -122,15 +133,16 @@ function DocumentUploads({
       );
       const result = (await response.json().catch(() => null)) as {
         ok?: boolean;
+        documentId?: string;
         error?: string;
       } | null;
-      if (!response.ok || !result?.ok) {
-        onUpload(slot, kind, { status: 'error', error: result?.error ?? UPLOAD_FAILED });
+      if (!response.ok || !result?.ok || !result.documentId) {
+        onUpload(guestKey, kind, { status: 'error', error: result?.error ?? UPLOAD_FAILED });
         return;
       }
-      onUpload(slot, kind, { status: 'done' });
+      onUpload(guestKey, kind, { status: 'done', documentId: result.documentId });
     } catch {
-      onUpload(slot, kind, { status: 'error', error: UPLOAD_FAILED });
+      onUpload(guestKey, kind, { status: 'error', error: UPLOAD_FAILED });
     }
   }
 
@@ -154,9 +166,12 @@ function DocumentUploads({
         description={`A foto fica cifrada e só a recepção vê. Termo versão ${consentVersion}.`}
       />
       {UPLOAD_KINDS.map(({ kind, label }) => {
-        const upload = uploads[uploadKey(slot, kind)];
+        const upload = uploads[uploadKey(guestKey, kind)];
         return (
           <div key={kind} className="flex flex-col gap-1.5">
+            {authorized && upload?.status === 'done' ? (
+              <input type="hidden" name={`g${slot}.documentIds`} value={upload.documentId} />
+            ) : null}
             <label className="flex flex-col gap-1.5 text-[0.9375rem] font-medium">
               {label}
               <input
@@ -166,6 +181,8 @@ function DocumentUploads({
                 disabled={!authorized || disabled}
                 onChange={(event) => {
                   const file = event.currentTarget.files?.[0];
+                  // Limpa a escolha: o mesmo arquivo de novo (depois de uma falha) sobe outra vez.
+                  event.currentTarget.value = '';
                   if (file) void send(kind, file);
                 }}
                 className="min-h-11 text-sm font-normal file:mr-3 file:min-h-11 file:rounded-md file:border file:border-border file:bg-background file:px-3 disabled:opacity-60"
@@ -277,6 +294,9 @@ interface FormGuest {
   key: number;
 }
 
+/** O principal: sempre no slot 0, sempre o primeiro bloco. */
+const PRIMARY: FormGuest = { slot: 0, key: 0 };
+
 /** Um acompanhante: a mesma ficha, o responsável quando é menor, foto e dados opcionais. */
 function CompanionBlock({
   guest,
@@ -306,7 +326,12 @@ function CompanionBlock({
   onRemove: () => void;
 }) {
   const [minor, setMinor] = useState(false);
-  const [guardianSlot, setGuardianSlot] = useState('0');
+  const [chosenGuardian, setGuardianSlot] = useState('0');
+  // Responsável removido do formulário: volta para "Você", o mesmo que o select mostra.
+  const guardianSlot =
+    chosenGuardian === '' || others.some((o) => String(o.slot) === chosenGuardian)
+      ? chosenGuardian
+      : '0';
   const prefix = `g${guest.slot}.`;
   const title = `Acompanhante ${index}`;
   const onMinorChange = useCallback((value: boolean) => setMinor(value), []);
@@ -389,26 +414,26 @@ export function PrecheckinForm({
   sensitiveConsentText: string;
 }) {
   const [done, setDone] = useState(false);
-  const [guests, setGuests] = useState<FormGuest[]>([{ slot: 0, key: 0 }]);
+  const [guests, setGuests] = useState<FormGuest[]>([PRIMARY]);
   const [uploads, setUploads] = useState<Uploads>({});
   const nextKey = useRef(1);
-  /** Slots que já subiram foto: só voltam a ser usados se não houver outro livre. */
-  const slotsWithUploads = useRef(new Set<number>());
   const fields = [...guests.flatMap((g) => GUEST_FIELDS.map((f) => `g${g.slot}.${f}`)), 'consent'];
   const { pending, fieldErrors, formAlert, formProps } = useActionForm(
     submitPrecheckinAction.bind(null, token),
     { fields, onSuccess: () => setDone(true) },
   );
   const top = useRef<HTMLDivElement>(null);
-  const uploading = Object.values(uploads).some((u) => u.status === 'pending');
+  // Só as fotos de quem está no formulário (a de alguém removido não segura o envio).
+  const uploading = guests.some((g) =>
+    UPLOAD_KINDS.some(({ kind }) => uploads[uploadKey(g.key, kind)]?.status === 'pending'),
+  );
 
   useEffect(() => {
     if (done) top.current?.scrollIntoView({ block: 'start' });
   }, [done]);
 
-  const onUpload = useCallback((slot: number, kind: UploadKind, upload: Upload) => {
-    slotsWithUploads.current.add(slot);
-    setUploads((current) => ({ ...current, [uploadKey(slot, kind)]: upload }));
+  const onUpload = useCallback((guestKey: number, kind: UploadKind, upload: Upload) => {
+    setUploads((current) => ({ ...current, [uploadKey(guestKey, kind)]: upload }));
   }, []);
 
   if (done) {
@@ -421,15 +446,10 @@ export function PrecheckinForm({
 
   function addCompanion() {
     const used = new Set(guests.map((g) => g.slot));
-    const free = Array.from({ length: capacity }, (_, i) => i).filter((s) => !used.has(s));
-    // Um slot que já recebeu foto e foi removido levaria a foto para a pessoa nova.
-    const slot = free.find((s) => !slotsWithUploads.current.has(s)) ?? free[0];
+    // O slot de alguém removido pode voltar: as fotos dele não vêm junto (são da chave do bloco
+    // antigo, e o servidor só liga as que o bloco novo listar).
+    const slot = Array.from({ length: capacity }, (_, i) => i).find((s) => !used.has(s));
     if (slot === undefined) return;
-    if (slotsWithUploads.current.has(slot)) {
-      setUploads((current) =>
-        Object.fromEntries(Object.entries(current).filter(([k]) => !k.startsWith(`${slot}:`))),
-      );
-    }
     setGuests((current) => [...current, { slot, key: nextKey.current++ }]);
   }
 
@@ -451,11 +471,12 @@ export function PrecheckinForm({
     slot === 0
       ? 'Você (quem preenche)'
       : `Acompanhante ${companions.findIndex((g) => g.slot === slot) + 1}`;
-  const documents = (slot: number) =>
+  const documents = (guest: FormGuest) =>
     documentsMode === 'OFF' ? null : (
       <DocumentUploads
         token={token}
-        slot={slot}
+        guestKey={guest.key}
+        slot={guest.slot}
         mode={documentsMode}
         consentVersion={documentsConsentVersion}
         uploads={uploads}
@@ -493,7 +514,7 @@ export function PrecheckinForm({
           prefix="g0."
           self
         />
-        {documents(0)}
+        {documents(PRIMARY)}
         {sensitive(0)}
       </section>
 
@@ -513,7 +534,7 @@ export function PrecheckinForm({
           sensitive={sensitive(guest.slot)}
           onRemove={() => removeCompanion(guest.slot)}
         >
-          {documents(guest.slot)}
+          {documents(guest)}
         </CompanionBlock>
       ))}
 

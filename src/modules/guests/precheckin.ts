@@ -384,6 +384,11 @@ export interface PrecheckinGuestInput {
   sensitiveConsent?: boolean;
   /** "Sou o responsável legal por este menor" (só vale com `guardianSlot: 0`). */
   guardianConfirmed?: boolean;
+  /**
+   * As fotos que este hóspede subiu pelo link (os ids que o upload devolveu). Só elas são
+   * ligadas a ele: as soltas do link atual que nenhum hóspede listou viram `ORPHAN` no envio.
+   */
+  documentIds?: string[];
 }
 
 export interface PrecheckinSubmission {
@@ -415,6 +420,7 @@ const submissionSchema = z
           sensitive: z.record(z.string(), z.unknown()).optional(),
           sensitiveConsent: z.boolean().optional(),
           guardianConfirmed: z.boolean().optional(),
+          documentIds: z.array(z.uuid()).max(MAX_ACTIVE_PER_SLOT).optional(),
         }),
       )
       .min(1)
@@ -485,8 +491,10 @@ interface PlannedGuest {
  *   `FRONT` + `BACK` entre as fotos do link atual (ou já ligadas a ele nesta reserva pelo
  *   balcão), senão `DOCUMENTS_REQUIRED` com o nome que ele digitou.
  * - Motivo da viagem e meio de transporte são da reserva: valem os do principal para todos.
- * - As fotos do link atual (`uploadTokenPrefix`) são ligadas ao hóspede do seu slot; as de link
- *   anterior já são `ORPHAN` e ficam como estão.
+ * - Fotos do link atual (`uploadTokenPrefix`): cada hóspede recebe só as que listou em
+ *   `documentIds` e que são do seu slot. As soltas que ninguém listou (de um acompanhante
+ *   removido do formulário, de antes de recarregar a página) viram `ORPHAN` na mesma transação:
+ *   o slot pode ter sido de outra pessoa. As de link anterior já são `ORPHAN` e ficam como estão.
  * - Audits sem ator e só com ids e nomes de campos: `guest.precheckin_submitted` (com os campos
  *   mudados de cada hóspede em `guests[].fields`), `guest.companion_added` (novos) e
  *   `guest.sensitive_updated`.
@@ -740,8 +748,8 @@ export async function submitPrecheckin(
       }
     }
 
-    // 7. Fotos do link atual: conferência do modo REQUIRED e ligação ao hóspede do slot.
-    const loose = await tx.guestDocument.findMany({
+    // 7. Fotos do link atual: conferência do modo REQUIRED e ligação ao hóspede que as listou.
+    const looseOfToken = await tx.guestDocument.findMany({
       where: {
         tenantId,
         preCheckinId,
@@ -751,6 +759,9 @@ export async function submitPrecheckin(
       },
       select: { id: true, slot: true, kind: true },
     });
+    // Só o que o próprio hóspede listou, no slot dele: o slot sozinho não diz de quem é a foto.
+    const listed = new Map(ordered.map((g) => [g.slot, new Set(g.documentIds ?? [])]));
+    const loose = looseOfToken.filter((d) => d.slot !== null && listed.get(d.slot)?.has(d.id));
     if ((await documentsModeOf(tx, tenantId)) === 'REQUIRED') {
       const linked = await tx.guestDocument.findMany({
         where: {
@@ -786,6 +797,13 @@ export async function submitPrecheckin(
         data: { guestId },
       });
       documentsLinked += count;
+    }
+    const unclaimed = looseOfToken.filter((d) => !loose.includes(d)).map((d) => d.id);
+    if (unclaimed.length > 0) {
+      await tx.guestDocument.updateMany({
+        where: { tenantId, id: { in: unclaimed }, guestId: null, deletedAt: null },
+        data: { deletedAt: now, deleteReason: 'ORPHAN' },
+      });
     }
 
     await tx.preCheckin.update({

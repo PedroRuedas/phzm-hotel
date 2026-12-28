@@ -559,8 +559,8 @@ describe('envio do pré-check-in com acompanhantes, documentos e dados sensívei
         consent: true,
         documentsConsent: true,
         guests: [
-          { slot: 0, data: full },
-          { slot: 1, data: ana },
+          { slot: 0, data: full, documentIds: [front.documentId] },
+          { slot: 1, data: ana, documentIds: [passport.documentId] },
         ],
       },
       ip(),
@@ -604,7 +604,16 @@ describe('envio do pré-check-in com acompanhantes, documentos e dados sensívei
     );
     const current = await upload(fresh, 0, 'BACK');
 
-    await submitPrecheckin(fresh, primary(full, true), ip(), NOW);
+    await submitPrecheckin(
+      fresh,
+      {
+        consent: true,
+        // Mesmo listando o id antigo: ele é do link anterior e não volta.
+        guests: [{ slot: 0, data: full, documentIds: [old.documentId, current.documentId] }],
+      },
+      ip(),
+      NOW,
+    );
 
     const docs = await owner.query<{
       id: string;
@@ -616,6 +625,80 @@ describe('envio do pré-check-in com acompanhantes, documentos e dados sensívei
     const byId = new Map(docs.rows.map((d) => [d.id, d]));
     expect(byId.get(old.documentId)).toMatchObject({ guest_id: null, delete_reason: 'ORPHAN' });
     expect(byId.get(current.documentId)!.guest_id).not.toBeNull();
+  });
+
+  it('foto de acompanhante removido no mesmo slot não vai para a pessoa nova: vira órfã', async () => {
+    const h = await hotel('reuse');
+    const r = await family(h, 2);
+    // Quem estava no slot 1 subiu frente e verso e foi removido do formulário.
+    const front = await upload(r.token, 1, 'FRONT');
+    const back = await upload(r.token, 1, 'BACK');
+    // Foto do principal listada no slot errado também não é ligada.
+    const misplaced = await upload(r.token, 0, 'PASSPORT');
+
+    const result = await submitPrecheckin(
+      r.token,
+      {
+        consent: true,
+        guests: [
+          { slot: 0, data: full },
+          { slot: 1, data: ana, documentIds: [misplaced.documentId] },
+        ],
+      },
+      ip(),
+      NOW,
+    );
+
+    const anaId = result.guests[1]!.guestId;
+    const docs = await owner.query<{
+      id: string;
+      guest_id: string | null;
+      delete_reason: string | null;
+    }>('select id, guest_id, delete_reason from guest_document where reservation_id = $1', [
+      r.reservationId,
+    ]);
+    expect(docs.rows.filter((d) => d.guest_id === anaId)).toHaveLength(0);
+    for (const id of [front.documentId, back.documentId, misplaced.documentId]) {
+      expect(docs.rows.find((d) => d.id === id)).toMatchObject({
+        guest_id: null,
+        delete_reason: 'ORPHAN',
+      });
+    }
+  });
+
+  it('REQUIRED: foto solta do slot que ninguém listou não vale para quem não mandou nada', async () => {
+    const h = await hotel('reusereq');
+    await owner.query(
+      `insert into tenant_settings (tenant_id, precheckin_documents, updated_at) values ($1, 'REQUIRED', now())
+       on conflict (tenant_id) do update set precheckin_documents = 'REQUIRED'`,
+      [h.tenantId],
+    );
+    const r = await family(h, 2);
+    const own = await upload(r.token, 0, 'PASSPORT');
+    const removed = await upload(r.token, 1, 'PASSPORT');
+
+    const error = await submitPrecheckin(
+      r.token,
+      {
+        consent: true,
+        documentsConsent: true,
+        guests: [
+          { slot: 0, data: full, documentIds: [own.documentId] },
+          { slot: 1, data: ana },
+        ],
+      },
+      ip(),
+      NOW,
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PrecheckinSubmitError);
+    expect((error as PrecheckinSubmitError).code).toBe('DOCUMENTS_REQUIRED');
+    expect((error as Error).message).toBe('Falta a foto do documento de Ana Pereira.');
+    // Recusado: nada muda, a foto solta continua lá (a transação desfaz tudo).
+    const { rows } = await owner.query<{ deleted_at: Date | null }>(
+      'select deleted_at from guest_document where id = $1',
+      [removed.documentId],
+    );
+    expect(rows[0]!.deleted_at).toBeNull();
   });
 
   it('acompanhante com o CPF de quem a recepção cadastrou: só preenche o que está vazio', async () => {
@@ -737,14 +820,15 @@ describe('envio do pré-check-in com acompanhantes, documentos e dados sensívei
       [h.tenantId],
     );
     const r = await family(h, 2, 1);
-    await upload(r.token, 0, 'FRONT');
-    await upload(r.token, 0, 'BACK');
+    const front = await upload(r.token, 0, 'FRONT');
+    const back = await upload(r.token, 0, 'BACK');
+    const anaIds: string[] = [];
     const submission = (): PrecheckinSubmission => ({
       consent: true,
       documentsConsent: true,
       guests: [
-        { slot: 0, data: full },
-        { slot: 1, data: ana },
+        { slot: 0, data: full, documentIds: [front.documentId, back.documentId] },
+        { slot: 1, data: ana, documentIds: anaIds },
         { slot: 2, data: bia, guardianSlot: 0 },
       ],
     });
@@ -755,7 +839,7 @@ describe('envio do pré-check-in com acompanhantes, documentos e dados sensívei
     expect((error as Error).message).toBe('Falta a foto do documento de Ana Pereira.');
     expect(await guestsOf(r.reservationId)).toHaveLength(1);
 
-    await upload(r.token, 1, 'PASSPORT');
+    anaIds.push((await upload(r.token, 1, 'PASSPORT')).documentId);
     await submitPrecheckin(r.token, submission(), ip(), NOW);
     const guests = await guestsOf(r.reservationId);
     expect(guests.map((g) => g.name)).toEqual([full.name, ana.name, bia.name]);
@@ -785,12 +869,12 @@ describe('envio do pré-check-in com acompanhantes, documentos e dados sensívei
       );
     // Foto ligada à hóspede, mas de outra reserva: não conta nesta.
     await balcaoDocument(earlier.reservationId);
-    await upload(r.token, 0, 'PASSPORT');
+    const own = await upload(r.token, 0, 'PASSPORT');
     const submission = (): PrecheckinSubmission => ({
       consent: true,
       documentsConsent: true,
       guests: [
-        { slot: 0, data: full },
+        { slot: 0, data: full, documentIds: [own.documentId] },
         { slot: 1, data: ana },
       ],
     });
