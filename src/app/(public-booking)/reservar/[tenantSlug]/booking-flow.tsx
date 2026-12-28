@@ -818,6 +818,7 @@ function GuestForm({
     const form = new FormData(event.currentTarget);
     const text = (name: string) => String(form.get(name) ?? '').trim();
     const consent = form.get('consent') === 'on';
+    const whatsappOptIn = form.get('whatsappOptIn') === 'on';
     startTransition(async () => {
       let outcome: Awaited<ReturnType<typeof createReservationAction>> | undefined;
       try {
@@ -839,6 +840,7 @@ function GuestForm({
           })),
           // `literal(true)` no servidor: sem o aceite, a recusa volta no campo.
           consent: consent as true,
+          whatsappOptIn,
         });
       } catch (error) {
         // O redirect para a página de pagamento é do Next: não é falha.
@@ -947,6 +949,11 @@ function GuestForm({
           <FieldErrorText id={consentErrorId}>{fieldErrors.consent}</FieldErrorText>
         ) : null}
       </div>
+      <CheckboxField
+        name="whatsappOptIn"
+        label="Quero receber avisos desta reserva pelo WhatsApp."
+        description="Opcional. Para parar, é só responder PARAR."
+      />
 
       {/* No body (a lateral `sticky` prenderia o z-50), com o resto da página inerte. */}
       {pending ? (

@@ -200,6 +200,7 @@ export function readDeskReservation(form: FormData): DeskReservationInput {
     stays,
     notes: f.text('notes'),
     awaitDeposit: f.checked('awaitDeposit'),
+    whatsappOptIn: f.checked('whatsappOptIn'),
   };
 }
 

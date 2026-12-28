@@ -172,6 +172,7 @@ const FRONT_DESK_ALLOWED = new Set([
   'deleteSensitiveAction',
   'deleteDocumentAction',
   'issuePrecheckinLinkAction',
+  'setWhatsappOptInAction',
 ]);
 
 const TENANT_APP = path.resolve(__dirname, '../../src/app/(app)/[tenantSlug]');

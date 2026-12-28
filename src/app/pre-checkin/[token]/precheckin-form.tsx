@@ -579,6 +579,11 @@ export function PrecheckinForm({
           <FieldErrorText id="consent-error">{fieldErrors.consent}</FieldErrorText>
         ) : null}
       </div>
+      <CheckboxField
+        name="whatsappOptIn"
+        label="Quero receber avisos desta reserva pelo WhatsApp."
+        description="Opcional. Para parar, é só responder PARAR."
+      />
       <div className="flex flex-col gap-2">
         <SubmitButton
           pending={pending}

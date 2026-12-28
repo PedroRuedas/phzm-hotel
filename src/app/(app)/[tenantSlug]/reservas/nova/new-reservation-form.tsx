@@ -134,6 +134,11 @@ export function NewReservationForm({
               error={fieldErrors['guest.email']}
             />
           </div>
+          <CheckboxField
+            name="whatsappOptIn"
+            label="O hóspede autorizou avisos pelo WhatsApp"
+            description="Só marque se ele concordou. Ele pode pedir para parar quando quiser."
+          />
         </section>
 
         <section aria-labelledby="estadias" className="flex flex-col gap-5">

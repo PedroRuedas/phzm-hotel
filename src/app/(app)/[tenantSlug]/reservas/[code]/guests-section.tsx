@@ -16,6 +16,7 @@ import { addCompanionAction, removeCompanionAction } from './actions';
 import { type DeskDocument, GuestDocuments } from './guest-documents';
 import { type FichaContext, GuestFicha } from './guest-ficha-form';
 import { SensitiveSection } from './sensitive-section';
+import { WhatsappConsentSection } from './whatsapp-consent-section';
 
 function emptyValues(travelReason: string, transportMode: string): FichaValues {
   return {
@@ -202,6 +203,7 @@ export function GuestsSection({
                 documents={documents.byGuest[guest.guestId] ?? []}
               />
             ) : null}
+            {guest.anonymized ? null : <WhatsappConsentSection context={context} guest={guest} />}
             {canViewDocuments && (guest.hasSensitive || !guest.anonymized) ? (
               <SensitiveSection context={context} guest={guest} />
             ) : null}

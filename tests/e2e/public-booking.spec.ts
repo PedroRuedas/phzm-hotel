@@ -115,7 +115,7 @@ test('celular: busca, carrinho, reserva, Pix e a confirmação da recepção', a
   await form.getByLabel('Nome completo').fill('Joana Lima');
   await form.getByLabel('WhatsApp').fill('(11) 98765-4321');
   await form.getByLabel('E-mail').fill('joana.lima@gmail.com');
-  await form.getByRole('checkbox').check();
+  await form.getByRole('checkbox', { name: /Li e aceito/ }).check();
   await expectMobileFriendly(page);
   await form.getByRole('button', { name: 'Reservar e pagar o sinal' }).click();
 
@@ -188,7 +188,7 @@ test.describe('navegador em outro fuso (UTC)', () => {
     await form.getByLabel('Nome completo').fill('Rui Prado');
     await form.getByLabel('WhatsApp').fill('(21) 99876-5432');
     await form.getByLabel('E-mail').fill('rui@example.com');
-    await form.getByRole('checkbox').check();
+    await form.getByRole('checkbox', { name: /Li e aceito/ }).check();
     await form.getByRole('button', { name: 'Reservar e pagar o sinal' }).click();
     await page.waitForURL(new RegExp(`/reservar/${SLUG}/r/[A-Za-z0-9_-]{43}$`));
 

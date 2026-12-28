@@ -149,7 +149,7 @@ test('desktop: sem datas não adiciona; com a busca, o Apto Luxo 48 da planta vi
   await form.getByLabel('Nome completo').fill('Marta Reis');
   await form.getByLabel('WhatsApp').fill('(11) 98765-1234');
   await form.getByLabel('E-mail').fill('marta.reis@example.com');
-  await form.getByRole('checkbox').check();
+  await form.getByRole('checkbox', { name: /Li e aceito/ }).check();
   await form.getByRole('button', { name: 'Reservar e pagar o sinal' }).click();
   await page.waitForURL(new RegExp(`/reservar/${SLUG}/r/[A-Za-z0-9_-]{43}$`));
   const code = (await page.getByTestId('reservation-code').innerText()).trim();

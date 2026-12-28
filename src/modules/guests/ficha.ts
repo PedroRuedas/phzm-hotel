@@ -16,6 +16,11 @@ import { ZodError, z } from 'zod';
 
 import { fromDbDate, parseLocalDate, toDbDate, type LocalDate } from '@/lib/dates';
 import { recordAudit } from '@/modules/audit/audit';
+import {
+  phoneLookupOf,
+  whatsappOptInState,
+  type WhatsappOptInState,
+} from '@/modules/messages/consent';
 import { maskCpf } from '@/modules/payments/cpf';
 import { lockReservation } from '@/modules/reservations/shared';
 import { NotFoundError } from '@/server/auth/errors';
@@ -81,6 +86,8 @@ const GUEST_SELECT = {
   state: true,
   guardianDocumentEnc: true,
   anonymizedAt: true,
+  whatsappOptInAt: true,
+  whatsappOptOutAt: true,
 } as const;
 
 const RESERVATION_SELECT = {
@@ -191,6 +198,8 @@ export interface GuestFichaView {
   status: FichaStatus;
   /** Raça ou deficiência gravada (os valores só com "Mostrar", `revealSensitive`). */
   hasSensitive: boolean;
+  /** Autorização de avisos pelo WhatsApp (spec 5B §5.5.2). */
+  whatsapp: WhatsappOptInState;
 }
 
 export interface FichaView {
@@ -279,6 +288,7 @@ export async function getFicha(
           },
           status,
           hasSensitive: sensitiveIds.has(g.id),
+          whatsapp: whatsappOptInState(g),
         },
       ];
     });
@@ -395,8 +405,12 @@ export async function writeFicha(
     written[field] = plain;
     fields.push(field);
   }
-  // Hashes de busca: CPF (só dígitos depois do parse) e passaporte (maiúsculas, sem espaços).
+  // Hashes de busca: CPF (só dígitos depois do parse), passaporte (maiúsculas, sem espaços) e
+  // telefone (forma do WhatsApp), este sempre que o telefone muda.
   if (written.cpf) guestData.cpfLookup = lookupHash(written.cpf);
+  if (guestData.phone !== undefined) {
+    guestData.phoneLookup = phoneLookupOf(guestData.phone as string | null);
+  }
   if (written.documentNumber !== undefined || guestData.documentType !== undefined) {
     const type =
       guestData.documentType !== undefined

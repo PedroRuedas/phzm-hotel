@@ -250,4 +250,23 @@ describe('updatePrivacySettingsAction', () => {
       { fields: ['documentRetentionDays', 'precheckinDocuments'] },
     ]);
   });
+
+  it('preenche phone_lookup que falta pelo telefone na forma do WhatsApp', async () => {
+    const h = await hotel('phone');
+    const withPhone = randomUUID();
+    await owner.query(
+      `insert into guest (id, tenant_id, name, phone) values ($1, $2, 'Com telefone', '+5511987654321')`,
+      [withPhone, h.tenantId],
+    );
+
+    const result = await runGuestsRetention({ now: () => NOW }, only(h.tenantId));
+
+    expect(result.lookupsFilled).toBe(1);
+    const { rows } = await owner.query<{ phone_lookup: string | null }>(
+      'select phone_lookup from guest where id = $1',
+      [withPhone],
+    );
+    expect(rows[0]!.phone_lookup).toBe(lookupHash('5511987654321'));
+    expect((await runGuestsRetention({ now: () => NOW }, only(h.tenantId))).lookupsFilled).toBe(0);
+  });
 });

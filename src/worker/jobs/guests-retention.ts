@@ -1,5 +1,6 @@
 import { todayIn } from '@/lib/dates';
 import { passportLookupValue } from '@/modules/guests/ficha';
+import { phoneLookupOf } from '@/modules/messages/consent';
 import { getPrivacySettings } from '@/modules/settings/settings';
 import { ownerQuery, type OwnerQuery } from '@/server/db/owner';
 import { withTenant } from '@/server/db/tenant';
@@ -51,9 +52,9 @@ async function expireDocuments(tenantId: string, now: Date): Promise<number> {
 }
 
 /**
- * Preenche os hashes de busca que faltam (`cpfLookup`, e `passportLookup` de passaporte) dos
- * hóspedes não anonimizados com o documento cifrado (dados da 5A, de antes dos hashes). Em
- * lotes de 200, cada um numa transação. Devolve quantos hashes gravou.
+ * Preenche os hashes de busca que faltam (`cpfLookup`, `passportLookup` de passaporte e
+ * `phoneLookup`) dos hóspedes não anonimizados com o documento cifrado ou o telefone (dados de
+ * antes dos hashes). Em lotes de 200, cada um numa transação. Devolve quantos hashes gravou.
  */
 async function fillLookups(tenantId: string): Promise<number> {
   let filled = 0;
@@ -75,6 +76,7 @@ async function fillLookups(tenantId: string): Promise<number> {
                 documentType: 'PASSAPORTE',
                 documentNumberEnc: { not: null },
               },
+              { phoneLookup: null, phone: { not: null } },
             ],
           },
           orderBy: { id: 'asc' },
@@ -86,11 +88,13 @@ async function fillLookups(tenantId: string): Promise<number> {
             documentType: true,
             documentNumberEnc: true,
             passportLookup: true,
+            phone: true,
+            phoneLookup: true,
           },
         });
         let n = 0;
         for (const g of guests) {
-          const data: { cpfLookup?: string; passportLookup?: string } = {};
+          const data: { cpfLookup?: string; passportLookup?: string; phoneLookup?: string } = {};
           if (!g.cpfLookup) {
             const cpf = openOrNull(g.cpfEnc)?.replace(/\D/g, '');
             if (cpf) data.cpfLookup = lookupHash(cpf);
@@ -98,6 +102,10 @@ async function fillLookups(tenantId: string): Promise<number> {
           if (!g.passportLookup && g.documentType === 'PASSAPORTE') {
             const number = openOrNull(g.documentNumberEnc);
             if (number) data.passportLookup = lookupHash(passportLookupValue(number));
+          }
+          if (!g.phoneLookup) {
+            const phone = phoneLookupOf(g.phone);
+            if (phone) data.phoneLookup = phone;
           }
           const count = Object.keys(data).length;
           if (count === 0) continue;

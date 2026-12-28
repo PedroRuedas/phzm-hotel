@@ -17,6 +17,7 @@ import type { LocalDate } from '@/lib/dates';
 import { quoteStay, type Quote } from '@/modules/rates/quote';
 import { CancellationPolicy, getPricingContext } from '@/modules/rates/rates';
 import { depositFor } from '@/modules/settings/deposit';
+import { phoneLookupOf, recordWhatsappOptIn } from '@/modules/messages/consent';
 import { getSettings } from '@/modules/settings/settings';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
@@ -83,6 +84,8 @@ const deskInput = z.object({
   notes: optionalText(2000),
   /** Nasce `PENDING`, segurando o quarto até a recepção confirmar o sinal. */
   awaitDeposit: z.boolean().default(false),
+  /** "O hóspede autorizou avisos pelo WhatsApp" (spec 5B §5.5.2). */
+  whatsappOptIn: z.boolean().default(false),
 });
 
 export type DeskReservationInput = z.input<typeof deskInput>;
@@ -120,6 +123,8 @@ export interface CoreOptions {
   publicToken?: string;
   /** Consentimento aceito (versão e instante): gravado na reserva e no hóspede. */
   consent?: { version: string; at: Date };
+  /** Autorização de avisos pelo WhatsApp (origem e instante), gravada logo depois do hóspede. */
+  whatsappOptIn?: { source: 'CHECKOUT' | 'DESK'; at: Date };
   /** Quem criou; `null` para a reserva feita pelo hóspede no site. */
   actorUserId: string | null;
   /** Campos extras do audit `reservation.created`. */
@@ -221,9 +226,22 @@ export async function createReservationCore(
       notes: input.guest.notes ?? null,
       consentVersion: options.consent?.version ?? null,
       consentAt: options.consent?.at ?? null,
+      phoneLookup: phoneLookupOf(input.guest.phone),
     },
     select: { id: true },
   });
+  // A autorização entra antes de tudo o que enfileira mensagem (Fase 5B, Task 13b).
+  if (options.whatsappOptIn) {
+    const { source, at } = options.whatsappOptIn;
+    await recordWhatsappOptIn(tx, tenantId, guest.id, source, at);
+    await recordAudit(tx, {
+      actorUserId: options.actorUserId,
+      action: 'guest.whatsapp_opt_in',
+      entity: 'guest',
+      entityId: guest.id,
+      metadata: { source },
+    });
+  }
 
   const total = priced.reduce((sum, p) => sum + p.quote.total, 0);
   const depositAmount = options.depositAmount(total);
@@ -354,6 +372,7 @@ async function book(
       depositFor(total, { type: settings.depositType, value: settings.depositValue }),
     code,
     actorUserId: userId,
+    ...(input.whatsappOptIn ? { whatsappOptIn: { source: 'DESK' as const, at: now } } : {}),
     auditMetadata: { awaitDeposit: input.awaitDeposit },
   });
 }

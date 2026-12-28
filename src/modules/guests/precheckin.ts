@@ -33,6 +33,7 @@ import {
   storageOf,
   type DocumentDeps,
 } from '@/modules/documents/documents';
+import { recordWhatsappOptIn } from '@/modules/messages/consent';
 import { InvalidTransitionError, lockReservation, mapped } from '@/modules/reservations/shared';
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
@@ -396,6 +397,8 @@ export interface PrecheckinSubmission {
   consent: boolean;
   /** A caixa do consentimento das fotos do documento. */
   documentsConsent?: boolean;
+  /** "Quero receber avisos desta reserva pelo WhatsApp." (vale para o principal, slot 0). */
+  whatsappOptIn?: boolean;
   guests: PrecheckinGuestInput[];
 }
 
@@ -411,6 +414,7 @@ const submissionSchema = z
   .object({
     consent: z.boolean(),
     documentsConsent: z.boolean().optional(),
+    whatsappOptIn: z.boolean().optional(),
     guests: z
       .array(
         z.object({
@@ -495,9 +499,11 @@ interface PlannedGuest {
  *   `documentIds` e que são do seu slot. As soltas que ninguém listou (de um acompanhante
  *   removido do formulário, de antes de recarregar a página) viram `ORPHAN` na mesma transação:
  *   o slot pode ter sido de outra pessoa. As de link anterior já são `ORPHAN` e ficam como estão.
+ * - `whatsappOptIn`: a autorização de avisos pelo WhatsApp do principal (origem `PRECHECKIN`),
+ *   também guardada em `pre_checkin.whatsapp_opt_in` (informativo). Desmarcada não grava saída.
  * - Audits sem ator e só com ids e nomes de campos: `guest.precheckin_submitted` (com os campos
- *   mudados de cada hóspede em `guests[].fields`), `guest.companion_added` (novos) e
- *   `guest.sensitive_updated`.
+ *   mudados de cada hóspede em `guests[].fields`), `guest.companion_added` (novos),
+ *   `guest.sensitive_updated` e `guest.whatsapp_opt_in`.
  */
 export async function submitPrecheckin(
   token: string,
@@ -806,10 +812,24 @@ export async function submitPrecheckin(
       });
     }
 
+    // 8. Avisos pelo WhatsApp: a caixa do principal. Desmarcada não tira uma autorização anterior.
+    const whatsappOptIn = input.whatsappOptIn === true;
+    if (whatsappOptIn) {
+      await recordWhatsappOptIn(tx, tenantId, primaryId, 'PRECHECKIN', now);
+      await recordAudit(tx, {
+        actorUserId: null,
+        action: 'guest.whatsapp_opt_in',
+        entity: 'guest',
+        entityId: primaryId,
+        metadata: { source: 'PRECHECKIN' },
+      });
+    }
+
     await tx.preCheckin.update({
       where: { reservationId },
       data: {
         submittedAt: now,
+        whatsappOptIn,
         consentVersion: PRECHECKIN_CONSENT_VERSION,
         documentsConsentVersion:
           input.documentsConsent === true || documentsLinked > 0 ? DOCUMENTS_CONSENT_VERSION : null,
@@ -843,6 +863,7 @@ export async function submitPrecheckin(
         })),
         documentsLinked,
         hasSensitive: sensitiveWritten,
+        whatsappOptIn,
       },
     });
     return {

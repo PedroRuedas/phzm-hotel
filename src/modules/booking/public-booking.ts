@@ -86,6 +86,8 @@ const publicInput = z.object({
   }),
   items: z.array(itemInput).min(1).max(MAX_PUBLIC_STAYS),
   consent: z.literal(true, { message: 'Aceite a política de reserva e de privacidade.' }),
+  /** Caixa opcional, desmarcada: "Quero receber avisos desta reserva pelo WhatsApp." */
+  whatsappOptIn: z.boolean().default(false),
 });
 
 export type PublicReservationInput = z.input<typeof publicInput>;
@@ -323,6 +325,7 @@ export async function createPublicReservation(
         code,
         publicToken: token,
         consent: { version: CONSENT_VERSION, at },
+        ...(input.whatsappOptIn ? { whatsappOptIn: { source: 'CHECKOUT' as const, at } } : {}),
         actorUserId: null,
       },
     );

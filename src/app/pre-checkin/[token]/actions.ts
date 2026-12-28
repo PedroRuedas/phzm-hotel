@@ -149,7 +149,12 @@ function readSubmission(form: FormData): PrecheckinSubmission {
     });
   }
   if (Object.keys(errors).length > 0) throw new FormInputError(errors);
-  return { consent: form.get('consent') === 'on', documentsConsent, guests };
+  return {
+    consent: form.get('consent') === 'on',
+    documentsConsent,
+    whatsappOptIn: form.get('whatsappOptIn') === 'on',
+    guests,
+  };
 }
 
 export async function submitPrecheckinAction(

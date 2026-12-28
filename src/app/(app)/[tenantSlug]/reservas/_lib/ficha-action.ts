@@ -19,6 +19,7 @@ import {
   STALE_OPTION,
 } from '@/modules/guests/ficha-rules';
 import { PrecheckinClosedError } from '@/modules/guests/precheckin';
+import type { SetWhatsappOptInInput } from '@/modules/guests/whatsapp-consent';
 
 import { type ActionFailure, type Guarded, runMemberAction } from '../../_lib/member-action';
 import { FormInputError, FormReader } from '../../_lib/settings-action';
@@ -147,4 +148,14 @@ export function readAddCompanion(form: FormData): AddCompanionInput {
 export function readRemoveCompanion(form: FormData): RemoveCompanionInput {
   const f = new FormReader(form);
   return { reservationId: f.text('reservationId'), guestId: f.text('guestId') };
+}
+
+/** Lê "autorizou avisos pelo WhatsApp" (`optIn=true`) ou "parar mensagens" (`optIn=false`). */
+export function readWhatsappOptIn(form: FormData): SetWhatsappOptInInput {
+  const f = new FormReader(form);
+  return {
+    reservationId: f.text('reservationId'),
+    guestId: f.text('guestId'),
+    optIn: f.text('optIn') === 'true',
+  };
 }

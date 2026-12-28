@@ -12,6 +12,7 @@ import {
   saveSensitive,
   type SensitiveView,
 } from '@/modules/guests/sensitive';
+import { setWhatsappOptIn } from '@/modules/guests/whatsapp-consent';
 import { createPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
 import { addFolioItem, voidFolioItem } from '@/modules/reservations/charges';
 import {
@@ -32,6 +33,7 @@ import {
   readAddCompanion,
   readFicha,
   readRemoveCompanion,
+  readWhatsappOptIn,
   runFichaAction,
 } from '../_lib/ficha-action';
 import {
@@ -213,6 +215,26 @@ export async function removeCompanionAction(
     removeCompanion(h, tenantSlug, readRemoveCompanion(form)),
   );
   return result.ok ? { ok: true, at: result.at, message: 'Acompanhante removido.' } : result;
+}
+
+/**
+ * A recepção grava que o hóspede autorizou avisos pelo WhatsApp (`optIn=true`) ou que pediu para
+ * parar (`optIn=false`), `frontdesk.operate`.
+ */
+export async function setWhatsappOptInAction(
+  tenantSlug: string,
+  _prev: ActionState,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runFichaAction(tenantSlug, (h) =>
+    setWhatsappOptIn(h, tenantSlug, readWhatsappOptIn(form)),
+  );
+  if (!result.ok) return result;
+  const message =
+    result.value.state === 'OPTED_IN'
+      ? 'Avisos pelo WhatsApp autorizados.'
+      : 'Mensagens pelo WhatsApp paradas para este hóspede.';
+  return { ok: true, at: result.at, message };
 }
 
 /**
