@@ -147,7 +147,7 @@ test('desktop: sem datas não adiciona; com a busca, o Apto Luxo 48 da planta vi
 
   const form = page.getByRole('form', { name: 'Seus dados' });
   await form.getByLabel('Nome completo').fill('Marta Reis');
-  await form.getByLabel('WhatsApp').fill('(11) 98765-1234');
+  await form.getByLabel('WhatsApp', { exact: true }).fill('(11) 98765-1234');
   await form.getByLabel('E-mail').fill('marta.reis@example.com');
   await form.getByRole('checkbox', { name: /Li e aceito/ }).check();
   await form.getByRole('button', { name: 'Reservar e pagar o sinal' }).click();

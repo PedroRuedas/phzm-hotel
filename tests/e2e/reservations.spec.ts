@@ -429,7 +429,7 @@ test.describe('celular', () => {
     );
     const form = page.getByRole('form', { name: 'Nova reserva' });
     await form.getByLabel('Nome do hóspede').fill('Clara Reis');
-    await form.getByLabel(/WhatsApp/).fill('(11) 98765-4321');
+    await form.getByLabel('WhatsApp (opcional)').fill('(11) 98765-4321');
     await form.getByRole('checkbox', { name: /Aguardar sinal/ }).check();
     await form.getByRole('button', { name: 'Criar reserva' }).click();
     await page.waitForURL(new RegExp(`/${SLUG}/reservas/[A-Z0-9]{6}$`));

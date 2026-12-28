@@ -107,7 +107,7 @@ async function addStandardAndFill(page: Page, slug: string, offset: number) {
     .click();
   const form = page.getByRole('form', { name: 'Seus dados' });
   await form.getByLabel('Nome completo').fill('Joana Lima');
-  await form.getByLabel('WhatsApp').fill('(11) 98765-4321');
+  await form.getByLabel('WhatsApp', { exact: true }).fill('(11) 98765-4321');
   await form.getByLabel('E-mail').fill('joana.lima@gmail.com');
   await form.getByRole('checkbox', { name: /Li e aceito/ }).check();
   return form;

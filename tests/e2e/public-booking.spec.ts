@@ -113,7 +113,7 @@ test('celular: busca, carrinho, reserva, Pix e a confirmação da recepção', a
 
   const form = page.getByRole('form', { name: 'Seus dados' });
   await form.getByLabel('Nome completo').fill('Joana Lima');
-  await form.getByLabel('WhatsApp').fill('(11) 98765-4321');
+  await form.getByLabel('WhatsApp', { exact: true }).fill('(11) 98765-4321');
   await form.getByLabel('E-mail').fill('joana.lima@gmail.com');
   await form.getByRole('checkbox', { name: /Li e aceito/ }).check();
   await expectMobileFriendly(page);
@@ -186,7 +186,7 @@ test.describe('navegador em outro fuso (UTC)', () => {
       .click();
     const form = page.getByRole('form', { name: 'Seus dados' });
     await form.getByLabel('Nome completo').fill('Rui Prado');
-    await form.getByLabel('WhatsApp').fill('(21) 99876-5432');
+    await form.getByLabel('WhatsApp', { exact: true }).fill('(21) 99876-5432');
     await form.getByLabel('E-mail').fill('rui@example.com');
     await form.getByRole('checkbox', { name: /Li e aceito/ }).check();
     await form.getByRole('button', { name: 'Reservar e pagar o sinal' }).click();
