@@ -351,10 +351,12 @@ describe('pré-check-in por link', () => {
     const r = await reservation(h);
     const token = tokenOf((await issuePrecheckinLink(h.desk, h.slug, r, NOW)).url);
     requestHeaders = new Headers({ 'x-real-ip': ip() });
+    // Os campos do formulário levam o prefixo do hóspede: `g0.` é o principal.
     const form = () => {
       const f = new FormData();
-      for (const [key, value] of Object.entries(full)) f.set(key, value);
-      f.set('phone', '(11) 98765-4321');
+      f.append('slots', '0');
+      for (const [key, value] of Object.entries(full)) f.set(`g0.${key}`, value);
+      f.set('g0.phone', '(11) 98765-4321');
       return f;
     };
 
@@ -363,10 +365,18 @@ describe('pré-check-in por link', () => {
     expect(!noConsent.ok && noConsent.fieldErrors?.consent).toMatch(/confirme/);
 
     const missing = form();
-    missing.delete('cpf');
+    missing.delete('g0.cpf');
     missing.set('consent', 'on');
     const incomplete = await submitPrecheckinAction(token, null, missing);
-    expect(!incomplete.ok && incomplete.fieldErrors?.cpf).toBe('Preencha: CPF.');
+    expect(!incomplete.ok && incomplete.fieldErrors?.['g0.cpf']).toBe('Preencha: CPF.');
+
+    // Acompanhante sem nome: o erro sai no campo dele, com o prefixo do slot.
+    const companion = form();
+    companion.append('slots', '1');
+    companion.set('g1.email', 'acompanhante@example.com');
+    companion.set('consent', 'on');
+    const unnamed = await submitPrecheckinAction(token, null, companion);
+    expect(!unnamed.ok && unnamed.fieldErrors?.['g1.name']).toMatch(/nome completo/);
 
     const unknown = await submitPrecheckinAction(
       randomBytes(32).toString('base64url'),

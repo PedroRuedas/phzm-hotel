@@ -100,17 +100,20 @@ export async function runFichaAction<T>(
   return result;
 }
 
-/** Lê os campos da ficha. Telefone digitado no jeito brasileiro vira E.164. */
-function readFichaData(f: FormReader): Record<string, string | null> {
+/**
+ * Lê os campos da ficha. Telefone digitado no jeito brasileiro vira E.164. `prefix` vai na
+ * frente do nome de cada campo e das chaves de erro (`g1.` → `g1.name`).
+ */
+function readFichaData(f: FormReader, prefix = ''): Record<string, string | null> {
   const data: Record<string, string | null> = {};
-  for (const field of FICHA_FIELDS) data[field] = f.optionalText(field);
+  for (const field of FICHA_FIELDS) data[field] = f.optionalText(`${prefix}${field}`);
   const phone = data.phone;
   if (phone) {
     const e164 = normalizeBrPhone(phone);
-    if (!e164) f.fail('phone', FICHA_FIELD_MESSAGES.phone);
+    if (!e164) f.fail(`${prefix}phone`, FICHA_FIELD_MESSAGES.phone);
     data.phone = e164;
   }
-  if (!data.name) f.fail('name', FICHA_FIELD_MESSAGES.name);
+  if (!data.name) f.fail(`${prefix}name`, FICHA_FIELD_MESSAGES.name);
   // Documento em branco: mantém o gravado (o serviço só troca o que veio preenchido).
   for (const secret of ['cpf', 'documentNumber', 'guardianDocument']) {
     if (!data[secret]) delete data[secret];
@@ -118,10 +121,13 @@ function readFichaData(f: FormReader): Record<string, string | null> {
   return { ...data, name: data.name ?? '' };
 }
 
-/** Lê o formulário da ficha de um hóspede da reserva. */
-export function readFicha(form: FormData): SaveFichaInput {
+/**
+ * Lê o formulário da ficha de um hóspede da reserva. `prefix`: a ficha de um formulário com
+ * várias (o pré-check-in usa `g<slot>.`); os erros de formato saem com o mesmo prefixo.
+ */
+export function readFicha(form: FormData, prefix = ''): SaveFichaInput {
   const f = new FormReader(form);
-  const data = readFichaData(f);
+  const data = readFichaData(f, prefix);
   f.done();
   return { reservationId: f.text('reservationId'), guestId: f.text('guestId'), data };
 }

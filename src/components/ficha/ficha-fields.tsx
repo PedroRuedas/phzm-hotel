@@ -98,9 +98,11 @@ function fold(s: string): string {
 function CityField({
   initial,
   error,
+  prefix,
 }: {
   initial: { code: string; name: string; state: string };
   error?: string;
+  prefix: string;
 }) {
   const [cities, setCities] = useState<City[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -135,7 +137,7 @@ function CityField({
     <div className="flex flex-col gap-2">
       <TextField
         label="Cidade"
-        name="cityQuery"
+        name={`${prefix}cityQuery`}
         autoComplete="off"
         value={query}
         onChange={(event) => {
@@ -149,9 +151,9 @@ function CityField({
         }
         error={error}
       />
-      <input type="hidden" name="cityCode" value={picked?.c ?? ''} />
-      <input type="hidden" name="cityName" value={picked?.n ?? ''} />
-      <input type="hidden" name="state" value={picked?.uf ?? ''} />
+      <input type="hidden" name={`${prefix}cityCode`} value={picked?.c ?? ''} />
+      <input type="hidden" name={`${prefix}cityName`} value={picked?.n ?? ''} />
+      <input type="hidden" name={`${prefix}state`} value={picked?.uf ?? ''} />
       {showResults ? (
         <div aria-live="polite">
           {results.length === 0 ? (
@@ -196,7 +198,9 @@ function keepHint(masked: string | null): string | undefined {
 
 /**
  * Os grupos de campos da ficha. `self`: quem preenche é o próprio hóspede (textos na segunda
- * pessoa e preenchimento automático do navegador ligado).
+ * pessoa e preenchimento automático do navegador ligado). `prefix` vai na frente do nome de
+ * cada campo (`g1.` → `g1.name`) e das chaves de `fieldErrors`, para várias fichas num
+ * formulário só (o pré-check-in com acompanhantes; o balcão usa sem prefixo).
  */
 export function FichaFields({
   values: v,
@@ -207,6 +211,10 @@ export function FichaFields({
   stale = [],
   fieldErrors,
   self = false,
+  prefix = '',
+  trip = true,
+  guardianDescription,
+  onMinorChange,
 }: {
   values: FichaValues;
   documents: FichaDocuments;
@@ -217,18 +225,31 @@ export function FichaFields({
   stale?: readonly string[];
   fieldErrors: Record<string, string>;
   self?: boolean;
+  /** Prefixo dos nomes dos campos e das chaves de erro (ex.: `g1.`). */
+  prefix?: string;
+  /** Mostra "A viagem" (motivo e transporte). Acompanhante do link usa a resposta do principal. */
+  trip?: boolean;
+  /** Ajuda do "Documento do responsável", no lugar da padrão. */
+  guardianDescription?: string;
+  /** Avisa quando a pessoa passa a ser (ou deixa de ser) menor na data de entrada. */
+  onMinorChange?: (minor: boolean) => void;
 }) {
   const [nationality, setNationality] = useState(v.nationalityCountry);
   const brazilian = nationality === 'BR';
+  const n = (field: string) => `${prefix}${field}`;
+  const err = (field: string): string | undefined => fieldErrors[n(field)];
   /** O erro do envio; sem ele, a dica do código que deixou de valer. */
   const errorOf = (field: string) =>
-    fieldErrors[field] ?? (stale.includes(field) ? STALE_OPTION : undefined);
+    err(field) ?? (stale.includes(field) ? STALE_OPTION : undefined);
   const [residence, setResidence] = useState(v.residenceCountry);
   const [birth, setBirth] = useState(v.birthDate);
   // Data ainda incompleta não decide nada; completa, a regra é a mesma do serviço.
   const minor =
     (/^\d{4}-\d{2}-\d{2}$/.test(birth) && isMinorOn(birth, checkIn as LocalDate)) ||
     documents.guardianDocument !== null;
+  useEffect(() => {
+    onMinorChange?.(minor);
+  }, [minor, onMinorChange]);
   const countryOptions = options(countries);
   const auto = (token: string) => (self ? token : 'off');
 
@@ -237,61 +258,61 @@ export function FichaFields({
       <Group legend={self ? 'Quem é você' : 'Quem é'}>
         <TextField
           label="Nome completo"
-          name="name"
+          name={n('name')}
           defaultValue={v.name}
           maxLength={120}
           autoComplete={auto('name')}
           required
-          error={fieldErrors.name}
+          error={err('name')}
         />
         <TextField
           label="Nome social (opcional)"
-          name="socialName"
+          name={n('socialName')}
           defaultValue={v.socialName}
           maxLength={120}
           autoComplete="off"
-          error={fieldErrors.socialName}
+          error={err('socialName')}
         />
         <TextField
           label="Data de nascimento"
-          name="birthDate"
+          name={n('birthDate')}
           type="date"
           value={birth}
           autoComplete={auto('bday')}
           onChange={(event) => setBirth(event.currentTarget.value)}
-          error={fieldErrors.birthDate}
+          error={err('birthDate')}
         />
         <SelectField
           label="Gênero"
-          name="gender"
+          name={n('gender')}
           defaultValue={v.gender}
           options={options(domains['pessoas/generos'])}
           error={errorOf('gender')}
         />
         <SelectField
           label="Nacionalidade"
-          name="nationalityCountry"
+          name={n('nationalityCountry')}
           value={nationality}
           onChange={(event) => setNationality(event.currentTarget.value)}
           options={countryOptions}
           description="O país do passaporte ou da identidade."
-          error={fieldErrors.nationalityCountry}
+          error={err('nationalityCountry')}
         />
       </Group>
 
       <Group legend="Documentos">
         <TextField
           label={brazilian ? 'CPF' : 'CPF (se tiver)'}
-          name="cpf"
+          name={n('cpf')}
           inputMode="numeric"
           autoComplete="off"
           placeholder="000.000.000-00"
           description={keepHint(documents.cpf)}
-          error={fieldErrors.cpf}
+          error={err('cpf')}
         />
         <SelectField
           label={brazilian ? 'Outro documento (opcional)' : 'Documento'}
-          name="documentType"
+          name={n('documentType')}
           defaultValue={v.documentType}
           options={options(documentTypeOptions(domains))}
           description={brazilian ? undefined : 'Para o governo, informe CPF ou passaporte.'}
@@ -299,23 +320,24 @@ export function FichaFields({
         />
         <TextField
           label="Número do documento"
-          name="documentNumber"
+          name={n('documentNumber')}
           maxLength={40}
           autoComplete="off"
           description={keepHint(documents.documentNumber)}
-          error={fieldErrors.documentNumber}
+          error={err('documentNumber')}
         />
         {minor ? (
           <TextField
             label="Documento do responsável"
-            name="guardianDocument"
+            name={n('guardianDocument')}
             maxLength={40}
             autoComplete="off"
             description={
               keepHint(documents.guardianDocument) ??
+              guardianDescription ??
               'Menor de 18 anos: documento de quem responde por ele na hospedagem.'
             }
-            error={fieldErrors.guardianDocument}
+            error={err('guardianDocument')}
           />
         ) : null}
       </Group>
@@ -323,104 +345,107 @@ export function FichaFields({
       <Group legend="Contato">
         <TextField
           label="WhatsApp ou telefone"
-          name="phone"
+          name={n('phone')}
           type="tel"
           inputMode="tel"
           autoComplete={auto('tel')}
           defaultValue={v.phone ? formatPhone(v.phone) : ''}
           placeholder="(11) 98765-4321"
           description="Telefone ou e-mail: pelo menos um."
-          error={fieldErrors.phone}
+          error={err('phone')}
         />
         <TextField
           label="E-mail"
-          name="email"
+          name={n('email')}
           type="email"
           autoComplete={auto('email')}
           defaultValue={v.email}
           maxLength={254}
-          error={fieldErrors.email}
+          error={err('email')}
         />
       </Group>
 
       <Group legend={self ? 'Onde você mora' : 'Onde mora'}>
         <SelectField
           label="País de residência"
-          name="residenceCountry"
+          name={n('residenceCountry')}
           value={residence}
           onChange={(event) => setResidence(event.currentTarget.value)}
           options={countryOptions}
-          error={fieldErrors.residenceCountry}
+          error={err('residenceCountry')}
         />
         {residence === 'BR' ? (
           <>
             <TextField
               label="CEP"
-              name="zipCode"
+              name={n('zipCode')}
               inputMode="numeric"
               autoComplete={auto('postal-code')}
               defaultValue={v.zipCode ? `${v.zipCode.slice(0, 5)}-${v.zipCode.slice(5)}` : ''}
               placeholder="00000-000"
-              error={fieldErrors.zipCode}
+              error={err('zipCode')}
             />
             <TextField
               label="Rua"
-              name="street"
+              name={n('street')}
               defaultValue={v.street}
               maxLength={120}
               autoComplete={auto('address-line1')}
-              error={fieldErrors.street}
+              error={err('street')}
             />
             <div className="grid grid-cols-2 gap-4">
               <TextField
                 label="Número"
-                name="number"
+                name={n('number')}
                 defaultValue={v.number}
                 maxLength={20}
                 autoComplete="off"
-                error={fieldErrors.number}
+                error={err('number')}
               />
               <TextField
                 label="Complemento"
-                name="complement"
+                name={n('complement')}
                 defaultValue={v.complement}
                 maxLength={60}
                 autoComplete={auto('address-line2')}
-                error={fieldErrors.complement}
+                error={err('complement')}
               />
             </div>
             <TextField
               label="Bairro"
-              name="district"
+              name={n('district')}
               defaultValue={v.district}
               maxLength={80}
               autoComplete="off"
-              error={fieldErrors.district}
+              error={err('district')}
             />
             <CityField
               initial={{ code: v.cityCode, name: v.cityName, state: v.state }}
-              error={fieldErrors.cityCode}
+              error={err('cityCode')}
+              prefix={prefix}
             />
           </>
         ) : null}
       </Group>
 
-      <Group legend="A viagem">
-        <SelectField
-          label="Motivo da viagem"
-          name="travelReason"
-          defaultValue={v.travelReason}
-          options={options(domains['fnrh/motivos_viagem'])}
-          error={errorOf('travelReason')}
-        />
-        <SelectField
-          label="Meio de transporte"
-          name="transportMode"
-          defaultValue={v.transportMode}
-          options={options(domains['fnrh/meios_transporte'])}
-          error={errorOf('transportMode')}
-        />
-      </Group>
+      {trip ? (
+        <Group legend="A viagem">
+          <SelectField
+            label="Motivo da viagem"
+            name={n('travelReason')}
+            defaultValue={v.travelReason}
+            options={options(domains['fnrh/motivos_viagem'])}
+            error={errorOf('travelReason')}
+          />
+          <SelectField
+            label="Meio de transporte"
+            name={n('transportMode')}
+            defaultValue={v.transportMode}
+            options={options(domains['fnrh/meios_transporte'])}
+            error={errorOf('transportMode')}
+          />
+        </Group>
+      ) : null}
     </>
   );
 }

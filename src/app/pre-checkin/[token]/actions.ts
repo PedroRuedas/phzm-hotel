@@ -18,10 +18,17 @@ import {
   CONSENT_REQUIRED,
   GUARDIAN_SLOT_INVALID,
   PrecheckinClosedError,
+  type PrecheckinGuestInput,
+  type PrecheckinSubmission,
   PrecheckinSubmitError,
+  type SensitiveInput,
   submitPrecheckin,
 } from '@/modules/guests/precheckin';
-import { DISABILITY_TYPE_FORBIDDEN, DISABILITY_TYPE_REQUIRED } from '@/modules/guests/sensitive';
+import {
+  DISABILITY_TYPE_FORBIDDEN,
+  DISABILITY_TYPE_REQUIRED,
+  SENSITIVE_FIELDS,
+} from '@/modules/guests/sensitive';
 import { NotFoundError } from '@/server/auth/errors';
 import { publicClientIp } from '@/server/http/client-ip';
 import { RateLimitedError } from '@/server/security/rate-limit';
@@ -50,17 +57,23 @@ const OWN_MESSAGES = new Set([
   DISABILITY_TYPE_FORBIDDEN,
 ]);
 
+/** Erro de formato de raça e deficiência e do responsável (os campos fora da ficha). */
+const EXTRA_FIELD_MESSAGES: Record<string, string> = {
+  race: 'Escolha uma opção da lista.',
+  disability: 'Escolha uma opção da lista.',
+  disabilityType: 'Escolha o tipo de deficiência.',
+  guardianSlot: GUARDIAN_SLOT_INVALID,
+};
+
 /**
  * Caminho do erro → nome do campo no formulário. O serviço devolve `['guests', slot, campo]`
- * (ou `['guests', slot, 'sensitive', campo]`): o principal (slot 0) usa o nome simples, como o
- * formulário de hoje; os acompanhantes, `g<slot>.<campo>`.
+ * (ou `['guests', slot, 'sensitive', campo]`); no formulário cada hóspede tem o prefixo
+ * `g<slot>.` (`g0.cpf`, `g1.race`).
  */
 function fieldKeyOf(path: readonly PropertyKey[]): { key: string; field: string } {
   if (path[0] === 'guests' && typeof path[1] === 'number') {
-    const rest = path.slice(2).map(String);
-    const field = rest.at(-1) ?? '';
-    const name = rest.join('.');
-    return { key: path[1] === 0 ? name : `g${path[1]}.${name}`, field };
+    const field = String(path.at(-1) ?? '');
+    return { key: `g${path[1]}.${field}`, field };
   }
   // Do serviço da recepção o caminho vem como ['data', campo].
   const field = String(path[0] === 'data' ? path[1] : path[0]);
@@ -74,10 +87,65 @@ function fieldErrorsOf(error: ZodError): Record<string, string> {
     const own =
       issue.code === 'custom' &&
       (issue.message.startsWith('Preencha:') || OWN_MESSAGES.has(issue.message));
-    const message = own ? issue.message : FICHA_FIELD_MESSAGES[field as Field];
+    const message = own
+      ? issue.message
+      : (FICHA_FIELD_MESSAGES[field as Field] ?? EXTRA_FIELD_MESSAGES[field]);
     if (message) out[key] ??= message;
   }
   return out;
+}
+
+const SLOT = /^\d{1,2}$/;
+
+/** Os hóspedes do formulário: um `slots` oculto por ficha (o principal, 0, sempre vai). */
+function slotsOf(form: FormData): number[] {
+  const slots = new Set([0]);
+  for (const value of form.getAll('slots')) {
+    if (typeof value === 'string' && SLOT.test(value)) slots.add(Number(value));
+  }
+  return [...slots].sort((a, b) => a - b);
+}
+
+function text(form: FormData, name: string): string | null {
+  const value = form.get(name);
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+}
+
+/**
+ * Lê o formulário inteiro: a ficha de cada hóspede (`g<slot>.<campo>`), o responsável do menor,
+ * raça e deficiência com o consentimento de cada um e as caixas das fotos. Erros de formato de
+ * todas as fichas saem juntos.
+ */
+function readSubmission(form: FormData): PrecheckinSubmission {
+  const errors: Record<string, string> = {};
+  const guests: PrecheckinGuestInput[] = [];
+  let documentsConsent = false;
+  for (const slot of slotsOf(form)) {
+    const prefix = `g${slot}.`;
+    let data: Record<string, unknown> = {};
+    try {
+      ({ data } = readFicha(form, prefix));
+    } catch (error) {
+      if (!(error instanceof FormInputError)) throw error;
+      Object.assign(errors, error.fieldErrors);
+    }
+    const guardian = text(form, `${prefix}guardianSlot`);
+    const sensitive: SensitiveInput = {};
+    for (const field of SENSITIVE_FIELDS) sensitive[field] = text(form, `${prefix}${field}`);
+    if (form.get(`${prefix}documentsConsent`) === 'on') documentsConsent = true;
+    guests.push({
+      slot,
+      data,
+      ...(slot > 0 && guardian !== null && SLOT.test(guardian)
+        ? { guardianSlot: Number(guardian) }
+        : {}),
+      sensitive,
+      sensitiveConsent: form.get(`${prefix}sensitiveConsent`) === 'on',
+      guardianConfirmed: form.get(`${prefix}guardianConfirmed`) === 'on',
+    });
+  }
+  if (Object.keys(errors).length > 0) throw new FormInputError(errors);
+  return { consent: form.get('consent') === 'on', documentsConsent, guests };
 }
 
 export async function submitPrecheckinAction(
@@ -87,13 +155,7 @@ export async function submitPrecheckinAction(
 ): Promise<ActionResult> {
   const at = Date.now();
   try {
-    // O formulário de hoje é só o do principal (slot 0); os acompanhantes chegam na Tarefa 9c.
-    const { data } = readFicha(form);
-    await submitPrecheckin(
-      token,
-      { consent: form.get('consent') === 'on', guests: [{ slot: 0, data }] },
-      await publicClientIp(),
-    );
+    await submitPrecheckin(token, readSubmission(form), await publicClientIp());
     return { ok: true, at, message: 'Ficha enviada. Obrigado!' };
   } catch (error) {
     if (error instanceof FormInputError) {

@@ -5,8 +5,10 @@ import { cache } from 'react';
 import { PublicHeader } from '@/app/(public-booking)/reservar/[tenantSlug]/public-header';
 import { stayDate } from '@/app/(public-booking)/reservar/[tenantSlug]/_lib/format';
 import { brandStyleSheet } from '@/brands/registry';
+import { DOCUMENTS_CONSENT_VERSION } from '@/modules/documents/documents';
 import { countryOptions } from '@/modules/guests/fnrh-domains';
 import { PRECHECKIN_CONSENT_VERSION, findPrecheckin } from '@/modules/guests/precheckin';
+import { SENSITIVE_CONSENT_TEXT } from '@/modules/guests/sensitive';
 
 import { PrecheckinForm, PrecheckinReceived } from './precheckin-form';
 
@@ -106,6 +108,11 @@ export default async function PrecheckinPage({ params }: PageProps<'/pre-checkin
             countries={countryOptions()}
             domains={view.domains}
             consentVersion={PRECHECKIN_CONSENT_VERSION}
+            capacity={view.capacity}
+            registeredCount={view.registeredCount}
+            documentsMode={view.documentsMode}
+            documentsConsentVersion={DOCUMENTS_CONSENT_VERSION}
+            sensitiveConsentText={SENSITIVE_CONSENT_TEXT}
           />
         )}
       </main>
