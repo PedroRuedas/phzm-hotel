@@ -39,8 +39,9 @@ const eslintConfig = defineConfig([
     rules: { 'no-restricted-imports': ['error', { paths: [ownerPath] }] },
   },
   // Os jobs de expiração, de renovação dos tokens do MP, de varredura dos pagamentos e da
-  // assinatura (billing-tick), a sincronização dos calendários, o expurgo dos documentos e a
-  // retenção dos hóspedes abrem a conexão owner (só para descobrir os hotéis).
+  // assinatura (billing-tick), a sincronização dos calendários, o expurgo dos documentos, a
+  // retenção dos hóspedes e o envio das mensagens abrem a conexão owner (só para descobrir os
+  // hotéis).
   {
     files: [
       'src/worker/jobs/billing-tick.ts',
@@ -50,6 +51,7 @@ const eslintConfig = defineConfig([
       'src/worker/jobs/ical-sync.ts',
       'src/worker/jobs/documents-purge.ts',
       'src/worker/jobs/guests-retention.ts',
+      'src/worker/jobs/messages-send.ts',
       'src/worker/index.ts',
     ],
     rules: { 'no-restricted-imports': ['error', { paths: [clientPath] }] },

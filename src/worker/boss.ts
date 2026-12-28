@@ -1,5 +1,7 @@
 import { PgBoss } from 'pg-boss';
 
+import type { WhatsAppClient } from '@/modules/whatsapp/api/client';
+import type { EmailSender } from '@/server/email/email';
 import type { ObjectStorage } from '@/server/storage/storage';
 
 import { runBillingTick } from './jobs/billing-tick';
@@ -8,6 +10,7 @@ import { runExpireReservations } from './jobs/expire-reservations';
 import { runGuestsRetention } from './jobs/guests-retention';
 import { runHeartbeat } from './jobs/heartbeat';
 import { runIcalSync } from './jobs/ical-sync';
+import { runMessagesSend } from './jobs/messages-send';
 import { runPaymentsSweep } from './jobs/payments-sweep';
 import { runPurgeRateLimit } from './jobs/purge-rate-limit';
 import { runRefreshMpTokens } from './jobs/refresh-mp-tokens';
@@ -24,13 +27,20 @@ export const QUEUES = {
   billingTick: 'billing.tick',
   documentsPurge: 'documents.purge',
   guestsRetention: 'guests.retention',
+  messagesSend: 'messages.send',
 } as const;
 
 /**
- * Dependências injetadas nos handlers: o relógio e os clientes externos. `storage` ausente usa
- * `getStorage()`; `null` = sem storage configurado.
+ * Dependências injetadas nos handlers: o relógio e os clientes externos. Ausente usa o padrão
+ * do processo (`getStorage()`, `getWhatsAppClient()`, `getEmailSender()`); `null` = não
+ * configurado.
  */
-export type JobDeps = { now: () => Date; storage?: ObjectStorage | null };
+export type JobDeps = {
+  now: () => Date;
+  storage?: ObjectStorage | null;
+  whatsapp?: WhatsAppClient | null;
+  email?: EmailSender;
+};
 
 export type RegisterOptions = {
   /** Intervalo de polling dos workers, em segundos (mínimo 0.5). Padrão do pg-boss: 2. */
@@ -105,4 +115,9 @@ export async function registerJobs(
   await boss.createQueue(QUEUES.guestsRetention);
   await work(QUEUES.guestsRetention, () => runGuestsRetention(deps));
   await boss.schedule(QUEUES.guestsRetention, '30 4 * * *');
+
+  // Caixa de saída dos avisos ao hóspede (WhatsApp e e-mail).
+  await boss.createQueue(QUEUES.messagesSend);
+  await work(QUEUES.messagesSend, () => runMessagesSend(deps));
+  await boss.schedule(QUEUES.messagesSend, '* * * * *');
 }
