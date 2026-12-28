@@ -156,4 +156,39 @@ test('dono cadastra tipo, quartos e regra de fim de semana e vê o preço na pr�
   if (wednesday.slice(0, 7) === friday.slice(0, 7)) {
     await expect(page.locator(`[data-date="${wednesday}"]`)).toContainText(/R\$\s250,00/);
   }
+  // Cancelar mantém a regra; confirmar a remove.
+  const remove = page.getByRole('form', { name: 'Remover regra Fim de semana' });
+  await remove.getByRole('button', { name: 'Remover regra Fim de semana' }).click();
+  await expect(remove.getByRole('button', { name: 'Confirmar remoção' })).toBeVisible();
+  await remove.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(rules).toHaveCount(1);
+  await expect(remove.getByRole('button', { name: 'Confirmar remoção' })).toHaveCount(0);
+  await remove.getByRole('button', { name: 'Remover regra Fim de semana' }).click();
+  await remove.getByRole('button', { name: 'Confirmar remoção' }).click();
+  await expect(rules).toHaveCount(0);
+
+  await page.goto(`/${SLUG}/quartos`);
+  const room = page.getByRole('listitem').filter({ hasText: 'Quarto 101' });
+  await room.getByText('Quarto 101', { exact: true }).click();
+  const deactivate = room.getByRole('button', { name: 'Desativar quarto' });
+  await deactivate.click();
+  await room.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(deactivate).toBeFocused();
+  await deactivate.click();
+  await room.getByRole('button', { name: 'Confirmar desativação' }).click();
+  await expect(room.getByText('Desativado', { exact: true })).toBeVisible();
+  await room.getByRole('button', { name: 'Reativar quarto' }).click();
+  await expect(room.getByText('Desativado', { exact: true })).toHaveCount(0);
+
+  // A auditoria registra as ações e funciona no celular.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/${SLUG}/auditoria?action=room`);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Auditoria');
+  await expect(
+    page
+      .getByRole('region', { name: 'Registros de auditoria' })
+      .getByRole('list')
+      .filter({ hasText: 'room.created' }),
+  ).toBeVisible();
+  await expectMobileFriendly(page);
 });

@@ -1,7 +1,7 @@
 'use client';
 
 import { Trash2 } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 
 import { CheckboxField } from '@/components/form/checkbox-field';
 import { FieldErrorText } from '@/components/form/field-error-text';
@@ -10,6 +10,7 @@ import { SelectField } from '@/components/form/select-field';
 import { SubmitButton } from '@/components/form/submit-button';
 import { TextField } from '@/components/form/text-field';
 import { useActionForm } from '@/components/form/use-action-form';
+import { Button } from '@/components/ui/button';
 import { FieldLegend, FieldSet } from '@/components/ui/field';
 
 import { createPriceRuleAction, deletePriceRuleAction } from './actions';
@@ -140,22 +141,60 @@ export function DeletePriceRuleForm({
   ruleId: string;
   name: string;
 }) {
+  const [confirming, setConfirming] = useState(false);
+  const confirmationId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
   const { pending, formAlert, formProps } = useActionForm(
     deletePriceRuleAction.bind(null, tenantSlug),
+    { onSuccess: () => setConfirming(false) },
   );
   return (
     <form {...formProps} aria-label={`Remover regra ${name}`} className="flex flex-col gap-2">
       <input type="hidden" name="id" value={ruleId} />
-      <SubmitButton
-        pending={pending}
-        pendingLabel="Removendo…"
-        aria-label={`Remover regra ${name}`}
+      <Button
+        ref={trigger}
+        type="button"
         variant="ghost"
-        className="text-destructive hover:text-destructive"
+        aria-expanded={confirming}
+        aria-controls={confirmationId}
+        aria-label={`Remover regra ${name}`}
+        disabled={pending}
+        className="w-full text-destructive hover:text-destructive sm:w-fit"
+        onClick={() => setConfirming(!confirming)}
       >
         <Trash2 aria-hidden="true" data-icon="inline-start" />
         Remover
-      </SubmitButton>
+      </Button>
+      <div id={confirmationId} hidden={!confirming}>
+        {confirming ? (
+          <div className="flex flex-col gap-3">
+            <p id={`${confirmationId}-impact`} className="text-sm">
+              A regra {name} deixará de ser aplicada aos preços das próximas reservas.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <SubmitButton
+                pending={pending}
+                pendingLabel="Removendo…"
+                variant="destructive"
+                aria-describedby={`${confirmationId}-impact`}
+              >
+                Confirmar remoção
+              </SubmitButton>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={pending}
+                onClick={() => {
+                  setConfirming(false);
+                  trigger.current?.focus();
+                }}
+              >
+                Cancelar
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
       {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
     </form>
   );

@@ -1,5 +1,7 @@
 'use client';
 
+import { useId, useRef, useState } from 'react';
+
 import { Trash2 } from 'lucide-react';
 
 import { FormAlert } from '@/components/form/form-alert';
@@ -7,6 +9,7 @@ import { SubmitButton } from '@/components/form/submit-button';
 import { TextareaField } from '@/components/form/textarea-field';
 import { TextField } from '@/components/form/text-field';
 import { useActionForm } from '@/components/form/use-action-form';
+import { Button } from '@/components/ui/button';
 import { centsToInput } from '@/lib/money';
 
 import { createRoomTypeAction, deleteRoomTypeAction, updateRoomTypeAction } from './actions';
@@ -153,23 +156,62 @@ export function DeleteRoomTypeForm({
   roomTypeId: string;
   name: string;
 }) {
+  const [confirming, setConfirming] = useState(false);
+  const confirmationId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
   const { pending, formAlert, formProps } = useActionForm(
     deleteRoomTypeAction.bind(null, tenantSlug),
+    { onSuccess: () => setConfirming(false) },
   );
   return (
     <form {...formProps} aria-label={`Excluir ${name}`} className="flex flex-col gap-3">
       {formAlert ? <FormAlert>{formAlert}</FormAlert> : null}
       <input type="hidden" name="id" value={roomTypeId} />
-      <SubmitButton
-        pending={pending}
-        pendingLabel="Excluindo…"
-        aria-label={`Excluir tipo ${name}`}
+      <Button
+        ref={trigger}
+        type="button"
         variant="destructive"
+        aria-expanded={confirming}
+        aria-controls={confirmationId}
+        aria-label={`Excluir tipo ${name}`}
+        disabled={pending}
         className="w-full sm:w-fit"
+        onClick={() => setConfirming(!confirming)}
       >
         <Trash2 aria-hidden="true" data-icon="inline-start" />
         Excluir tipo
-      </SubmitButton>
+      </Button>
+      <div id={confirmationId} hidden={!confirming}>
+        {confirming ? (
+          <div className="flex flex-col gap-3">
+            <p id={`${confirmationId}-impact`} className="text-sm">
+              Excluir {name} remove o tipo de quarto do cadastro. A exclusão só é possível se ele
+              não tiver quartos nem regras de tarifa.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <SubmitButton
+                pending={pending}
+                pendingLabel="Excluindo…"
+                variant="destructive"
+                aria-describedby={`${confirmationId}-impact`}
+              >
+                Confirmar exclusão
+              </SubmitButton>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={pending}
+                onClick={() => {
+                  setConfirming(false);
+                  trigger.current?.focus();
+                }}
+              >
+                Cancelar
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
     </form>
   );
 }

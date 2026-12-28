@@ -221,6 +221,11 @@ export function SettingsForm({
         <div className="flex flex-col gap-4 border-t border-border pt-5">
           <CopyBox label="Link público" value={publicUrl} />
           <CopyBox label="Botão “Reservar” para o seu site (HTML)" value={snippet} multiline />
+          <CopyBox
+            label="Widget de reservas para o seu site (HTML)"
+            value={`<iframe src="${publicUrl}/widget" width="100%" height="400" style="border:0;border-radius:16px" loading="lazy" title="Reservar no hotel"></iframe>`}
+            multiline
+          />
         </div>
       </Section>
 

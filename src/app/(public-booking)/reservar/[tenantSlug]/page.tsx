@@ -4,8 +4,11 @@ import { notFound } from 'next/navigation';
 import { cache, Suspense } from 'react';
 
 import { publicUrl } from '@/config/public-url';
+import { LoadingRegion } from '@/components/loading/loading-region';
+import { Skeleton } from '@/components/ui/skeleton';
 import { getPublicBookingPage } from '@/modules/booking/public-search';
 import { getPublicHotelView } from '@/modules/public-hotel/public-hotel';
+import { normalizePublicDates } from '@/modules/public-hotel/stay';
 
 import { BuildingMap3D } from './_components/building-map-3d';
 import { normalizeGuestSelection } from './_lib/guest-options';
@@ -54,10 +57,12 @@ export default async function PublicBookingPage({
   const { settings } = hotel;
   const name = hotel.brand?.displayName ?? hotel.name;
   const initial = {
-    checkIn: one('de'),
-    checkOut: one('ate'),
-    adults: one('adultos'),
-    children: one('criancas'),
+    ...normalizePublicDates(
+      { checkIn: one('de') ?? one('checkIn'), checkOut: one('ate') ?? one('checkOut') },
+      hotel.today,
+    ),
+    adults: one('adultos') ?? one('adults'),
+    children: one('criancas') ?? one('children'),
   };
   const { adults, children } = normalizeGuestSelection(initial);
 
@@ -82,12 +87,19 @@ export default async function PublicBookingPage({
             initial={initial}
           >
             {/* A planta fica dentro do fluxo: "Escolher apartamento" põe a unidade no carrinho. */}
-            <Suspense>
+            <Suspense
+              fallback={
+                <LoadingRegion label="Carregando mapa dos apartamentos…" progress={false}>
+                  <Skeleton className="h-[460px] rounded-xl sm:h-[560px] lg:h-[620px]" />
+                </LoadingRegion>
+              }
+            >
               <HotelModel
                 tenantSlug={tenantSlug}
                 checkIn={initial.checkIn}
                 checkOut={initial.checkOut}
                 guests={Number(adults) + Number(children)}
+                childCount={Number(children)}
               />
             </Suspense>
           </BookingFlow>
@@ -111,13 +123,20 @@ async function HotelModel({
   checkIn,
   checkOut,
   guests,
+  childCount,
 }: {
   tenantSlug: string;
   checkIn: string | undefined;
   checkOut: string | undefined;
   guests: number;
+  childCount: number;
 }) {
-  const view = await getPublicHotelView(tenantSlug, { checkIn, checkOut, guests });
+  const view = await getPublicHotelView(tenantSlug, {
+    checkIn,
+    checkOut,
+    guests,
+    children: childCount,
+  });
   if (!view) return null;
 
   return (

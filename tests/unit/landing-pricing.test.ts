@@ -29,3 +29,21 @@ it('informa a folga de quartos ativos na FAQ', () => {
   expect(html).toContain('Quantos quartos posso ter?');
   expect(html).toContain(`mais ${ROOM_TOLERANCE} quartos ativos além do limite`);
 });
+
+it('oferece um atalho para o conteúdo e os links de navegação no cabeçalho', () => {
+  const html = renderToStaticMarkup(createElement(LandingPage));
+  expect(html).toMatch(/<a[^>]+href="#conteudo"[^>]*>Pular para o conteúdo<\/a>/);
+  expect(html).toMatch(/<main[^>]+id="conteudo"/);
+  expect(html).toContain('id="precos"');
+  expect(html).toContain('id="duvidas"');
+  const header = html.match(/<header[^>]*>(.*?)<\/header>/)?.[1];
+  expect(header).toBeDefined();
+  for (const [label, href] of [
+    ['Preços', '#precos'],
+    ['Dúvidas', '#duvidas'],
+    ['Entrar', '/entrar'],
+    ['Começar teste', '/cadastro'],
+  ]) {
+    expect(header).toMatch(new RegExp(`<a[^>]+href="${href}"[^>]*>${label}</a>`));
+  }
+});

@@ -3,7 +3,7 @@
 import { ArrowRight, LogIn, LogOut, Undo2, Wrench } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -27,8 +27,8 @@ const POLL_MS = 15_000;
 const GROUPS: { status: HousekeepingStatus; title: string; hint: string }[] = [
   { status: 'DIRTY', title: 'Sujo', hint: 'Esperando limpeza' },
   { status: 'CLEANING', title: 'Limpando', hint: 'Limpeza em andamento' },
-  { status: 'CLEAN', title: 'Limpo', hint: 'Pronto para receber' },
   { status: 'MAINTENANCE', title: 'Manutenção', hint: 'Fora de uso até o conserto' },
+  { status: 'CLEAN', title: 'Limpo', hint: 'Pronto para receber' },
 ];
 
 const FORWARD_LABEL: Partial<Record<HousekeepingStatus, string>> = {
@@ -47,7 +47,8 @@ export function RoomStatusList({
   canBlockOnMap: boolean;
 }) {
   const router = useRouter();
-  const [pending, startTransition] = useTransition();
+  const busyRoomIds = useRef(new Set<string>());
+  const [busyRooms, setBusyRooms] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [maintenanceFor, setMaintenanceFor] = useState<BoardRoom | null>(null);
 
@@ -58,19 +59,30 @@ export function RoomStatusList({
     return () => clearInterval(timer);
   }, [router]);
 
-  function change(room: BoardRoom, to: HousekeepingStatus, reason?: string): Promise<boolean> {
+  async function change(
+    room: BoardRoom,
+    to: HousekeepingStatus,
+    reason?: string,
+  ): Promise<boolean> {
+    if (busyRoomIds.current.has(room.roomId)) return false;
+    busyRoomIds.current.add(room.roomId);
+    setBusyRooms(new Set(busyRoomIds.current));
     const form = new FormData();
     form.set('roomId', room.roomId);
     form.set('to', to);
     if (reason) form.set('reason', reason);
-    return new Promise((resolve) => {
-      startTransition(async () => {
-        const result = await setRoomStatusAction(tenantSlug, null, form);
-        setError(result.ok ? null : result.error);
-        router.refresh();
-        resolve(result.ok);
-      });
-    });
+    try {
+      const result = await setRoomStatusAction(tenantSlug, null, form);
+      setError(result.ok ? null : result.error);
+      router.refresh();
+      return result.ok;
+    } catch {
+      setError('Não foi possível atualizar o quarto. Tente novamente.');
+      return false;
+    } finally {
+      busyRoomIds.current.delete(room.roomId);
+      setBusyRooms(new Set(busyRoomIds.current));
+    }
   }
 
   return (
@@ -80,14 +92,14 @@ export function RoomStatusList({
       </p>
       {GROUPS.map(({ status, title, hint }) => {
         const rooms = groups[status];
-        return (
-          <section key={status} aria-labelledby={`grupo-${status}`} className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-baseline gap-x-3">
-              <h2 id={`grupo-${status}`} className="font-heading text-xl font-semibold">
-                {title} <span className="tabular-nums text-muted-foreground">({rooms.length})</span>
-              </h2>
-              <p className="text-sm text-muted-foreground">{hint}</p>
-            </div>
+        const heading = (
+          <h2 id={`grupo-${status}`} className="inline font-heading text-xl font-semibold">
+            {title} <span className="tabular-nums text-muted-foreground">({rooms.length})</span>
+          </h2>
+        );
+        const content = (
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-muted-foreground">{hint}</p>
             {rooms.length === 0 ? (
               <p className="text-sm text-muted-foreground">Nenhum quarto aqui.</p>
             ) : (
@@ -97,7 +109,7 @@ export function RoomStatusList({
                     key={room.roomId}
                     room={room}
                     status={status}
-                    busy={pending}
+                    busy={busyRooms.has(room.roomId)}
                     onChange={(to) => change(room, to)}
                     onMaintenance={() => {
                       setError(null);
@@ -123,6 +135,19 @@ export function RoomStatusList({
                 ) : null}
               </p>
             ) : null}
+          </div>
+        );
+        return status === 'CLEAN' ? (
+          <section key={status} aria-labelledby={`grupo-${status}`}>
+            <details className="rounded-xl border border-border p-3">
+              <summary className="min-h-11 cursor-pointer py-2">{heading}</summary>
+              {content}
+            </details>
+          </section>
+        ) : (
+          <section key={status} aria-labelledby={`grupo-${status}`} className="flex flex-col gap-3">
+            {heading}
+            {content}
           </section>
         );
       })}
@@ -132,7 +157,7 @@ export function RoomStatusList({
           room={maintenanceFor}
           canBlockOnMap={canBlockOnMap}
           tenantSlug={tenantSlug}
-          busy={pending}
+          busy={busyRooms.has(maintenanceFor.roomId)}
           error={error}
           onClose={() => setMaintenanceFor(null)}
           onConfirm={async (reason) => {
@@ -161,7 +186,10 @@ function RoomCard({
   const previous = previousStatus(status);
   const forwardLabel = FORWARD_LABEL[status];
   return (
-    <li className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 text-card-foreground">
+    <li
+      aria-busy={busy}
+      className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 text-card-foreground"
+    >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h3 className="font-heading text-lg font-semibold">Quarto {room.name}</h3>
         {room.floor ? (
@@ -180,6 +208,16 @@ function RoomCard({
           </span>
         ) : null}
       </div>
+      {status === 'MAINTENANCE' && room.maintenanceReason ? (
+        <p className="text-sm break-words">
+          <strong>Motivo:</strong> {room.maintenanceReason}
+        </p>
+      ) : null}
+      {busy ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Atualizando quarto…
+        </p>
+      ) : null}
       {next && forwardLabel ? (
         <Button
           type="button"
@@ -265,7 +303,7 @@ function MaintenanceDialog({
           </p>
           <div className="flex flex-col gap-2 sm:flex-row-reverse">
             <Button type="submit" disabled={!valid || busy}>
-              Marcar em manutenção
+              {busy ? 'Atualizando…' : 'Marcar em manutenção'}
             </Button>
             <Button type="button" variant="outline" onClick={onClose}>
               Cancelar

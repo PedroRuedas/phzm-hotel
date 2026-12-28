@@ -65,7 +65,7 @@ export async function recordDeskPayment(
   rawInput: DeskPaymentInput,
   options: DeskPaymentOptions = {},
 ): Promise<{ paymentId: string; overpaid: boolean }> {
-  // Passa no suspenso: o hóspede hospedado precisa sair e acertar a conta (D4).
+  // Passa no suspenso para acertar a conta durante a estadia ou quitar saldo após a saída.
   const { userId, tenantId } = await requireMembership(headers, tenantSlug, 'reservations.write', {
     allowWhenSuspended: true,
   });
@@ -76,7 +76,12 @@ export async function recordDeskPayment(
       // FOR UPDATE: pagamento e cancelamento simultâneos se enfileiram; quem vem depois vê
       // o status já gravado (não entra pagamento numa reserva que acabou de ser cancelada).
       const reservation = await lockReservation(tx, tenantId, input.reservationId);
-      await assertCanSettleReservation(tx, tenantId, reservation.status);
+      const hasOutstandingBalance =
+        reservation.status === 'CHECKED_OUT' &&
+        (await reservationBalance(tx, tenantId, input.reservationId)).balance > 0;
+      await assertCanSettleReservation(tx, tenantId, reservation.status, {
+        allowCheckedOut: hasOutstandingBalance,
+      });
       if (reservation.status === 'PENDING') {
         throw new InvalidTransitionError(
           'PENDING',

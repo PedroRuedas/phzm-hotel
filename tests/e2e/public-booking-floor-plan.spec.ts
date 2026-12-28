@@ -8,8 +8,8 @@ import { addDays, resetHotel, seedOwner, todayInSaoPaulo } from './support/map-s
 
 /**
  * Planta do Hotel Líder (slug com planta própria) → carrinho: "Escolher apartamento" põe
- * AQUELE apartamento (tipo e unidade) na reserva, e a estadia gravada fica nele. Sem datas
- * buscadas, nada entra no carrinho e a busca recebe o foco.
+ * AQUELE apartamento (tipo e unidade) na reserva, e a estadia gravada fica nele. A busca
+ * inicial usa as datas padrão do hotel.
  */
 const SLUG = 'hotel-lider';
 const OWNER = { name: 'Equipe Líder', email: 'equipe@hotellider.e2e', password: 'senha-forte-123' };
@@ -103,7 +103,7 @@ async function expectMobileFriendly(page: Page) {
   }
 }
 
-test('desktop: sem datas não adiciona; com a busca, o Apto Luxo 48 da planta vira a reserva', async ({
+test('desktop: a busca padrão e uma nova busca permitem escolher o Apto Luxo 48 da planta', async ({
   page,
 }) => {
   test.setTimeout(90_000);
@@ -111,14 +111,15 @@ test('desktop: sem datas não adiciona; com a busca, o Apto Luxo 48 da planta vi
   await page.goto(`/reservar/${SLUG}`);
   let map = await openPlan(page);
 
+  const search = page.getByRole('search', { name: 'Buscar quartos' });
+  await expect(search.getByLabel('Entrada')).toHaveValue(today);
+  await expect(search.getByLabel('Saída')).toHaveValue(addDays(today, 1));
+  await expect(page.getByRole('article', { name: 'Apto Luxo' })).toBeVisible();
   await map.getByRole('button', { name: /^Apartamento 48,/ }).click();
   await map.getByRole('button', { name: 'Escolher apartamento' }).click();
-  const search = page.getByRole('search', { name: 'Buscar quartos' });
-  await expect(search.getByRole('status')).toContainText(
-    'Escolha as datas e o número de pessoas aqui',
-  );
-  await expect(search.getByLabel('Entrada')).toBeFocused();
   const cart = page.getByRole('region', { name: 'Sua reserva' });
+  await expect(cart).toContainText('Apto Luxo · 48');
+  await cart.getByRole('button', { name: 'Remover Apto Luxo' }).click();
   await expect(cart).toContainText('Os quartos que você escolher aparecem aqui');
 
   const checkIn = addDays(today, 25);

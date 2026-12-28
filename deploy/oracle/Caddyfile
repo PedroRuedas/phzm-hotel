@@ -2,7 +2,9 @@
 # servidor, sem o proxy da Cloudflare ("DNS only"), para o certificado sair.
 {$SITE_DOMAIN} {
 	encode zstd gzip
-	reverse_proxy web:3000
+	reverse_proxy web:3000 {
+		header_up X-Real-IP {remote_host}
+	}
 }
 
 www.{$SITE_DOMAIN} {

@@ -10,7 +10,7 @@ import { TextareaField } from '@/components/form/textarea-field';
 import { useActionForm } from '@/components/form/use-action-form';
 import { Button } from '@/components/ui/button';
 import type { ReservationStatus } from '@/generated/prisma/enums';
-import { formatBRL } from '@/lib/money';
+import { formatBRL, parseBRL } from '@/lib/money';
 import type { Balance } from '@/modules/reservations/balance';
 import type { FolioCharge } from '@/modules/reservations/folio';
 
@@ -30,6 +30,17 @@ export interface ChargeStayLine {
 
 type Panel = { kind: 'add' } | { kind: 'void'; item: FolioCharge };
 
+function chargeSubtotal(quantity: string, unitPrice: string): number | null {
+  const count = Number(quantity);
+  if (!/^\d+$/.test(quantity.trim()) || !Number.isSafeInteger(count) || count < 1) return null;
+  try {
+    const subtotal = count * parseBRL(unitPrice);
+    return Number.isSafeInteger(subtotal) ? subtotal : null;
+  } catch {
+    return null;
+  }
+}
+
 function AddChargeForm({
   tenantSlug,
   reservationId,
@@ -42,6 +53,9 @@ function AddChargeForm({
   onDone: () => void;
 }) {
   const listId = useId();
+  const [quantity, setQuantity] = useState('1');
+  const [unitPrice, setUnitPrice] = useState('');
+  const subtotal = chargeSubtotal(quantity, unitPrice);
   const { pending, fieldErrors, formAlert, formProps } = useActionForm(
     addFolioItemAction.bind(null, tenantSlug),
     { fields: ['description', 'quantity', 'unitPrice'], onSuccess: onDone },
@@ -72,13 +86,16 @@ function AddChargeForm({
           name="quantity"
           inputMode="numeric"
           autoComplete="off"
-          defaultValue="1"
+          value={quantity}
+          onChange={(event) => setQuantity(event.target.value)}
           error={fieldErrors.quantity}
           className="tabular-nums"
         />
         <TextField
           label="Preço unitário"
           name="unitPrice"
+          value={unitPrice}
+          onChange={(event) => setUnitPrice(event.target.value)}
           prefix="R$"
           inputMode="decimal"
           autoComplete="off"
@@ -86,6 +103,15 @@ function AddChargeForm({
           className="tabular-nums"
         />
       </div>
+      <p
+        role="status"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted px-4 py-3 text-sm"
+      >
+        <span>Subtotal</span>
+        <span className="font-semibold tabular-nums">
+          {subtotal === null ? '—' : formatBRL(subtotal)}
+        </span>
+      </p>
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
         <Button type="button" variant="outline" onClick={onDone}>
           Voltar
@@ -244,11 +270,11 @@ export function ChargesSection({
                       }}
                       type="button"
                       variant="ghost"
+                      aria-label={`Estornar ${item.description}`}
                       onClick={() => open({ kind: 'void', item })}
                     >
                       <Undo2 aria-hidden="true" />
                       Estornar
-                      <span className="sr-only"> {item.description}</span>
                     </Button>
                   )}
                 </td>

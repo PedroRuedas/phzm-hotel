@@ -25,7 +25,7 @@ import { createDeskReservation } from '@/modules/reservations/desk';
 import { getReservationFolio } from '@/modules/reservations/folio';
 import { checkIn, checkOut } from '@/modules/reservations/lifecycle';
 import { recordDeskPayment } from '@/modules/reservations/payments';
-import { refundCredit } from '@/modules/reservations/refunds';
+import { refundCredit, RefundExceedsPaidError } from '@/modules/reservations/refunds';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
 import { sealSecret } from '@/server/security/secrets';
@@ -382,7 +382,86 @@ describe('hotel SUSPENDED', () => {
         amount: 100,
         method: 'CASH',
       }),
+    ).rejects.toBeInstanceOf(RefundExceedsPaidError);
+  });
+
+  it('quita pendência de uma reserva encerrada no suspenso e recusa novos pagamentos após quitar', async () => {
+    const h = await hotel('susp-pending');
+    const { reservationId } = await checkedIn(h);
+    const { itemId } = await addFolioItem(h.headers, h.slug, {
+      reservationId,
+      description: 'Água',
+      quantity: 1,
+      unitPrice: 1200,
+    });
+    await checkOut(
+      h.headers,
+      h.slug,
+      { reservationId, pendingReason: 'Acerto posterior' },
+      { now: () => DEPARTURE },
+    );
+    await setStatus(h, 'SUSPENDED');
+
+    const pending = async () =>
+      (
+        await owner.query('select pending_balance, pending_reason from reservation where id = $1', [
+          reservationId,
+        ])
+      ).rows[0];
+    expect(await pending()).toEqual({
+      pending_balance: 2 * NIGHTLY + 1200,
+      pending_reason: 'Acerto posterior',
+    });
+    const pay = (amount: number) =>
+      recordDeskPayment(h.headers, h.slug, {
+        reservationId,
+        method: 'CASH',
+        kind: 'BALANCE',
+        amount,
+      });
+    await expect(pay(NIGHTLY)).resolves.toMatchObject({ overpaid: false });
+    expect(await pending()).toMatchObject({ pending_balance: NIGHTLY + 1200 });
+    await expect(pay(NIGHTLY + 1200)).resolves.toMatchObject({ overpaid: false });
+    expect(await pending()).toEqual({ pending_balance: null, pending_reason: null });
+    await expect(pay(100)).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(
+      addFolioItem(h.headers, h.slug, {
+        reservationId,
+        description: 'Jantar',
+        quantity: 1,
+        unitPrice: 3000,
+      }),
     ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+    await expect(
+      voidFolioItem(h.headers, h.slug, {
+        itemId,
+        reason: 'Lançamento incorreto',
+      }),
+    ).rejects.toBeInstanceOf(SubscriptionSuspendedError);
+  });
+
+  it('devolve crédito de uma reserva encerrada no suspenso', async () => {
+    const h = await hotel('susp-credit');
+    const { reservationId, code } = await checkedIn(h);
+    await recordDeskPayment(h.headers, h.slug, {
+      reservationId,
+      method: 'CASH',
+      kind: 'BALANCE',
+      amount: 2 * NIGHTLY + 500,
+    });
+    await checkOut(h.headers, h.slug, { reservationId }, { now: () => DEPARTURE });
+    await setStatus(h, 'SUSPENDED');
+    await expect(
+      refundCredit(h.headers, h.slug, {
+        reservationId,
+        amount: 500,
+        method: 'CASH',
+      }),
+    ).resolves.toHaveProperty('paymentId');
+    expect(await getReservationFolio(h.headers, h.slug, code)).toMatchObject({
+      status: 'CHECKED_OUT',
+      balance: { balance: 0 },
+    });
   });
 
   it('reserva confirmada continua legível, mas todas as escritas de acerto são recusadas', async () => {

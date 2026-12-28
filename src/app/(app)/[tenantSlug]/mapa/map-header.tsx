@@ -2,6 +2,8 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import Link from 'next/link';
 
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { addDays, type LocalDate } from '@/lib/dates';
 import { cn } from '@/lib/utils';
 
@@ -82,6 +84,22 @@ export function MapHeader({
             </Link>
           ))}
         </div>
+        <form action={`/${tenantSlug}/mapa`} className="flex flex-wrap items-center gap-2">
+          <input type="hidden" name="dias" value={days} />
+          <Label htmlFor="ir-para-data">Ir para data</Label>
+          <Input
+            key={from}
+            id="ir-para-data"
+            name="de"
+            type="date"
+            defaultValue={from}
+            required
+            className="w-auto"
+          />
+          <Button type="submit" variant="outline">
+            Ir
+          </Button>
+        </form>
       </nav>
     </header>
   );

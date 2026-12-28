@@ -6,6 +6,8 @@
  */
 import { z } from 'zod';
 
+import type { Prisma } from '@/generated/prisma/client';
+
 import type {
   PaymentKind,
   PaymentMethod,
@@ -14,7 +16,7 @@ import type {
   ReservationChannel,
   ReservationStatus,
 } from '@/generated/prisma/enums';
-import { fromDbDate, type LocalDate } from '@/lib/dates';
+import { fromDbDate, todayIn, toDbDate, type LocalDate } from '@/lib/dates';
 import { buildPaymentLink, type PaymentLink } from '@/modules/payments/payment-link';
 import { CancellationPolicy } from '@/modules/rates/policy';
 import { NotFoundError } from '@/server/auth/errors';
@@ -36,6 +38,7 @@ import { PAYABLE } from './payments';
 import { nightsOf, type BreakdownNight } from './price-breakdown';
 import { mpRefundableByPayment, refundableCeiling } from './refunds';
 import { CHANGEABLE } from './shared';
+import { arrivalsWhere, departuresWhere } from './today';
 
 /** Código como o `generateReservationCode` sorteia (6 caracteres), já em maiúsculas. */
 const CODE = /^[A-Z0-9]{6}$/;
@@ -64,6 +67,7 @@ export interface FolioPayment {
   status: PaymentStatus;
   amount: number;
   createdAt: Date;
+  approvedAt: Date | null;
   lastError: string | null;
   orphanRefundable: number;
   canRefundOrphan: boolean;
@@ -244,6 +248,7 @@ export async function getReservationFolio(
             status: true,
             amount: true,
             createdAt: true,
+            approvedAt: true,
             lastError: true,
             orphan: true,
             refundOfPaymentId: true,
@@ -356,6 +361,7 @@ export async function getReservationFolio(
           status: payment.status,
           amount: payment.amount,
           createdAt: payment.createdAt,
+          approvedAt: payment.approvedAt,
           lastError: payment.lastError,
           orphanRefundable,
           canRefundOrphan: orphanRefundable > 0 && !failedSources.has(payment.id),
@@ -408,6 +414,7 @@ const searchInput = z.object({
   awaitingDeposit: z.boolean().default(false),
   /** Só as que saíram com saldo liberado como pendência e ainda não pago. */
   pending: z.boolean().default(false),
+  movement: z.enum(['chegando', 'hospedadas', 'saindo']).optional(),
   page: z.number().int().min(1).max(10_000).default(1),
   pageSize: z.number().int().min(1).max(100).default(20),
 });
@@ -440,16 +447,32 @@ export async function searchReservations(
   headers: Headers,
   tenantSlug: string,
   rawInput: z.input<typeof searchInput>,
+  options: FolioOptions = {},
 ): Promise<ReservationList> {
   // Leitura: o painel suspenso fica só para consulta (D4).
   const { tenantId } = await requireMembership(headers, tenantSlug, 'frontdesk.operate', {
     allowWhenSuspended: true,
   });
-  const { q, awaitingDeposit, pending, page, pageSize } = searchInput.parse(rawInput);
+  const { q, awaitingDeposit, pending, movement, page, pageSize } = searchInput.parse(rawInput);
   return withTenant(tenantId, async (tx) => {
+    const operational: Prisma.ReservationWhereInput = {};
+    if (movement === 'hospedadas') {
+      operational.status = 'CHECKED_IN';
+    } else if (movement) {
+      const { timezone } = await tx.tenant.findUniqueOrThrow({
+        where: { id: tenantId },
+        select: { timezone: true },
+      });
+      const day = toDbDate(todayIn(timezone, options.now?.() ?? new Date()));
+      operational.stays = {
+        some:
+          movement === 'chegando' ? arrivalsWhere(tenantId, day) : departuresWhere(tenantId, day),
+      };
+    }
     const rows = await tx.reservation.findMany({
       where: {
         tenantId,
+        AND: [operational],
         ...(awaitingDeposit ? { status: 'PENDING' as const } : {}),
         ...(pending ? { pendingBalance: { not: null } } : {}),
         ...(q

@@ -9,6 +9,9 @@
 # Os campos cifrados do banco (CPF, tokens) só se leem com a PAYMENTS_ENCRYPTION_KEY do .env: a
 # cópia do .env fica no cofre, junto com a chave privada do age (que nunca fica na VM).
 set -euo pipefail
+umask 077
+# Diretórios novos nascem com 700; protege também os backups de instalações anteriores.
+[ ! -d /opt/phzm/backups ] || chmod 700 /opt/phzm/backups
 
 dir=/opt/phzm/backups
 env_file=/opt/phzm/deploy/oracle/.env

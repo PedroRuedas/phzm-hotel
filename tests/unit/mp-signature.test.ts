@@ -31,6 +31,41 @@ describe('verifyMpSignature', () => {
     ).toBe(true);
   });
 
+  it('aceita ts em segundos usando o valor original no HMAC', () => {
+    const seconds = ts / 1000;
+    expect(
+      verifyMpSignature({
+        xSignature: header(seconds, `id:123456;request-id:req-1;ts:${seconds};`),
+        xRequestId: 'req-1',
+        dataId: '123456',
+        secret: SECRET,
+        now: NOW,
+      }),
+    ).toBe(true);
+    expect(
+      verifyMpSignature({
+        xSignature: header(seconds, `id:123456;request-id:req-1;ts:${ts};`),
+        xRequestId: 'req-1',
+        dataId: '123456',
+        secret: SECRET,
+        now: NOW,
+      }),
+    ).toBe(false);
+  });
+
+  it.each([-360, 360])('rejeita ts em segundos fora da janela (%i s)', (delta) => {
+    const seconds = NOW.getTime() / 1000 + delta;
+    expect(
+      verifyMpSignature({
+        xSignature: header(seconds, `id:123456;request-id:req-1;ts:${seconds};`),
+        xRequestId: 'req-1',
+        dataId: '123456',
+        secret: SECRET,
+        now: NOW,
+      }),
+    ).toBe(false);
+  });
+
   it('rejeita com o segredo errado', () => {
     const manifest = `id:123456;request-id:req-1;ts:${ts};`;
     expect(

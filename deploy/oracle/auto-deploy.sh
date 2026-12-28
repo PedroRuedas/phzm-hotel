@@ -21,7 +21,7 @@ ping_hc() {
   curl -fsS -m 10 --retry 3 "$url$1" > /dev/null || log "aviso: o ping do Healthchecks falhou"
 }
 
-exec 9>/tmp/phzm-deploy.lock
+exec 9>"$app/.deploy.lock"
 flock -n 9 || exit 0
 cd "$app"
 
@@ -52,8 +52,11 @@ fi
 git reset -q --hard "$target"
 
 healthy() {
+  local domain
+  domain=$(awk '/^SITE_DOMAIN=/ { sub(/^SITE_DOMAIN=/, ""); value=$0 } END { print value }' "$app/deploy/oracle/.env" 2>/dev/null) || domain=
+  domain=${domain:-phzm.com.br}
   for _ in $(seq 1 30); do
-    curl -fsS https://phzm.com.br/api/health 2>/dev/null | grep -q '"db":"up"' && return 0
+    curl -fsS "https://$domain/api/health" 2>/dev/null | grep -q '"db":"up"' && return 0
     sleep 10
   done
   return 1

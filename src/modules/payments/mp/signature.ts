@@ -36,7 +36,9 @@ export function verifyMpSignature(i: VerifyMpSignatureInput): boolean {
   if (!parsed || !/^\d+$/.test(parsed.ts)) return false;
 
   const tolerance = i.toleranceMs ?? 300_000;
-  if (Math.abs(i.now.getTime() - Number(parsed.ts)) > tolerance) return false;
+  const tsNum = Number(parsed.ts);
+  const tsMs = tsNum < 1e12 ? tsNum * 1000 : tsNum;
+  if (Math.abs(i.now.getTime() - tsMs) > tolerance) return false;
 
   let manifest = '';
   // Ids alfanuméricos chegam em minúsculas no manifest (docs do MP); ids de pagamento são numéricos.

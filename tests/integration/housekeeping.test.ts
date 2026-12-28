@@ -231,9 +231,17 @@ describe('housekeepingBoard', () => {
     }
     const [leaving, arriving, plain] = made;
     await owner.query(`update room set housekeeping_status = 'DIRTY' where id = $1`, [leaving!.id]);
-    await owner.query(`update room set housekeeping_status = 'MAINTENANCE' where id = $1`, [
-      plain!.id,
-    ]);
+    await setRoomStatus(h.cleaning, h.slug, {
+      roomId: plain!.id,
+      to: 'MAINTENANCE',
+      reason: 'Torneira',
+    });
+    await setRoomStatus(h.cleaning, h.slug, { roomId: plain!.id, to: 'DIRTY' });
+    await setRoomStatus(h.cleaning, h.slug, {
+      roomId: plain!.id,
+      to: 'MAINTENANCE',
+      reason: 'Chuveiro',
+    });
 
     const book = (roomId: string, checkIn: string, checkOut: string) =>
       createDeskReservation(h.headers, h.slug, {
@@ -257,12 +265,17 @@ describe('housekeepingBoard', () => {
     expect(board.groups.CLEANING).toEqual([]);
     expect(board.groups.DIRTY[0]).toMatchObject({ leavesToday: true, arrivesToday: false });
     expect(board.groups.CLEAN[0]).toMatchObject({ leavesToday: false, arrivesToday: true });
-    expect(board.groups.MAINTENANCE[0]).toMatchObject({ leavesToday: false, arrivesToday: false });
+    expect(board.groups.MAINTENANCE[0]).toMatchObject({
+      leavesToday: false,
+      arrivesToday: false,
+      maintenanceReason: 'Chuveiro',
+    });
+    expect(board.groups.DIRTY[0]?.maintenanceReason).toBeNull();
 
     const json = JSON.stringify(board);
     expect(json).not.toMatch(/Zacarias|Pimenteira/);
     expect(Object.keys(flat[0]!).sort()).toEqual(
-      ['arrivesToday', 'floor', 'leavesToday', 'name', 'roomId'].sort(),
+      ['arrivesToday', 'floor', 'leavesToday', 'maintenanceReason', 'name', 'roomId'].sort(),
     );
   });
 });

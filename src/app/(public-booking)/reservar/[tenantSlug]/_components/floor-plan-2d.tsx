@@ -34,7 +34,7 @@ export function FloorPlan2D({
     const priceLabel =
       room.perNight === null
         ? 'sem tarifa para esta ocupação'
-        : `${formatBRL(room.perNight)} por diária`;
+        : `${formatBRL(room.perNight)} na primeira diária`;
 
     return (
       <button

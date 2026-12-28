@@ -323,6 +323,9 @@ test('governança no celular: o quarto que saiu está em Sujo e a Limpeza o leva
   await dirty.getByRole('button', { name: 'Começar a limpar' }).click();
   const cleaning = roomCard(cleaner, /^Limpando/, '101');
   await cleaning.getByRole('button', { name: 'Marcar como limpo' }).click();
+  const cleanGroup = cleaner.getByRole('region', { name: /^Limpo/ });
+  await expect(cleanGroup.locator('details')).not.toHaveAttribute('open', '');
+  await cleanGroup.locator('summary').click();
   await expect(roomCard(cleaner, /^Limpo/, '101')).toBeVisible();
   await expect(roomCard(cleaner, /^Sujo/, '101')).toHaveCount(0);
   await expect(roomCard(cleaner, /^Limpando/, '101')).toHaveCount(0);

@@ -118,6 +118,7 @@ export interface BoardRoom {
   roomId: string;
   name: string;
   floor: string | null;
+  maintenanceReason: string | null;
   leavesToday: boolean;
   arrivesToday: boolean;
 }
@@ -151,7 +152,18 @@ export async function housekeepingBoard(
       tx.room.findMany({
         where: { tenantId, active: true },
         orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-        select: { id: true, name: true, floor: true, housekeepingStatus: true },
+        select: {
+          id: true,
+          name: true,
+          floor: true,
+          housekeepingStatus: true,
+          housekeepingEvents: {
+            where: { tenantId, to: 'MAINTENANCE' },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: 1,
+            select: { reason: true },
+          },
+        },
       }),
       tx.stay.findMany({
         where: { tenantId, checkOut: today, reservation: { status: 'CHECKED_IN' } },
@@ -179,6 +191,10 @@ export async function housekeepingBoard(
         roomId: room.id,
         name: room.name,
         floor: room.floor,
+        maintenanceReason:
+          room.housekeepingStatus === 'MAINTENANCE'
+            ? (room.housekeepingEvents[0]?.reason ?? null)
+            : null,
         leavesToday: leaves.has(room.id),
         arrivesToday: arrives.has(room.id),
       });

@@ -18,6 +18,7 @@ import {
   RefundExceedsPaidError,
   approveRefund,
   countRefundableOrphans,
+  listRefundableOrphans,
   recordRefund,
   refundOrphan,
   registerManualRefund,
@@ -351,6 +352,18 @@ describe('estornos do Mercado Pago', () => {
 
   it('duas devoluções do mesmo Pix sem quarto fazem uma única chamada ao MP', async () => {
     const h = await setup(true);
+    const orphans = await listRefundableOrphans(h.manager, h.slug);
+    expect(orphans.items).toEqual([
+      expect.objectContaining({
+        paymentId: h.paymentId,
+        code: (await h.folio()).code,
+        amount: 3000,
+        date: expect.any(Date),
+      }),
+    ]);
+    await expect(listRefundableOrphans(await h.staff('front_desk'), h.slug)).rejects.toThrow(
+      ForbiddenError,
+    );
     expect(await countRefundableOrphans(h.manager, h.slug)).toBe(1);
     await expect(
       refundOrphan(h.manager, h.slug, { ...h.orphanInput, expectedAmount: 100 }, h.deps),

@@ -4,12 +4,15 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 
+import { GET as exportCsv } from '@/app/(app)/[tenantSlug]/indicadores/exportar/route';
 import { eachNight, type LocalDate } from '@/lib/dates';
 import { computeKpis } from '@/modules/dashboard/kpis';
 import { loadKpiDataset, loadTodayMovements } from '@/modules/dashboard/load';
 import { createRoomType } from '@/modules/inventory/inventory';
 import { createDeskReservation } from '@/modules/reservations/desk';
+import { searchReservations } from '@/modules/reservations/folio';
 import { checkIn, checkOut } from '@/modules/reservations/lifecycle';
+import { loadToday } from '@/modules/reservations/today';
 import { recordDeskPayment } from '@/modules/reservations/payments';
 import { registerHotel } from '@/modules/tenants/register-hotel';
 import { getAuth } from '@/server/auth/auth';
@@ -227,9 +230,29 @@ describe('loadKpiDataset', () => {
     ]);
     expect(d.extras).toEqual([{ date: '2034-05-03', amount: 3000 }]);
     expect(d.cash.sort((a, b) => b.amount - a.amount)).toEqual([
-      { amount: 61000, isRefund: false },
-      { amount: 5000, isRefund: true },
+      { amount: 61000, isRefund: false, method: 'CASH', date: '2034-05-03', code: out.code },
+      { amount: 5000, isRefund: true, method: 'CASH', date: '2034-05-04', code: out.code },
     ]);
+    expect(computeKpis(d).cashByMethod).toContainEqual({ method: 'CASH', total: 56000, count: 1 });
+    const request = (headers: Headers) =>
+      new Request(`http://localhost/${h.slug}/indicadores/exportar?de=2034-05-01&ate=2034-05-10`, {
+        headers,
+      });
+    const ctx = { params: Promise.resolve({ tenantSlug: h.slug }) };
+    const response = await exportCsv(request(h.manager), ctx);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/csv; charset=utf-8');
+    expect(response.headers.get('content-disposition')).toContain(
+      'indicadores-2034-05-01-2034-05-10.csv',
+    );
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(new TextDecoder().decode(bytes)).toContain(
+      '"Por meio";"CASH";"2034-05-01";"2034-05-10";"";1;56000',
+    );
+    for (const who of [h.desk, h.cleaning]) {
+      expect((await exportCsv(request(who), ctx)).status).toBe(403);
+    }
     expect(d.byDay).toContainEqual({ date: '2034-05-08', maintenance: 1, external: 1 });
   });
 
@@ -385,6 +408,34 @@ describe('loadTodayMovements', () => {
     expect(today.departures.map((a) => a.code)).toEqual([leaving.code]);
     expect(today.arrivals[0]!.guestName).toBe('Joana Lima');
 
+    await owner.query('update stay set children = 1 where reservation_id = $1', [
+      leaving.reservationId,
+    ]);
+    const operational = await loadToday(h.desk, h.slug, NOW);
+    expect(operational.arrivals).toEqual(today.arrivals);
+    expect(operational.departures).toEqual(today.departures);
+    expect(operational.inHouse).toEqual([{ ...today.departures[0], adults: 2, children: 1 }]);
+    expect(operational.adults).toBe(2);
+    expect(operational.children).toBe(1);
+    const filter = async (
+      movement: 'chegando' | 'hospedadas' | 'saindo',
+      q?: string,
+      awaitingDeposit = false,
+    ) =>
+      (
+        await searchReservations(
+          h.desk,
+          h.slug,
+          { movement, q, awaitingDeposit },
+          { now: () => NOW },
+        )
+      ).items.map((r) => r.code);
+    expect(await filter('chegando')).toEqual([arriving.code]);
+    expect(await filter('saindo')).toEqual([leaving.code]);
+    expect(await filter('hospedadas', 'Joana')).toEqual([leaving.code]);
+    expect(await filter('hospedadas', arriving.code)).toEqual([]);
+    expect(await filter('chegando', undefined, true)).toEqual([]);
+    await expect(loadToday(h.cleaning, h.slug, NOW)).rejects.toThrow(ForbiddenError);
     await expect(loadTodayMovements(h.desk, h.slug, NOW)).rejects.toThrow(ForbiddenError);
   });
 });

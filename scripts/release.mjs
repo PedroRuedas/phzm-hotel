@@ -5,10 +5,14 @@ import { pathToFileURL } from 'node:url';
 /** Oculta o endereço do banco tanto na linha Datasource quanto nos erros do Prisma. */
 export function redactMigrationOutput(output, databaseUrl) {
   let redacted = output.replace(/(Datasource[^\r\n]*? at )"[^"\r\n]+"/g, '$1"[oculto]"');
+  redacted = redacted.replace(/\bpostgres(?:ql)?:\/\/[^\s"'`<>]+/gi, 'postgresql://[oculto]');
   try {
     const { hostname, port } = new URL(databaseUrl);
-    for (const address of new Set([`${hostname}:${port || '5432'}`, hostname])) {
-      if (address) redacted = redacted.replaceAll(address, '[oculto]');
+    if (hostname) {
+      const host = hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const address = new RegExp(`(?<![\\w.-])${host}:${port || '5432'}(?![\\w-]|\\.[\\w-])`, 'g');
+      redacted = redacted.replace(address, '[oculto]');
+      redacted = redacted.replace(new RegExp(`@${host}(?![\\w-]|\\.[\\w-])`, 'g'), '@[oculto]');
     }
   } catch {
     // Uma URL inválida também é reportada pelo Prisma.

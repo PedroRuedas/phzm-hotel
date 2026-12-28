@@ -14,6 +14,7 @@ describe('bottomBarFor', () => {
       'equipe',
       'quartos',
       'tarifas',
+      'auditoria',
       'configuracoes',
       'pagamentos',
       'assinatura',
@@ -56,6 +57,27 @@ describe('Indicadores', () => {
     for (const role of ['front_desk', 'housekeeping'] as const) {
       const { bar, more } = bottomBarFor(role);
       expect(keys([...bar, ...more])).not.toContain('indicadores');
+    }
+  });
+});
+
+describe('Auditoria', () => {
+  it('dono e gerente veem a consulta; recepção e limpeza não', () => {
+    for (const role of ['owner', 'manager'] as const) {
+      const { bar, more } = bottomBarFor(role);
+      expect([...bar, ...more]).toContainEqual(
+        expect.objectContaining({
+          key: 'auditoria',
+          label: 'Auditoria',
+          segment: 'auditoria',
+          action: 'settings.manage',
+          available: true,
+        }),
+      );
+    }
+    for (const role of ['front_desk', 'housekeeping'] as const) {
+      const { bar, more } = bottomBarFor(role);
+      expect(keys([...bar, ...more])).not.toContain('auditoria');
     }
   });
 });

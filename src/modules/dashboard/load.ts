@@ -31,12 +31,15 @@ import {
 import { paidByReservation } from '@/modules/reservations/balance';
 import { nightsOf } from '@/modules/reservations/price-breakdown';
 import { localDate } from '@/modules/reservations/shared';
-import { arrivalsWhere, departuresWhere } from '@/modules/reservations/today';
+import { readTodayMovements, type TodayMovement } from '@/modules/reservations/today';
+
 import { NotFoundError } from '@/server/auth/errors';
 import { requireMembership } from '@/server/auth/session';
 import { type TenantTx, withTenant } from '@/server/db/tenant';
 
 import { type KpiDataset, MAX_PERIOD_DAYS } from './kpis';
+
+export type { TodayMovement } from '@/modules/reservations/today';
 
 export const kpiPeriod = z
   .object({ from: localDate, to: localDate })
@@ -120,7 +123,14 @@ export async function loadKpiDataset(
     });
     const payments = await tx.payment.findMany({
       where: { tenantId, status: 'APPROVED', approvedAt: { gte: start, lt: end } },
-      select: { amount: true, kind: true },
+      orderBy: [{ approvedAt: 'asc' }, { id: 'asc' }],
+      select: {
+        amount: true,
+        kind: true,
+        method: true,
+        approvedAt: true,
+        reservation: { select: { code: true } },
+      },
     });
 
     const byDay = new Map<LocalDate, { date: LocalDate; maintenance: number; external: number }>();
@@ -170,16 +180,16 @@ export async function loadKpiDataset(
       externalNights,
       roomNights,
       extras: items.map((i) => ({ date: todayIn(timezone, i.createdAt), amount: i.amount })),
-      cash: payments.map((p) => ({ amount: p.amount, isRefund: p.kind === 'REFUND' })),
+      cash: payments.map((p) => ({
+        amount: p.amount,
+        isRefund: p.kind === 'REFUND',
+        method: p.method,
+        date: todayIn(timezone, p.approvedAt!),
+        code: p.reservation.code,
+      })),
       byDay: [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date)),
     };
   });
-}
-
-export interface TodayMovement {
-  code: string;
-  guestName: string;
-  roomName: string;
 }
 
 /** Chegadas e saídas de hoje (a mesma regra da aba "Hoje"), com o código para a ficha. */
@@ -194,26 +204,6 @@ export async function loadTodayMovements(
   });
   return withTenant(tenantId, async (tx) => {
     const today = todayIn(await timezoneOf(tx, tenantId), now);
-    const select = {
-      room: { select: { name: true } },
-      reservation: { select: { code: true, guest: { select: { name: true } } } },
-    } as const;
-    const orderBy = [{ room: { sortOrder: 'asc' as const } }, { room: { name: 'asc' as const } }];
-    const arrivals = await tx.stay.findMany({
-      where: arrivalsWhere(tenantId, toDbDate(today)),
-      select,
-      orderBy,
-    });
-    const departures = await tx.stay.findMany({
-      where: departuresWhere(tenantId, toDbDate(today)),
-      select,
-      orderBy,
-    });
-    const toMovement = (s: (typeof arrivals)[number]): TodayMovement => ({
-      code: s.reservation.code,
-      guestName: s.reservation.guest.name,
-      roomName: s.room.name,
-    });
-    return { today, arrivals: arrivals.map(toMovement), departures: departures.map(toMovement) };
+    return readTodayMovements(tx, tenantId, today);
   });
 }
