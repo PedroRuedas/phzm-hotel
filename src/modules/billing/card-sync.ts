@@ -20,13 +20,15 @@ import {
 } from '@/modules/payments/mp/client';
 import { withTenant, type TenantTx } from '@/server/db/tenant';
 
-import { pendingBaseChanged } from './card-rules';
+import { cardFrequency, pendingBaseChanged } from './card-rules';
 import { cardCancelledKey, cardFailedKey, enqueueBillingNotification } from './notifications';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
 import { chargeAmount, PLANS } from './plans';
-import { paidUntilFrom } from './state';
+import { paidUntilFrom, subscriptionState } from './state';
+import { recordStatusChange } from './status-change';
 import {
   cancelPending,
+  cardPeriodEnd,
   creditSubscriptionPeriod,
   type SubscriptionSyncDeps,
 } from './subscription-sync';
@@ -148,7 +150,8 @@ async function lockTenant(tx: TenantTx, tenantId: string): Promise<void> {
  * o `card_amount_pending` igual confirma plano e valor juntos (`card_amount_changed {by: 'sync'}`);
  * senão alerta `card_amount_drift`. Fora do pendente, nunca troca o plano. Grava o
  * `next_payment_date` do MP em `next_payment_at` (não conta como mudança): o crédito e o painel
- * usam (spec §5.1).
+ * usam (spec §5.1). Cartão `AUTHORIZED`: se o dado do MP, plausível para a última cobrança
+ * aprovada, dá um fim maior que o creditado, estende o fim (`extendCardPeriod`, conta como mudança).
  */
 export async function syncCardSubscription(
   tenantId: string,
@@ -321,8 +324,104 @@ export async function syncCardSubscription(
         );
       }
     }
+
+    // O `next_payment_date` que o MP só atualizou depois do crédito da cobrança estende o fim.
+    if (to === 'AUTHORIZED' && remote.nextPaymentDate) {
+      if (await extendCardPeriod(tx, tenantId, row, remote.nextPaymentDate, now)) changed = true;
+    }
     return changed ? 'CHANGED' : 'UNCHANGED';
   });
+}
+
+/**
+ * O MP pode atualizar o `next_payment_date` só minutos depois de cobrar 🟡: no crédito ele ainda
+ * devolve o valor velho (o dia da própria cobrança, ou o `start_date` já passado), que
+ * `cardMpNextPlausible` descarta, e o fim fica no dia da cobrança seguinte (preapproval reancorado
+ * na autorização). Quando um sync (webhook do preapproval, varredura de 30 min, painel) lê o valor
+ * novo, o fim da última cobrança `CARD_MP` aprovada é recalculado com ele: `cardPeriodEnd` com a
+ * mesma base (`period_start`), aprovação (`approved_at`) e âncora (`start_date`) do crédito, como se
+ * o MP tivesse respondido a tempo. Só aumenta, e com o teto do crédito: o fim nunca passa do que
+ * `cardPeriodEnd` daria com esse dado (presente máximo de `CARD_LEAD_DAYS` +
+ * `CARD_MP_NEXT_MAX_EXTRA_DAYS` = 10 dias, spec §5.1). Só quando o preapproval é o vigente, a
+ * cobrança não foi estornada e é o último crédito (o vencimento atual é o fim dela: um Pix ou uma
+ * confirmação manual depois já levou o vencimento além). Grava o fim na cobrança e na assinatura,
+ * recalcula o status (um hotel que ficou em atraso no dia da cobrança volta a `ACTIVE`) e audita
+ * `subscription.card_period_extended`. Idempotente: o mesmo dado não estende de novo.
+ */
+async function extendCardPeriod(
+  tx: TenantTx,
+  tenantId: string,
+  row: { id: string; startDate: Date; createdAt: Date },
+  nextPaymentAt: Date,
+  now: Date,
+): Promise<boolean> {
+  const subscription = await tx.subscription.findUnique({
+    where: { tenantId },
+    select: { currentPeriodEnd: true, cardPreapprovalId: true },
+  });
+  if (!subscription?.currentPeriodEnd || subscription.cardPreapprovalId !== row.id) return false;
+  const last = await tx.subscriptionPayment.findFirst({
+    where: { tenantId, method: 'CARD_MP', status: 'APPROVED', approvedAt: { gte: row.createdAt } },
+    orderBy: [{ approvedAt: 'desc' }, { createdAt: 'desc' }],
+    select: {
+      id: true,
+      periodStart: true,
+      periodEnd: true,
+      approvedAt: true,
+      billingCycle: true,
+      reversedAt: true,
+    },
+  });
+  if (!last?.periodStart || !last.periodEnd || !last.approvedAt || last.reversedAt) return false;
+  const from = subscription.currentPeriodEnd;
+  if (last.periodEnd.getTime() !== from.getTime()) return false;
+
+  const tenant = await tx.tenant.findUniqueOrThrow({
+    where: { id: tenantId },
+    select: { status: true, trialEndsAt: true, timezone: true },
+  });
+  const to = cardPeriodEnd({
+    base: last.periodStart,
+    approvedAt: last.approvedAt,
+    anchor: row.startDate,
+    mpNext: nextPaymentAt,
+    timeZone: tenant.timezone,
+    cycleMonths: cardFrequency(last.billingCycle),
+  });
+  if (to.getTime() <= from.getTime()) return false;
+
+  await tx.subscriptionPayment.updateMany({
+    where: { id: last.id, tenantId },
+    data: { periodEnd: to },
+  });
+  await tx.subscription.update({ where: { tenantId }, data: { currentPeriodEnd: to } });
+  const status = subscriptionState(
+    now,
+    { trialEndsAt: tenant.trialEndsAt, currentPeriodEnd: to },
+    tenant.timezone,
+  );
+  await tx.tenant.updateMany({ where: { id: tenantId }, data: { status } });
+  await recordAudit(tx, {
+    actorUserId: null,
+    action: 'subscription.card_period_extended',
+    entity: 'subscription_payment',
+    entityId: last.id,
+    metadata: {
+      from: from.toISOString(),
+      to: to.toISOString(),
+      nextPaymentAt: nextPaymentAt.toISOString(),
+      cardPreapprovalId: row.id,
+    },
+  });
+  if (status !== tenant.status) {
+    await recordStatusChange(tx, tenantId, {
+      from: tenant.status,
+      to: status,
+      paidUntil: to,
+      actorUserId: null,
+    });
+  }
+  return true;
 }
 
 /**

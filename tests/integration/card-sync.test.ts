@@ -1158,6 +1158,158 @@ describe('next_payment_date do MP (spec §5.1)', () => {
     expect(sub.status).toBe('ACTIVE');
     expect(sub.current_period_end).toEqual(new Date('2035-04-15T13:01:00.000Z'));
   });
+
+  async function cardPeriodEnds(tenantId: string) {
+    const { rows } = await owner.query<{ period_end: Date | null }>(
+      `select period_end from subscription_payment
+        where tenant_id = $1 and method = 'CARD_MP' order by created_at, id`,
+      [tenantId],
+    );
+    return rows.map((r) => r.period_end);
+  }
+
+  /**
+   * O MP só atualiza o `next_payment_date` minutos depois da cobrança: no crédito ele ainda devolve
+   * o valor velho (`stale`), descartado, e o fim fica no dia da cobrança seguinte. O sync seguinte
+   * (webhook do preapproval ou varredura) lê 15/04 e estende o fim até 18/04.
+   */
+  async function lateUpdate(tag: string, stale: 'authorized' | 'start_date') {
+    const created = new Date('2035-03-10T17:00:00.000Z');
+    const authorized = new Date('2035-03-15T13:00:00.000Z');
+    const h = await hotel(tag);
+    await owner.query(`update tenant set trial_ends_at = $2, status = 'PAST_DUE' where id = $1`, [
+      h.tenantId,
+      new Date('2035-03-01T15:00:00.000Z'),
+    ]);
+    await startCardSubscription(h.headers, h.slug, POUSADA_MENSAL, deps(created));
+    const row = (await cardRows(h.tenantId))[0]!;
+    mp.fakeAuthorizePreapproval(
+      row.preapproval_id,
+      stale === 'authorized' ? { nextPaymentDate: authorized } : {},
+    );
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps(authorized));
+    // Cobrado na hora, sem mudar o next_payment_date ainda.
+    const ap = mp.fakeChargePreapproval(row.preapproval_id, { outcome: 'approved' });
+    await expect(
+      syncAuthorizedPayment(h.tenantId, ap.id, deps(new Date('2035-03-15T13:01:00.000Z'))),
+    ).resolves.toBe('APPROVED');
+    // Sem o dado do MP: o fim cai na hora do crédito do dia da cobrança seguinte.
+    expect((await subscriptionOf(h.tenantId)).current_period_end).toEqual(
+      new Date('2035-04-15T13:01:00.000Z'),
+    );
+    return { h, row };
+  }
+
+  function setMpNext(preapprovalId: string, nextPaymentDate: Date | null) {
+    mp.preapprovals.set(preapprovalId, {
+      ...mp.preapprovals.get(preapprovalId)!,
+      nextPaymentDate,
+    });
+  }
+
+  for (const stale of ['authorized', 'start_date'] as const) {
+    it(`MP atualiza o next_payment_date só depois do crédito (velho = ${stale}): o sync seguinte estende o fim até 18/04`, async () => {
+      const { h, row } = await lateUpdate(
+        stale === 'authorized' ? 'npd-lag-auth' : 'npd-lag-start',
+        stale,
+      );
+      setMpNext(row.preapproval_id, new Date('2035-04-15T13:00:00.000Z'));
+      await syncCardSubscription(
+        h.tenantId,
+        row.preapproval_id,
+        deps(new Date('2035-03-15T13:20:00.000Z')),
+      );
+      const sub = await subscriptionOf(h.tenantId);
+      expect(sub.status).toBe('ACTIVE');
+      expect(sub.current_period_end).toEqual(new Date('2035-04-18T13:01:00.000Z'));
+      expect(await cardPeriodEnds(h.tenantId)).toEqual([new Date('2035-04-18T13:01:00.000Z')]);
+      const ext = await audits(h.tenantId, 'subscription.card_period_extended');
+      expect(ext).toHaveLength(1);
+      expect(ext[0]!.metadata).toMatchObject({
+        from: '2035-04-15T13:01:00.000Z',
+        to: '2035-04-18T13:01:00.000Z',
+        nextPaymentAt: '2035-04-15T13:00:00.000Z',
+      });
+
+      // Idempotente: o mesmo dado de novo não estende nem audita outra vez.
+      await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+      expect(await audits(h.tenantId, 'subscription.card_period_extended')).toHaveLength(1);
+
+      // A cobrança de 15/04 sai às 11:00 e encontra o hotel em dia; a seguinte (MP já em 15/05)
+      // paga mais um mês com a mesma folga.
+      const ap2 = mp.fakeChargePreapproval(row.preapproval_id, {
+        outcome: 'approved',
+        nextPaymentDate: new Date('2035-05-15T13:00:00.000Z'),
+      });
+      await expect(
+        syncAuthorizedPayment(h.tenantId, ap2.id, deps(new Date('2035-04-15T14:00:00.000Z'))),
+      ).resolves.toBe('APPROVED');
+      const after = await subscriptionOf(h.tenantId);
+      expect(after.status).toBe('ACTIVE');
+      expect(todayIn(TZ, after.current_period_end!)).toBe('2035-05-18');
+    });
+  }
+
+  it('MP atualiza depois e o hotel já ficou em atraso no dia da cobrança: o sync estende e volta a ACTIVE', async () => {
+    const { h, row } = await lateUpdate('npd-lag-pastdue', 'authorized');
+    // O job diário marcou o atraso: a cobrança de 15/04 ainda não saiu às 12:00.
+    await owner.query(`update tenant set status = 'PAST_DUE' where id = $1`, [h.tenantId]);
+    setMpNext(row.preapproval_id, new Date('2035-04-15T13:00:00.000Z'));
+    await syncCardSubscription(
+      h.tenantId,
+      row.preapproval_id,
+      deps(new Date('2035-04-15T15:00:00.000Z')),
+    );
+    const sub = await subscriptionOf(h.tenantId);
+    expect(sub.current_period_end).toEqual(new Date('2035-04-18T13:01:00.000Z'));
+    expect(sub.status).toBe('ACTIVE');
+    const changes = await audits(h.tenantId, 'subscription.status_changed');
+    expect(changes.at(-1)?.metadata).toMatchObject({ from: 'PAST_DUE', to: 'ACTIVE' });
+  });
+
+  it('next_payment_date implausível (além de aprovação + 1 ciclo + 7 dias) no sync: o fim não muda', async () => {
+    const { h, row } = await lateUpdate('npd-lag-absurd', 'authorized');
+    setMpNext(row.preapproval_id, new Date('2035-04-23T13:00:00.000Z'));
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+    expect((await subscriptionOf(h.tenantId)).current_period_end).toEqual(
+      new Date('2035-04-15T13:01:00.000Z'),
+    );
+    expect(await audits(h.tenantId, 'subscription.card_period_extended')).toHaveLength(0);
+    // No limite (22/04 = 15/04 + 7) vale, com o fim em 25/04: o presente máximo de 10 dias.
+    setMpNext(row.preapproval_id, new Date('2035-04-22T13:00:00.000Z'));
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+    expect(todayIn(TZ, (await subscriptionOf(h.tenantId)).current_period_end!)).toBe('2035-04-25');
+  });
+
+  it('um Pix creditado depois da cobrança do cartão: o sync não mexe no fim', async () => {
+    const { h, row } = await lateUpdate('npd-lag-pix', 'authorized');
+    // Um crédito posterior (Pix ou confirmação manual) já levou o vencimento além.
+    const pushed = new Date('2035-05-15T13:01:00.000Z');
+    await owner.query(`update subscription set current_period_end = $2 where tenant_id = $1`, [
+      h.tenantId,
+      pushed,
+    ]);
+    setMpNext(row.preapproval_id, new Date('2035-04-15T13:00:00.000Z'));
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+    expect((await subscriptionOf(h.tenantId)).current_period_end).toEqual(pushed);
+    expect(await cardPeriodEnds(h.tenantId)).toEqual([new Date('2035-04-15T13:01:00.000Z')]);
+    expect(await audits(h.tenantId, 'subscription.card_period_extended')).toHaveLength(0);
+  });
+
+  it('cobrança do cartão estornada: o sync não estende o fim', async () => {
+    const { h, row } = await lateUpdate('npd-lag-reversed', 'authorized');
+    await owner.query(
+      `update subscription_payment set reversed_at = now(), reversal_status = 'refunded'
+        where tenant_id = $1 and method = 'CARD_MP'`,
+      [h.tenantId],
+    );
+    setMpNext(row.preapproval_id, new Date('2035-04-15T13:00:00.000Z'));
+    await syncCardSubscription(h.tenantId, row.preapproval_id, deps());
+    expect((await subscriptionOf(h.tenantId)).current_period_end).toEqual(
+      new Date('2035-04-15T13:01:00.000Z'),
+    );
+    expect(await audits(h.tenantId, 'subscription.card_period_extended')).toHaveLength(0);
+  });
 });
 
 describe('syncCardPaymentReversal', () => {
