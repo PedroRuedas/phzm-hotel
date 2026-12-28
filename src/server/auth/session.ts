@@ -19,11 +19,15 @@ export async function requireSession(headers: Headers): Promise<{ userId: string
   return { userId: session.user.id, email: session.user.email };
 }
 
-/** Ações que passam com o hotel suspenso (D4): pagar a assinatura, LGPD e remover acessos. */
+/**
+ * Ações que passam com o hotel suspenso (D4): pagar a assinatura, LGPD, remover acessos e aceitar
+ * os termos novos (a página de reaceite fica acessível na suspensão, spec §5.8).
+ */
 const ALLOWED_WHEN_SUSPENDED: ReadonlySet<Action> = new Set<Action>([
   'billing.manage',
   'guests.export_delete',
   'members.manage',
+  'terms.accept',
 ]);
 
 export interface MembershipOptions {

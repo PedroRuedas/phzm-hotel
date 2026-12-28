@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { forbidden } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { getEnv } from '@/env';
 import { getTenantSettings } from '@/modules/settings/settings';
 import { can } from '@/server/auth/permissions';
@@ -20,6 +21,7 @@ export async function generateMetadata({
 export default async function SettingsPage({ params }: PageProps<'/[tenantSlug]/configuracoes'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'settings.manage')) forbidden();
   const settings = await getTenantSettings(await headers(), tenantSlug);
   const publicUrl = `${getEnv().APP_URL.replace(/\/$/, '')}/reservar/${tenantSlug}`;

@@ -127,4 +127,36 @@ describe('marca por hotel (tenant.brand_key)', () => {
       warn.mockRestore();
     }
   });
+
+  it('hasCard: AUTHORIZED ou PAUSED (mesma regra do e-mail de atraso)', async () => {
+    const cases = [
+      ['AUTHORIZED', true],
+      ['PAUSED', true],
+      ['PENDING', false],
+      ['CANCELLED', false],
+    ] as const;
+    try {
+      for (const [status, expected] of cases) {
+        const { rows } = await owner.query<{ id: string }>(
+          `insert into card_preapproval
+             (id, tenant_id, preapproval_id, status, card_plan, card_cycle, card_amount,
+              start_date, created_at)
+           values (gen_random_uuid(), $1, $2, $3::card_subscription_status, 'POUSADA',
+                   'MONTHLY', 19900, now(), now())
+           returning id`,
+          [tenantId, `pre-${tag}-${status}`, status],
+        );
+        await owner.query('update subscription set card_preapproval_id = $2 where tenant_id = $1', [
+          tenantId,
+          rows[0]!.id,
+        ]);
+        expect((await getTenantContext(slug)).tenant.hasCard, status).toBe(expected);
+      }
+    } finally {
+      await owner.query('update subscription set card_preapproval_id = null where tenant_id = $1', [
+        tenantId,
+      ]);
+      await owner.query('delete from card_preapproval where tenant_id = $1', [tenantId]);
+    }
+  });
 });

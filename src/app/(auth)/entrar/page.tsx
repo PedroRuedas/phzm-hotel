@@ -16,7 +16,7 @@ export const metadata: Metadata = {
 };
 
 export default async function SignInPage({ searchParams }: PageProps<'/entrar'>) {
-  const { next, 'conta-criada': accountCreated } = await searchParams;
+  const { next, 'conta-criada': accountCreated, senha } = await searchParams;
   const nextPath = safeNextPath(next) ?? undefined;
 
   // Já com sessão: não pede login de novo.
@@ -36,6 +36,15 @@ export default async function SignInPage({ searchParams }: PageProps<'/entrar'>)
         >
           <CircleCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
           Sua conta foi criada. Entre com seu e-mail e senha para abrir a recepção.
+        </p>
+      ) : null}
+      {senha === 'redefinida' ? (
+        <p
+          role="status"
+          className="flex items-start gap-2 rounded-lg bg-success-soft px-3.5 py-3 text-sm text-success"
+        >
+          <CircleCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          Senha nova salva. Entre com ela.
         </p>
       ) : null}
       <SignInForm

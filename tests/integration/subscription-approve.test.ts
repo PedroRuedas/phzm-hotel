@@ -10,6 +10,7 @@ import { createSubscriptionCharge, saveBillingDocument } from '@/modules/billing
 import {
   addCalendarMonths,
   approveSubscriptionPayment,
+  creditSubscriptionPeriod,
   syncSubscriptionPayment,
 } from '@/modules/billing/subscription-sync';
 import type { CreatePixInput, MpPayment } from '@/modules/payments/mp/client';
@@ -224,6 +225,103 @@ describe('aprovação de cobrança cancelada e concorrência', () => {
       addCalendarMonths(addCalendarMonths(TRIAL_END, 1), 12).getTime(),
     );
     expect(after).toMatchObject({ plan: 'HOTEL', billing_cycle: 'YEARLY' });
+  });
+});
+
+async function notificationsOf(tenantId: string) {
+  const { rows } = await owner.query<{
+    kind: string;
+    dedupe_key: string;
+    status: string;
+    data: Record<string, unknown>;
+  }>(
+    `select kind::text, dedupe_key, status::text, data from billing_notification
+      where tenant_id = $1 order by created_at, id`,
+    [tenantId],
+  );
+  return rows;
+}
+
+describe('crédito de período (creditSubscriptionPeriod)', () => {
+  it('Pix aprovado em PAST_DUE grava um PAYMENT_CONFIRMED; aprovar de novo não duplica', async () => {
+    const h = await hotel('confirmed');
+    await owner.query(`update tenant set status = 'PAST_DUE', trial_ends_at = $2 where id = $1`, [
+      h.tenantId,
+      new Date(NOW.getTime() - 2 * DAY),
+    ]);
+    const charge = await createSubscriptionCharge(
+      h.headers,
+      h.slug,
+      { plan: 'POUSADA', billingCycle: 'MONTHLY' },
+      deps(),
+    );
+    const [row] = await rowsOf(h.tenantId);
+    mp.approve(row!.provider_payment_id!);
+    expect(await syncSubscriptionPayment(h.tenantId, charge.id, deps())).toBe('APPROVED');
+    expect((await subscriptionOf(h.tenantId)).status).toBe('ACTIVE');
+
+    const rows = await notificationsOf(h.tenantId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: 'PAYMENT_CONFIRMED',
+      dedupe_key: `paid:${charge.id}`,
+      status: 'PENDING',
+    });
+    expect(rows[0]!.data).toMatchObject({ amount: 19900, plan: 'POUSADA' });
+    expect(rows[0]!.data.periodEnd).toBe(addCalendarMonths(NOW, 1).toISOString());
+    expect(JSON.stringify(rows[0]!.data)).not.toContain('@');
+
+    await expect(
+      withTenant(h.tenantId, (tx) => approveSubscriptionPayment(tx, h.tenantId, charge.id, NOW)),
+    ).resolves.toBe('ALREADY');
+    expect(await notificationsOf(h.tenantId)).toHaveLength(1);
+  });
+
+  it('não olha o status da linha: um MANUAL já APPROVED soma mais 1 mês', async () => {
+    const h = await hotel('credit');
+    const periodEnd = new Date(NOW.getTime() + 10 * DAY);
+    await owner.query(`update tenant set status = 'ACTIVE' where id = $1`, [h.tenantId]);
+    await owner.query(
+      `insert into subscription (tenant_id, plan, billing_cycle, current_period_end, updated_at)
+       values ($1, 'POUSADA', 'MONTHLY', $2, now())
+       on conflict (tenant_id) do update set current_period_end = excluded.current_period_end`,
+      [h.tenantId, periodEnd],
+    );
+    const { rows } = await owner.query<{ id: string; created_at: Date }>(
+      `insert into subscription_payment (id, tenant_id, plan, billing_cycle, amount, method, status,
+                                         approved_at)
+       values (gen_random_uuid(), $1, 'POUSADA', 'MONTHLY', 19900, 'MANUAL', 'APPROVED', $2)
+       returning id, created_at`,
+      [h.tenantId, NOW],
+    );
+    const payment = rows[0]!;
+
+    const result = await withTenant(h.tenantId, (tx) =>
+      creditSubscriptionPeriod(
+        tx,
+        h.tenantId,
+        {
+          id: payment.id,
+          plan: 'POUSADA',
+          billingCycle: 'MONTHLY',
+          amount: 19900,
+          createdAt: payment.created_at,
+        },
+        NOW,
+      ),
+    );
+    const expected = addCalendarMonths(periodEnd, 1);
+    expect(result).toMatchObject({ status: 'ACTIVE', planApplied: true });
+    expect(result.periodEnd.getTime()).toBe(expected.getTime());
+    expect((await subscriptionOf(h.tenantId)).current_period_end!.getTime()).toBe(
+      expected.getTime(),
+    );
+    const line = await owner.query<{ status: string; period_end: Date }>(
+      `select status::text, period_end from subscription_payment where id = $1`,
+      [payment.id],
+    );
+    expect(line.rows[0]!.status).toBe('APPROVED');
+    expect(line.rows[0]!.period_end.getTime()).toBe(expected.getTime());
   });
 });
 

@@ -183,6 +183,9 @@ model Tenant {
   preCheckins          PreCheckin[]
   subscription         Subscription?
   subscriptionPayments SubscriptionPayment[]
+  cardPreapprovals     CardPreapproval[]
+  billingNotifications BillingNotification[]
+  termsAcceptances     TermsAcceptance[]
 
   @@map("tenant")
 }
@@ -992,6 +995,7 @@ enum BillingDocumentType {
 enum SubscriptionPaymentMethod {
   PIX_MP
   MANUAL
+  CARD_MP
 
   @@map("subscription_payment_method")
 }
@@ -1019,10 +1023,13 @@ model Subscription {
   onboardingDismissedAt DateTime?            @map("onboarding_dismissed_at") @db.Timestamptz(3)
   termsVersion          String?              @map("terms_version")
   termsAcceptedAt       DateTime?            @map("terms_accepted_at") @db.Timestamptz(3)
+  /// Fase 6B: o preapproval vigente do cartão. Os antigos continuam em `card_preapproval`.
+  cardPreapprovalId     String?              @map("card_preapproval_id") @db.Uuid
   createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  cardPreapproval CardPreapproval? @relation(fields: [cardPreapprovalId], references: [id], onDelete: Restrict)
 
   @@map("subscription")
 }
@@ -1030,25 +1037,140 @@ model Subscription {
 /// Cobrança da assinatura (Pix na conta MP da plataforma, ou confirmação manual).
 /// No máximo um PENDING por hotel: índice único parcial criado na migração (fora do Prisma).
 model SubscriptionPayment {
-  id                String                    @id @default(uuid()) @db.Uuid
-  tenantId          String                    @map("tenant_id") @db.Uuid
-  plan              PlanKey
-  billingCycle      BillingCycle              @map("billing_cycle")
+  id                          String                    @id @default(uuid()) @db.Uuid
+  tenantId                    String                    @map("tenant_id") @db.Uuid
+  plan                        PlanKey
+  billingCycle                BillingCycle              @map("billing_cycle")
   /// Centavos.
-  amount            Int
-  periodStart       DateTime?                 @map("period_start") @db.Timestamptz(3)
-  periodEnd         DateTime?                 @map("period_end") @db.Timestamptz(3)
-  method            SubscriptionPaymentMethod
-  status            SubscriptionPaymentStatus @default(PENDING)
-  providerPaymentId String?                   @unique @map("provider_payment_id")
-  qrCode            String?                   @map("qr_code")
-  qrCodeBase64      String?                   @map("qr_code_base64")
-  expiresAt         DateTime?                 @map("expires_at") @db.Timestamptz(3)
-  approvedAt        DateTime?                 @map("approved_at") @db.Timestamptz(3)
-  createdAt         DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  amount                      Int
+  periodStart                 DateTime?                 @map("period_start") @db.Timestamptz(3)
+  periodEnd                   DateTime?                 @map("period_end") @db.Timestamptz(3)
+  method                      SubscriptionPaymentMethod
+  status                      SubscriptionPaymentStatus @default(PENDING)
+  providerPaymentId           String?                   @unique @map("provider_payment_id")
+  qrCode                      String?                   @map("qr_code")
+  qrCodeBase64                String?                   @map("qr_code_base64")
+  expiresAt                   DateTime?                 @map("expires_at") @db.Timestamptz(3)
+  approvedAt                  DateTime?                 @map("approved_at") @db.Timestamptz(3)
+  /// Fase 6B: id da cobrança do preapproval no MP (`authorized_payment`), só no cartão.
+  providerAuthorizedPaymentId String?                   @unique @map("provider_authorized_payment_id")
+  /// Fase 6B: estorno ou contestação da cobrança (o período pago não muda).
+  reversedAt                  DateTime?                 @map("reversed_at") @db.Timestamptz(3)
+  reversalStatus              String?                   @map("reversal_status")
+  createdAt                   DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
 
   @@index([tenantId, createdAt])
   @@map("subscription_payment")
+}
+
+// ---------------------------------------------------------------------------
+// Fase 6B: cartão recorrente, e-mails de cobrança e histórico de aceites dos termos.
+// ---------------------------------------------------------------------------
+
+enum CardSubscriptionStatus {
+  PENDING
+  AUTHORIZED
+  PAUSED
+  CANCELLED
+
+  @@map("card_subscription_status")
+}
+
+/// Todos os preapprovals do hotel (vigente e antigos). Nenhum dado do cartão.
+model CardPreapproval {
+  id                String                 @id @default(uuid()) @db.Uuid
+  tenantId          String                 @map("tenant_id") @db.Uuid
+  preapprovalId     String                 @unique @map("preapproval_id")
+  status            CardSubscriptionStatus
+  cardPlan          PlanKey                @map("card_plan")
+  cardCycle         BillingCycle           @map("card_cycle")
+  /// Centavos.
+  cardAmount        Int                    @map("card_amount")
+  /// Centavos; só durante a troca de plano.
+  cardAmountPending Int?                   @map("card_amount_pending")
+  startDate         DateTime               @map("start_date") @db.Timestamptz(3)
+  /// O `next_payment_date` do MP na última leitura do preapproval (sync, varredura, webhook ou
+  /// crédito de uma cobrança). Só aumenta o fim do período quando plausível (spec 6B §5.1).
+  nextPaymentAt     DateTime?              @map("next_payment_at") @db.Timestamptz(3)
+  /// Só enquanto PENDING.
+  initPoint         String?                @map("init_point")
+  createdAt         DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  authorizedAt      DateTime?              @map("authorized_at") @db.Timestamptz(3)
+  cancelledAt       DateTime?              @map("cancelled_at") @db.Timestamptz(3)
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  subscriptions Subscription[]
+
+  @@index([status])
+  @@map("card_preapproval")
+}
+
+enum BillingNotificationKind {
+  DUE_SOON
+  PAST_DUE
+  RESTRICTED
+  SUSPENDED
+  PAYMENT_CONFIRMED
+  CARD_PAYMENT_FAILED
+  CARD_CANCELLED
+  TERMS_UPDATED
+
+  @@map("billing_notification_kind")
+}
+
+enum BillingNotificationStatus {
+  PENDING
+  SENDING
+  SENT
+  SKIPPED
+  FAILED
+
+  @@map("billing_notification_status")
+}
+
+/// Outbox dos e-mails de cobrança. `data` e `lastError` nunca têm dado pessoal.
+/// Índice parcial `(status, next_attempt_at) where status = 'PENDING'` criado na migração.
+model BillingNotification {
+  id            String                    @id @default(uuid()) @db.Uuid
+  tenantId      String                    @map("tenant_id") @db.Uuid
+  kind          BillingNotificationKind
+  dedupeKey     String                    @map("dedupe_key")
+  data          Json                      @default("{}")
+  status        BillingNotificationStatus @default(PENDING)
+  attempts      Int                       @default(0)
+  nextAttemptAt DateTime                  @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  lockedUntil   DateTime?                 @map("locked_until") @db.Timestamptz(3)
+  sentAt        DateTime?                 @map("sent_at") @db.Timestamptz(3)
+  lastError     String?                   @map("last_error")
+  createdAt     DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, dedupeKey])
+  @@map("billing_notification")
+}
+
+enum TermsAcceptanceSource {
+  SIGNUP
+  REACCEPT
+
+  @@map("terms_acceptance_source")
+}
+
+/// Histórico de aceites dos termos, só inserção (REVOKE na migração). `userId` sem FK, como o
+/// `actorUserId` do audit: remover ou anonimizar um usuário não apaga nem trava o histórico.
+model TermsAcceptance {
+  id         String                @id @default(uuid()) @db.Uuid
+  tenantId   String                @map("tenant_id") @db.Uuid
+  userId     String                @map("user_id")
+  version    String
+  source     TermsAcceptanceSource
+  acceptedAt DateTime              @default(now()) @map("accepted_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, acceptedAt(sort: Desc)])
+  @@map("terms_acceptance")
 }

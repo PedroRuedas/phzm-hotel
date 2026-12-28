@@ -84,6 +84,8 @@ describe('runBillingTick', () => {
     await expect(runBillingTick({ now: () => at('2034-01-11') }, scoped)).resolves.toEqual({
       changed: 1,
       expired: 0,
+      dueSoon: 0,
+      termsNotices: 0,
     });
     expect(await statusOf(id)).toBe('PAST_DUE');
 
@@ -91,6 +93,8 @@ describe('runBillingTick', () => {
     await expect(runBillingTick({ now: () => at('2034-01-11') }, scoped)).resolves.toEqual({
       changed: 0,
       expired: 0,
+      dueSoon: 0,
+      termsNotices: 0,
     });
 
     await runBillingTick({ now: () => at('2034-01-16') }, scoped);
@@ -123,12 +127,12 @@ describe('runBillingTick', () => {
     await tick('03');
     expect(await statusOf(a)).toBe('PAST_DUE');
     expect(await statusOf(b)).toBe('PAST_DUE');
-    expect(await tick('04')).toEqual({ changed: 1, expired: 0 });
+    expect(await tick('04')).toEqual({ changed: 1, expired: 0, dueSoon: 0, termsNotices: 0 });
     expect(await statusOf(a)).toBe('RESTRICTED');
     expect(await statusOf(b)).toBe('PAST_DUE');
-    expect(await tick('05')).toEqual({ changed: 1, expired: 0 });
+    expect(await tick('05')).toEqual({ changed: 1, expired: 0, dueSoon: 0, termsNotices: 0 });
     expect(await statusOf(b)).toBe('RESTRICTED');
-    expect(await tick('06')).toEqual({ changed: 0, expired: 0 });
+    expect(await tick('06')).toEqual({ changed: 0, expired: 0, dueSoon: 0, termsNotices: 0 });
   });
 
   it('recalcula das datas: período pago em vigor volta a ACTIVE (D8)', async () => {
@@ -159,6 +163,8 @@ describe('runBillingTick', () => {
     await expect(runBillingTick({ now: () => now }, only(a, b))).resolves.toEqual({
       changed: 0,
       expired: 1,
+      dueSoon: 0,
+      termsNotices: 0,
     });
     const { rows } = await owner.query<{ id: string; status: string }>(
       `select id, status::text from subscription_payment where id = any($1::uuid[])`,
@@ -178,6 +184,8 @@ describe('runBillingTick', () => {
     await expect(runBillingTick({ now: () => now }, only(a, b))).resolves.toEqual({
       changed: 0,
       expired: 0,
+      dueSoon: 0,
+      termsNotices: 0,
     });
   });
 });

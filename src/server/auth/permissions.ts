@@ -15,6 +15,7 @@ export const ACTIONS = [
   'housekeeping.update',
   'guests.export_delete',
   'payments.connect',
+  'terms.accept',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -32,6 +33,8 @@ export const PERMISSIONS: Record<Action, readonly Role[]> = {
   'housekeeping.update': ['owner', 'manager', 'front_desk', 'housekeeping'],
   'guests.export_delete': ['owner', 'manager'],
   'payments.connect': ['owner'],
+  // O contrato é com o hotel: só o Dono aceita os termos novos (spec §5.8).
+  'terms.accept': ['owner'],
 };
 
 export function can(role: Role, action: Action): boolean {

@@ -1,6 +1,7 @@
 import { MailCheck } from 'lucide-react';
 import type { Metadata } from 'next';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { ROLE_LABELS_PT } from '@/modules/invitations/invitation-email';
 import { listTeam } from '@/modules/team/team';
 import { type Role, ROLES, can } from '@/server/auth/permissions';
@@ -34,6 +35,7 @@ export default async function TeamPage({ params }: PageProps<'/[tenantSlug]/equi
   const { tenantSlug } = await params;
   // getTenantContext já validou sessão e vínculo; tenantId vem de requireMembership.
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   const { members, invitations } = await listTeam(ctx.tenantId);
   const canManage = can(ctx.role, 'members.manage');
   const invitableRoles = ROLES.filter(

@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { forbidden } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { getConnectionView } from '@/modules/payments/connection';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
@@ -33,6 +34,7 @@ export default async function PaymentsPage({
   const { tenantSlug } = await params;
   const query = await searchParams;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'settings.manage')) forbidden();
   const view = await getConnectionView(await headers(), tenantSlug);
   const erro = typeof query.erro === 'string' ? (ERRORS[query.erro] ?? null) : null;

@@ -5,6 +5,7 @@
 #
 # Ordem de subida: postgres saudável → release (migrations + login phzm_web) → web e worker.
 # Só o Caddy expõe portas (80 e 443); o banco escuta apenas em 127.0.0.1, para backup e túnel SSH.
+# Todo serviço guarda no máximo 5 arquivos de 10 MB de log (o disco da VM é pequeno).
 
 name: phzm
 
@@ -12,6 +13,9 @@ services:
   postgres:
     image: postgres:17-bookworm
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: '10m', max-file: '5' }
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
@@ -28,8 +32,16 @@ services:
 
   # Roda uma vez a cada `up`: migrate deploy e o login phzm_web (scripts/release.mjs).
   release:
-    build: { context: ../.., target: worker }
+    build:
+      context: ../..
+      target: worker
+      args:
+        # Commit da imagem (`release` do Sentry). O auto-deploy.sh passa no `up --build`.
+        GIT_SHA: ${GIT_SHA:-unknown}
     image: phzm-worker
+    logging:
+      driver: json-file
+      options: { max-size: '10m', max-file: '5' }
     command: ['node', 'scripts/release.mjs']
     environment:
       DATABASE_URL_OWNER: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/phzm
@@ -41,6 +53,9 @@ services:
   worker:
     image: phzm-worker
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: '10m', max-file: '5' }
     env_file: .env
     environment:
       DATABASE_URL: postgresql://phzm_web:${APP_DB_PASSWORD}@postgres:5432/phzm
@@ -55,8 +70,12 @@ services:
       target: web
       args:
         NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Phzm Hotel}
+        GIT_SHA: ${GIT_SHA:-unknown}
     image: phzm-web
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: '10m', max-file: '5' }
     env_file: .env
     environment:
       DATABASE_URL: postgresql://phzm_web:${APP_DB_PASSWORD}@postgres:5432/phzm
@@ -79,6 +98,9 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: '10m', max-file: '5' }
     ports:
       - '80:80'
       - '443:443'

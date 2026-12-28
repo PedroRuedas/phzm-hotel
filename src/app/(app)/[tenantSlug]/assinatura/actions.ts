@@ -2,19 +2,32 @@
 
 import { ZodError } from 'zod';
 
+import type { CardSubscriptionStatus } from '@/generated/prisma/enums';
 import type { ActionResult } from '@/lib/action-result';
+import {
+  CardAlreadyActiveError,
+  CardCancelFailedError,
+  CardPlanChangeError,
+  CardStartFailedError,
+  CardSubscriptionUnavailableError,
+  cancelCardSubscription,
+  changeCardPlan,
+  startCardSubscription,
+} from '@/modules/billing/card-subscription';
 import { RoomLimitError } from '@/modules/billing/gates';
 import {
   BillingDocumentMissingError,
   createSubscriptionCharge,
   InvalidBillingDocumentError,
   OwnerNotFoundError,
+  PixBlockedByCardError,
   PlatformPaymentsUnavailableError,
   saveBillingDocument,
   SubscriptionChargeFailedError,
 } from '@/modules/billing/subscription';
 import {
   getSubscriptionChargeStatus,
+  syncCurrentCardSubscription,
   type ChargeStatus,
   type PixChargeView,
 } from '@/modules/billing/subscription-view';
@@ -33,13 +46,22 @@ function translate(error: unknown, at: number): ActionFailure {
     return { ok: false, at, error: 'Não encontramos essa cobrança. Gere o Pix de novo.' };
   }
   if (error instanceof ZodError) {
+    if (error.issues.some((issue) => issue.path[0] === 'payerEmail')) {
+      return { ok: false, at, error: 'Informe o e-mail da sua conta Mercado Pago.' };
+    }
     return { ok: false, at, error: 'Escolha um plano e se o pagamento é mensal ou anual.' };
   }
   if (
+    error instanceof CardSubscriptionUnavailableError ||
+    error instanceof CardAlreadyActiveError ||
+    error instanceof CardStartFailedError ||
+    error instanceof CardCancelFailedError ||
+    error instanceof CardPlanChangeError ||
     error instanceof BillingDocumentMissingError ||
     error instanceof OwnerNotFoundError ||
     error instanceof InvalidBillingDocumentError ||
     error instanceof PlatformPaymentsUnavailableError ||
+    error instanceof PixBlockedByCardError ||
     error instanceof SubscriptionChargeFailedError ||
     error instanceof RoomLimitError
   ) {
@@ -117,6 +139,72 @@ export async function getSubscriptionChargeStatusAction(
     tenantSlug,
     GUARD,
     (h) => getSubscriptionChargeStatus(h, tenantSlug, paymentId),
+    translate,
+  );
+  if (!result.ok) return result;
+  return { ok: true, at: result.at, status: result.value.status };
+}
+
+export type CardStartResult = ActionFailure | { ok: true; at: number; initPoint: string };
+
+/**
+ * Cria (ou devolve) o checkout do cartão recorrente no Mercado Pago da plataforma. O cliente abre o
+ * `initPoint` na mesma aba. O e-mail vai só ao Mercado Pago. Só o dono.
+ */
+export async function startCardSubscriptionAction(
+  tenantSlug: string,
+  input: { plan: string; cycle: string; payerEmail: string },
+): Promise<CardStartResult> {
+  const result = await runMemberAction(
+    tenantSlug,
+    GUARD,
+    (h) => startCardSubscription(h, tenantSlug, input),
+    translate,
+  );
+  if (!result.ok) return result;
+  return { ok: true, at: result.at, initPoint: result.value.initPoint };
+}
+
+/** Cancela a cobrança automática no cartão (ou desiste de um checkout pendente). Só o dono. */
+export async function cancelCardSubscriptionAction(tenantSlug: string): Promise<ActionResult> {
+  const result = await runMemberAction(
+    tenantSlug,
+    GUARD,
+    (h) => cancelCardSubscription(h, tenantSlug),
+    translate,
+  );
+  if (!result.ok) return result;
+  return { ok: true, at: result.at, message: 'Cobrança automática cancelada.' };
+}
+
+/** Troca o plano do cartão ativo, no mesmo ciclo; vale a partir da próxima cobrança. Só o dono. */
+export async function changeCardPlanAction(
+  tenantSlug: string,
+  input: { plan: string },
+): Promise<ActionResult> {
+  const result = await runMemberAction(
+    tenantSlug,
+    GUARD,
+    (h) => changeCardPlan(h, tenantSlug, input),
+    translate,
+  );
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    at: result.at,
+    message: 'Plano trocado. O valor novo vale a partir da próxima cobrança.',
+  };
+}
+
+export type CardSyncResult =
+  ActionFailure | { ok: true; at: number; status: CardSubscriptionStatus | null };
+
+/** Na volta do Mercado Pago: reconsulta o cartão vigente e devolve o estado. Só o dono. */
+export async function syncCardSubscriptionAction(tenantSlug: string): Promise<CardSyncResult> {
+  const result = await runMemberAction(
+    tenantSlug,
+    GUARD,
+    (h) => syncCurrentCardSubscription(h, tenantSlug),
     translate,
   );
   if (!result.ok) return result;

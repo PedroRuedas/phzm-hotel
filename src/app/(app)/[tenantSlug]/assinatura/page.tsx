@@ -6,6 +6,7 @@ import { getSubscriptionView } from '@/modules/billing/subscription-view';
 import { guardPage } from '@/server/auth/page-guard';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
 
+import { CardReturnSync } from './card-return-sync';
 import { SubscriptionPanel } from './subscription-panel';
 
 export async function generateMetadata({
@@ -16,8 +17,13 @@ export async function generateMetadata({
   return { title: `Assinatura · ${hotelDisplayName(ctx)}` };
 }
 
-export default async function SubscriptionPage({ params }: PageProps<'/[tenantSlug]/assinatura'>) {
+export default async function SubscriptionPage({
+  params,
+  searchParams,
+}: PageProps<'/[tenantSlug]/assinatura'>) {
   const { tenantSlug } = await params;
+  // Volta do checkout do cartão no Mercado Pago: o componente cliente sincroniza uma vez.
+  const returning = (await searchParams).cartao === 'retorno';
   const ctx = await getTenantContext(tenantSlug);
   if (ctx.role === 'housekeeping') forbidden();
   const requestHeaders = await headers();
@@ -33,6 +39,7 @@ export default async function SubscriptionPage({ params }: PageProps<'/[tenantSl
         </h1>
         <p className="text-base text-muted-foreground">{ctx.tenant.name}</p>
       </header>
+      {view.canManage ? <CardReturnSync tenantSlug={tenantSlug} active={returning} /> : null}
       <SubscriptionPanel tenantSlug={tenantSlug} view={view} />
     </div>
   );

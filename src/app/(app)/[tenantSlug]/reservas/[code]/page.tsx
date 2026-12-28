@@ -4,6 +4,7 @@ import { headers } from 'next/headers';
 import Link from 'next/link';
 import { forbidden, notFound } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { getHotelFloorPlan } from '@/brands/floor-plan-registry';
 import { isLuxuryRoomType } from '@/components/room-3d/room-variant';
 import { Button } from '@/components/ui/button';
@@ -66,6 +67,7 @@ export default async function ReservationFolioPage({
 }: PageProps<'/[tenantSlug]/reservas/[code]'>) {
   const { tenantSlug, code } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'frontdesk.operate')) forbidden();
   const folio = await loadFolio(tenantSlug, code);
   const ficha = await getFicha(await headers(), tenantSlug, code);

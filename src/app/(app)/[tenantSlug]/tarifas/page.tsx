@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { forbidden } from 'next/navigation';
 import { z } from 'zod';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { Button } from '@/components/ui/button';
 import { formatBRL } from '@/lib/money';
 import { cn } from '@/lib/utils';
@@ -72,6 +73,7 @@ export default async function RatesPage({
 }: PageProps<'/[tenantSlug]/tarifas'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'settings.manage')) forbidden();
   const requestHeaders = await headers();
   const search = searchSchema.parse(await searchParams);

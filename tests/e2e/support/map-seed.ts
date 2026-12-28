@@ -87,6 +87,10 @@ export async function resetHotel(db: pg.Client, tenantId: string): Promise<void>
     // Fase 6A: cobranças e assinatura do hotel (a assinatura depois das cobranças).
     'subscription_payment',
     'subscription',
+    // Fase 6B: outbox, aceites e o cartão (depois da assinatura, que aponta para ele).
+    'billing_notification',
+    'terms_acceptance',
+    'card_preapproval',
   ]) {
     await db.query(`delete from ${table} where tenant_id = $1`, [tenantId]);
   }

@@ -172,9 +172,12 @@ describe('audit log append-only', () => {
       (tx) => recordAudit(tx, { actorUserId: null, action: 'probe.kept', entity: 'tenant' }),
       appClient,
     );
-    // Tabelas novas (Fase 6A) saem antes: a recusa tem de vir do audit_log, não delas.
+    // Tabelas novas (Fases 6A e 6B) saem antes: a recusa tem de vir do audit_log, não delas.
+    await owner.query('delete from billing_notification where tenant_id = $1', [t.id]);
+    await owner.query('delete from terms_acceptance where tenant_id = $1', [t.id]);
     await owner.query('delete from subscription_payment where tenant_id = $1', [t.id]);
     await owner.query('delete from subscription where tenant_id = $1', [t.id]);
+    await owner.query('delete from card_preapproval where tenant_id = $1', [t.id]);
     await expect(
       appClient.$executeRaw`delete from organization where id = ${t.id}::uuid`,
     ).rejects.toThrow(/foreign key|violates|restrict/i);

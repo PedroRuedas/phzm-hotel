@@ -69,6 +69,52 @@ export type CreatePixInput = {
   };
 };
 
+/** Assinatura recorrente no cartão (`/preapproval`), sempre na conta MP da plataforma. */
+export type MpPreapprovalStatus = 'pending' | 'authorized' | 'paused' | 'cancelled';
+
+/** Nenhum dado do cartão (número, final, bandeira, validade, token) entra neste tipo. */
+export type Preapproval = {
+  id: string;
+  status: MpPreapprovalStatus;
+  externalReference: string | null;
+  initPoint: string | null;
+  nextPaymentDate: Date | null;
+  amountCents: number;
+  frequency: number;
+  frequencyType: 'months' | 'days';
+};
+
+export type AuthorizedPaymentStatus = 'scheduled' | 'processed' | 'recycling' | 'cancelled';
+
+/** Uma cobrança (fatura) de um preapproval: `/authorized_payments`. */
+export type AuthorizedPayment = {
+  id: string;
+  preapprovalId: string;
+  status: AuthorizedPaymentStatus;
+  /** O `payment` do MP gerado pela cobrança, quando houver. */
+  paymentId: string | null;
+  amountCents: number;
+  debitDate: Date | null;
+};
+
+/** Sempre `frequency_type: 'months'`, `currency_id: 'BRL'` e `status: 'pending'`. */
+export type CreatePreapprovalInput = {
+  reason: string;
+  externalReference: string;
+  /** Vai só ao MP: nunca em banco, log ou auditoria. */
+  payerEmail: string;
+  frequency: 1 | 12;
+  amountCents: number;
+  startDate: Date;
+  backUrl: string;
+  notificationUrl?: string;
+};
+
+export type PreapprovalPatch = {
+  status?: 'cancelled' | 'paused' | 'authorized';
+  amountCents?: number;
+};
+
 export interface MpClient {
   exchangeCode(i: { code: string; codeVerifier: string; redirectUri: string }): Promise<MpTokens>;
   refresh(refreshToken: string): Promise<MpTokens>;
@@ -82,4 +128,12 @@ export interface MpClient {
     i: { idempotencyKey: string; amountCents: number },
   ): Promise<MpRefund>;
   getRefund(accessToken: string, paymentId: string, refundId: string): Promise<MpRefund>;
+  createPreapproval(accessToken: string, i: CreatePreapprovalInput): Promise<Preapproval>;
+  getPreapproval(accessToken: string, id: string): Promise<Preapproval>;
+  updatePreapproval(accessToken: string, id: string, patch: PreapprovalPatch): Promise<Preapproval>;
+  getAuthorizedPayment(accessToken: string, id: string): Promise<AuthorizedPayment>;
+  searchAuthorizedPayments(
+    accessToken: string,
+    preapprovalId: string,
+  ): Promise<AuthorizedPayment[]>;
 }

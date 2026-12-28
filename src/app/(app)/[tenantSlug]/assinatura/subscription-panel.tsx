@@ -4,6 +4,7 @@ import {
   CircleAlert,
   CircleCheck,
   CircleDashed,
+  CreditCard,
   Hourglass,
   Lock,
   TriangleAlert,
@@ -22,6 +23,7 @@ import { Button } from '@/components/ui/button';
 import { formatBRL } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import type { BillingCycle, PlanKey } from '@/modules/billing/plans';
+import { paymentMethodLabel, paymentStatusLabel } from '@/modules/billing/status-text';
 import type {
   ChargeView,
   PixChargeView,
@@ -33,15 +35,9 @@ import {
   getSubscriptionChargeStatusAction,
   saveBillingDocumentAction,
 } from './actions';
+import { CARD_RETRYING_TEXT, cardDate, CardPanel, CardStatusLine } from './card-panel';
 
 const POLL_MS = 5_000;
-
-const STATUS_LABEL: Record<ChargeView['status'], string> = {
-  PENDING: 'Aguardando pagamento',
-  APPROVED: 'Pago',
-  EXPIRED: 'Vencido',
-  CANCELLED: 'Cancelado',
-};
 
 const CYCLE_LABEL: Record<BillingCycle, string> = { MONTHLY: 'Mensal', YEARLY: 'Anual' };
 
@@ -251,7 +247,9 @@ function History({ rows, timezone }: { rows: ChargeView[]; timezone: string }) {
               {row.plan.slice(1).toLowerCase()} · {CYCLE_LABEL[row.billingCycle].toLowerCase()}
             </span>
             <span className="font-medium tabular-nums">{formatBRL(row.amount)}</span>
-            <span className="text-muted-foreground">{STATUS_LABEL[row.status]}</span>
+            <span className="text-muted-foreground">
+              {paymentMethodLabel(row.method)} · {paymentStatusLabel(row)}
+            </span>
           </li>
         ))}
       </ul>
@@ -268,9 +266,13 @@ export function SubscriptionPanel({
 }) {
   const router = useRouter();
   const pendingCharge = view.pending;
-  const [plan, setPlan] = useState<PlanKey>(pendingCharge?.plan ?? view.recommendedPlan);
+  // Com cartão ativo, a escolha começa no plano e no ciclo do cartão (trocar é uma ação à parte).
+  const activeCard = view.card?.status && view.card.status !== 'CANCELLED' ? view.card : null;
+  const [plan, setPlan] = useState<PlanKey>(
+    pendingCharge?.plan ?? activeCard?.plan ?? view.recommendedPlan,
+  );
   const [cycle, setCycle] = useState<BillingCycle>(
-    pendingCharge?.billingCycle ?? view.billingCycle,
+    pendingCharge?.billingCycle ?? activeCard?.cycle ?? view.billingCycle,
   );
   const [charge, setCharge] = useState<PixChargeView | null>(pendingCharge);
   const [error, setError] = useState<string | null>(null);
@@ -327,6 +329,9 @@ export function SubscriptionPanel({
           Situação da assinatura
         </h2>
         <StatusLine view={view} />
+        {!view.canManage && view.card ? (
+          <CardStatusLine card={view.card} timezone={view.timezone} />
+        ) : null}
         {!view.canManage ? (
           <p className="text-sm text-muted-foreground">
             Só o dono do hotel escolhe o plano e paga a assinatura.
@@ -356,10 +361,40 @@ export function SubscriptionPanel({
             </p>
           ) : null}
 
+          {view.mode === 'automatic' && view.card ? (
+            <CardPanel
+              tenantSlug={tenantSlug}
+              view={view}
+              card={view.card}
+              plan={plan}
+              cycle={cycle}
+            />
+          ) : null}
+
           {error ? <FormAlert>{error}</FormAlert> : null}
 
-          {view.mode === 'automatic' ? (
+          {view.mode === 'automatic' && view.pixHidden ? (
+            <p data-testid="pix-hidden" className="flex items-start gap-2 text-sm font-medium">
+              <CreditCard aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+              {view.card?.nextChargeRetrying
+                ? `Cobrança automática no cartão. ${CARD_RETRYING_TEXT}`
+                : `Cobrança automática no cartão. Próxima cobrança em ${cardDate(view.card?.nextChargeAt ?? null, view.timezone)}.`}
+            </p>
+          ) : null}
+
+          {view.mode === 'automatic' && !view.pixHidden ? (
             <div className="flex flex-col gap-4">
+              {view.pixCardWarning ? (
+                <p
+                  role="note"
+                  data-testid="pix-card-warning"
+                  className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning-soft p-4 text-sm font-medium text-warning-foreground dark:text-foreground"
+                >
+                  <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />O cartão
+                  ainda pode ser cobrado pelo Mercado Pago. Se pagar por Pix, cancele a cobrança
+                  automática para não pagar duas vezes.
+                </p>
+              ) : null}
               <Button
                 type="button"
                 size="lg"

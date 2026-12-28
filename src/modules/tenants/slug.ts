@@ -16,6 +16,9 @@ const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'termos',
   // Rotas de topo existentes ou previstas (um hotel com esse slug ficaria inalcançável).
   'convite',
+  // Esqueci minha senha (Fase 6B).
+  'esqueci-senha',
+  'redefinir-senha',
   'conta',
   'ajuda',
   'suporte',

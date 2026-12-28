@@ -32,6 +32,14 @@ export function getPlatformMp(): PlatformMp | null {
   return { client: http.client, accessToken: token };
 }
 
+/**
+ * O bloco "Pagar no cartão" aparece e a ativação nova é aceita (spec 6B §5.1). A flag controla só
+ * a ativação: sync, webhook, varredura, troca de plano e cancelamento dependem só da plataforma.
+ */
+export function cardAvailable(): boolean {
+  return process.env.MP_PLATFORM_CARD_ENABLED === '1' && getPlatformMp() !== null;
+}
+
 export function getPlatformMpClient(): MpClient | null {
   return getPlatformMp()?.client ?? null;
 }

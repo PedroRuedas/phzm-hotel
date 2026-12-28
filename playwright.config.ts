@@ -50,9 +50,18 @@ export default defineConfig({
       MP_CLIENT_SECRET: '',
       MP_WEBHOOK_SECRET: '',
       MP_TEST_ACCESS_TOKEN: '',
+      // Cartão recorrente com o fake do processo (que autoriza o preapproval no primeiro get).
+      MP_PLATFORM_CARD_ENABLED: '1',
       PAYMENTS_ENCRYPTION_KEY: E2E_PAYMENTS_KEY,
       // O ical.spec serve o .ics de um servidor http local (vale porque o APP_URL é local).
       ICAL_ALLOW_INSECURE: '1',
+      // E-mails no console do `next start` (vale porque o APP_URL é local). O Resend tem
+      // precedência: uma chave no `.env` mandaria e-mail de verdade no E2E.
+      EMAIL_CONSOLE: '1',
+      RESEND_API_KEY: '',
+      // Versão `e2e` dos termos, vigente desde ontem (vale porque o APP_URL é local): o reaceite
+      // é testado sem depender da data real.
+      TERMS_E2E_VERSION: '1',
     },
   },
 });

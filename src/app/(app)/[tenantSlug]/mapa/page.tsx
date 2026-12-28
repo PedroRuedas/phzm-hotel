@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { forbidden } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { getHotelFloorPlan } from '@/brands/floor-plan-registry';
 import { getMapView } from '@/modules/reservations/map-view';
 import { can } from '@/server/auth/permissions';
@@ -22,6 +23,7 @@ export async function generateMetadata({
 export default async function MapPage({ params, searchParams }: PageProps<'/[tenantSlug]/mapa'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'frontdesk.operate')) forbidden();
 
   const query = parseMapQuery(await searchParams);

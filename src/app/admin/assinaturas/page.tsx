@@ -4,13 +4,14 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 
-import type { TenantStatus } from '@/generated/prisma/enums';
+import type { CardSubscriptionStatus, TenantStatus } from '@/generated/prisma/enums';
 import { centsToInput, formatBRL } from '@/lib/money';
 import { chargeAmount, PLANS } from '@/modules/billing/plans';
 import { listSubscriptionsOverview } from '@/modules/billing/platform-admin';
+import { subscriptionAlertLabel } from '@/modules/billing/subscription-alerts';
 import { NotFoundError } from '@/server/auth/errors';
 
-import { ExtendTrialForm, FounderForm, ManualPaymentForm } from './admin-forms';
+import { CancelCardForm, ExtendTrialForm, FounderForm, ManualPaymentForm } from './admin-forms';
 
 export const metadata: Metadata = {
   title: 'Assinaturas · Administração',
@@ -25,11 +26,27 @@ const STATUS_LABEL: Record<TenantStatus, string> = {
   SUSPENDED: 'Suspenso',
 };
 
-const ALERT_LABEL: Record<string, string> = {
-  'subscription.late_payment': 'Pix pago após o encerramento',
-  'subscription.amount_mismatch': 'Divergência de valor',
-  'subscription.reference_mismatch': 'Divergência de referência',
+const CARD_LABEL: Record<CardSubscriptionStatus, string> = {
+  PENDING: 'Aguardando o Dono concluir no MP',
+  AUTHORIZED: 'Ativo',
+  PAUSED: 'Pausado no MP',
+  CANCELLED: 'Cancelado',
 };
+
+/** Status do cartão em palavras e o valor; o pendente quando o MP ainda não tem o valor novo. */
+function cardText(row: {
+  cardStatus: CardSubscriptionStatus | null;
+  cardAmount: number | null;
+  cardAmountPending: number | null;
+}): string {
+  if (row.cardStatus === null) return 'Sem cartão';
+  const amount = row.cardAmount === null ? '' : ` · ${formatBRL(row.cardAmount)}`;
+  const pending =
+    row.cardAmountPending === null
+      ? ''
+      : ` · valor pendente no MP: ${formatBRL(row.cardAmountPending)}`;
+  return `${CARD_LABEL[row.cardStatus]}${amount}${pending}`;
+}
 
 function day(date: Date | null, timezone: string): string {
   return date
@@ -43,7 +60,8 @@ function day(date: Date | null, timezone: string): string {
 }
 
 /**
- * Administração da plataforma: hotéis, status, datas e cobrança pendente, com as três ações.
+ * Administração da plataforma: hotéis, status, datas, cobrança pendente e cartão, com as ações
+ * (pagamento manual, extensão do teste, fundador e cancelamento do cartão).
  * Fora de `PLATFORM_ADMIN_USER_IDS` (ou sem sessão) responde 404, igual a uma rota inexistente.
  * Layout próprio, fora do painel do hotel.
  */
@@ -110,13 +128,17 @@ export default async function AdminSubscriptionsPage() {
                     <dt className="text-muted-foreground">Quartos ativos</dt>
                     <dd className="font-medium">{row.activeRooms}</dd>
                   </div>
-                  <div className="sm:col-span-2 lg:col-span-3">
+                  <div>
                     <dt className="text-muted-foreground">Cobrança pendente</dt>
                     <dd className="font-medium">
                       {row.pendingAmount === null
                         ? 'Nenhuma'
                         : `${formatBRL(row.pendingAmount)} desde ${day(row.pendingCreatedAt, row.timezone)}`}
                     </dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">Cartão</dt>
+                    <dd className="font-medium break-words">{cardText(row)}</dd>
                   </div>
                 </dl>
 
@@ -128,13 +150,21 @@ export default async function AdminSubscriptionsPage() {
                       {row.lastAlertAction && (
                         <>
                           {' '}
-                          Último alerta: {ALERT_LABEL[row.lastAlertAction]} em{' '}
+                          Último alerta: {subscriptionAlertLabel(row.lastAlertAction)} em{' '}
                           {day(row.lastAlertAt, row.timezone)}.
                         </>
                       )}
                     </p>
                   </section>
                 )}
+
+                {row.cardStatus !== null ? (
+                  <CancelCardForm
+                    tenantId={row.tenantId}
+                    hotelName={row.name}
+                    active={row.cardStatus !== 'CANCELLED'}
+                  />
+                ) : null}
 
                 <div className="grid gap-6 border-t pt-5 lg:grid-cols-2">
                   <ManualPaymentForm

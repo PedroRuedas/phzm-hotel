@@ -88,6 +88,22 @@ export default async function InvitationPage({ params }: PageProps<'/convite/[id
           </form>
         </div>
       )}
+
+      {/* Só informa: o contrato é com o hotel, aceito pelo Dono (sem caixa, sem gravação). */}
+      <p className="text-sm text-muted-foreground">
+        Ao entrar, você usa o sistema sob os{' '}
+        <Link href="/termos" className="font-medium text-foreground underline underline-offset-4">
+          Termos de uso
+        </Link>{' '}
+        e a{' '}
+        <Link
+          href="/privacidade"
+          className="font-medium text-foreground underline underline-offset-4"
+        >
+          Política de privacidade
+        </Link>{' '}
+        do Phzm Hotel.
+      </p>
     </div>
   );
 }

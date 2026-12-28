@@ -8,7 +8,7 @@ import { can, type Role } from '@/server/auth/permissions';
 /**
  * Faixa de atraso da assinatura, no alto do painel: ícone + texto (nunca só a cor). Só aparece
  * em `PAST_DUE`, `RESTRICTED` e `SUSPENDED`. Todos os papéis leem o aviso; "Pagar agora" é do
- * dono (`billing.manage`).
+ * dono (`billing.manage`). Com cartão autorizado, o texto diz que a cobrança no cartão não passou.
  */
 export function BillingBanner({
   slug,
@@ -17,6 +17,7 @@ export function BillingBanner({
   trialEndsAt,
   currentPeriodEnd,
   timezone,
+  hasCard = false,
 }: {
   slug: string;
   role: Role;
@@ -24,8 +25,11 @@ export function BillingBanner({
   trialEndsAt: Date;
   currentPeriodEnd: Date | null;
   timezone: string;
+  hasCard?: boolean;
 }) {
-  const text = bannerFor(status, paidUntilOf(status, trialEndsAt, currentPeriodEnd), timezone);
+  const text = bannerFor(status, paidUntilOf(status, trialEndsAt, currentPeriodEnd), timezone, {
+    hasCard,
+  });
   if (!text) return null;
   const Icon = status === 'PAST_DUE' ? TriangleAlert : Lock;
   const severe = status !== 'PAST_DUE';

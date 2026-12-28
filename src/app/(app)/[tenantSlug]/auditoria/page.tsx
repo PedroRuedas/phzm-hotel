@@ -3,6 +3,7 @@ import { headers } from 'next/headers';
 import Link from 'next/link';
 import { forbidden } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { TextField } from '@/components/form/text-field';
 import { Button } from '@/components/ui/button';
 import { auditFiltersSchema, listAuditLogs } from '@/modules/audit/list';
@@ -44,6 +45,7 @@ export default async function AuditoriaPage({
 }: PageProps<'/[tenantSlug]/auditoria'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'settings.manage')) forbidden();
 
   const parsed = auditFiltersSchema.safeParse(await searchParams);

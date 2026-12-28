@@ -1,8 +1,8 @@
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 
-import { TERMS_VERSION } from '@/modules/billing/terms';
+import { REAL_TERMS_VERSIONS } from '@/modules/billing/terms';
 import { EmailTakenError, SlugTakenError, registerHotel } from '@/modules/tenants/register-hotel';
 import { db } from '@/server/db/client';
 import { withTenant } from '@/server/db/tenant';
@@ -96,19 +96,65 @@ describe('registerHotel', () => {
     expect(await db.user.count({ where: { email: data.email } })).toBe(0);
   });
 
-  it('com aceite cria a assinatura POUSADA mensal com a versão dos termos e audita', async () => {
-    const result = await registerHotel(input('termos', { slug: 'pousada-termos' }), deps);
-    const { sub, audit } = await withTenant(result.tenantId, async (tx) => ({
-      sub: await tx.subscription.findUniqueOrThrow({ where: { tenantId: result.tenantId } }),
-      audit: await tx.auditLog.findFirstOrThrow({
-        where: { tenantId: result.tenantId, action: 'tenant.terms_accepted' },
-      }),
-    }));
+  it('no aviso da 2026-12-22, com a próxima mostrada no formulário: grava as duas versões e a assinatura fica com a próxima', async () => {
+    const now = new Date('2026-12-28T12:00:00Z');
+    const result = await registerHotel(
+      input('termos', { slug: 'pousada-termos', acceptedUpcomingTermsVersion: '2026-12-22' }),
+      { now: () => now },
+    );
+    const { sub, audit, acceptances } = await readTerms(result.tenantId);
     expect(sub.plan).toBe('POUSADA');
     expect(sub.billingCycle).toBe('MONTHLY');
-    expect(sub.termsVersion).toBe(TERMS_VERSION);
-    expect(sub.termsAcceptedAt?.toISOString()).toBe(NOW.toISOString());
-    expect(audit.metadata).toEqual({ termsVersion: TERMS_VERSION });
+    expect(sub.termsVersion).toBe('2026-12-22');
+    expect(sub.termsAcceptedAt?.toISOString()).toBe(now.toISOString());
+    expect(acceptances).toEqual([
+      { version: '2026-12-18', source: 'SIGNUP', userId: result.userId, acceptedAt: now },
+      { version: '2026-12-22', source: 'SIGNUP', userId: result.userId, acceptedAt: now },
+    ]);
+    expect(audit.metadata).toEqual({ termsVersion: '2026-12-22', source: 'SIGNUP' });
+  });
+
+  it('no aviso, sem a próxima no formulário: grava só a vigente (o reaceite cuida da próxima)', async () => {
+    const now = new Date('2026-12-28T12:00:00Z');
+    const result = await registerHotel(input('termos-sem', { slug: 'pousada-termos-sem' }), {
+      now: () => now,
+    });
+    const { sub, audit, acceptances } = await readTerms(result.tenantId);
+    expect(sub.termsVersion).toBe('2026-12-18');
+    expect(acceptances).toEqual([
+      { version: '2026-12-18', source: 'SIGNUP', userId: result.userId, acceptedAt: now },
+    ]);
+    expect(audit.metadata).toEqual({ termsVersion: '2026-12-18', source: 'SIGNUP' });
+  });
+
+  it('no aviso, com uma versão mostrada que não é a anunciada agora: grava só a vigente', async () => {
+    const now = new Date('2026-12-28T12:00:00Z');
+    for (const [i, shown] of ['2026-12-18', 'e2e', '2027-01-01'].entries()) {
+      const result = await registerHotel(
+        input(`termos-outra-${i}`, {
+          slug: `pousada-termos-outra-${i}`,
+          acceptedUpcomingTermsVersion: shown,
+        }),
+        { now: () => now },
+      );
+      const { sub, acceptances } = await readTerms(result.tenantId);
+      expect(sub.termsVersion, shown).toBe('2026-12-18');
+      expect(acceptances.map((a) => a.version)).toEqual(['2026-12-18']);
+    }
+  });
+
+  it('depois da vigência da 2026-12-22: uma linha só, da vigente', async () => {
+    const effectiveAt = REAL_TERMS_VERSIONS.find((v) => v.version === '2026-12-22')!.effectiveAt;
+    const now = new Date(effectiveAt.getTime() + 60_000);
+    const result = await registerHotel(input('termos-depois', { slug: 'pousada-termos-depois' }), {
+      now: () => now,
+    });
+    const { sub, audit, acceptances } = await readTerms(result.tenantId);
+    expect(sub.termsVersion).toBe('2026-12-22');
+    expect(acceptances).toEqual([
+      { version: '2026-12-22', source: 'SIGNUP', userId: result.userId, acceptedAt: now },
+    ]);
+    expect(audit.metadata).toEqual({ termsVersion: '2026-12-22', source: 'SIGNUP' });
   });
 
   it('invalid input → ZodError', async () => {
@@ -163,6 +209,47 @@ describe('registerHotel', () => {
   it('accepts a 48-character slug and normalizes case', async () => {
     const result = await registerHotel(input('limite', { slug: 'B'.repeat(48) }), deps);
     expect(result.slug).toBe('b'.repeat(48));
+  });
+});
+
+async function readTerms(tenantId: string) {
+  return withTenant(tenantId, async (tx) => ({
+    sub: await tx.subscription.findUniqueOrThrow({ where: { tenantId } }),
+    audit: await tx.auditLog.findFirstOrThrow({
+      where: { tenantId, action: 'tenant.terms_accepted' },
+    }),
+    acceptances: await tx.termsAcceptance.findMany({
+      where: { tenantId },
+      orderBy: { version: 'asc' },
+      select: { version: true, source: true, userId: true, acceptedAt: true },
+    }),
+  }));
+}
+
+describe('registerHotel com a versão e2e dos termos (TERMS_E2E_VERSION=1)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('grava a versão e2e e o hotel não fica pendente', async () => {
+    vi.stubEnv('TERMS_E2E_VERSION', '1');
+    vi.stubEnv('APP_URL', 'http://localhost:3000');
+    vi.resetModules();
+    const terms = await import('@/modules/billing/terms');
+    const { registerHotel: register } = await import('@/modules/tenants/register-hotel');
+    const now = new Date();
+    const result = await register(input('termos-e2e', { slug: 'pousada-termos-e2e' }), {
+      now: () => now,
+    });
+    const { sub, acceptances } = await readTerms(result.tenantId);
+    expect(sub.termsVersion).toBe('e2e');
+    expect(acceptances.map((a) => a.version)).toEqual(['e2e']);
+    // pending (Tarefa 11) = índice do aceite menor que o da vigente.
+    const pending =
+      terms.termsVersionIndex(sub.termsVersion) <
+      terms.termsVersionIndex(terms.currentTermsVersion(now).version);
+    expect(pending).toBe(false);
   });
 });
 

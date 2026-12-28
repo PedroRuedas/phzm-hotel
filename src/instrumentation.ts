@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/nextjs';
 
 import { SENTRY_DATA_COLLECTION, scrubEvent } from '@/server/observability/scrub';
+import { sentryRuntimeOptions } from '@/server/observability/sentry-env';
 
 /**
  * Sentry só no servidor Node do Next (o navegador não carrega o SDK). Sem `SENTRY_DSN`, nada é
@@ -14,8 +15,7 @@ export async function register(): Promise<void> {
 
   Sentry.init({
     dsn,
-    environment: process.env.RAILWAY_ENVIRONMENT_NAME ?? process.env.NODE_ENV,
-    release: process.env.RAILWAY_GIT_COMMIT_SHA,
+    ...sentryRuntimeOptions(process.env),
     dataCollection: SENTRY_DATA_COLLECTION,
     tracesSampleRate: 0,
     beforeSend: (event) => scrubEvent(event),

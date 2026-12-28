@@ -110,6 +110,22 @@ describe('worker (pg-boss)', () => {
     expect(schedules.map((s) => s.cron)).toEqual(['15 * * * *']);
   });
 
+  it('registerJobs schedules billing.notify every minute', async () => {
+    await registerJobs(boss, { now: () => BEAT });
+
+    const schedules = await boss.getSchedules(QUEUES.billingNotify);
+    expect(QUEUES.billingNotify).toBe('billing.notify');
+    expect(schedules.map((s) => s.cron)).toEqual(['* * * * *']);
+  });
+
+  it('registerJobs schedules billing.card-sweep every 30 minutes', async () => {
+    await registerJobs(boss, { now: () => BEAT });
+
+    const schedules = await boss.getSchedules(QUEUES.billingCardSweep);
+    expect(QUEUES.billingCardSweep).toBe('billing.card-sweep');
+    expect(schedules.map((s) => s.cron)).toEqual(['*/30 * * * *']);
+  });
+
   it('stop() resolves cleanly', async () => {
     await registerJobs(boss, { now: () => BEAT }, FAST);
     stopped = true;

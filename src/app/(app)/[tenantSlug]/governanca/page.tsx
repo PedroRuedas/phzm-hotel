@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { forbidden } from 'next/navigation';
 
+import { redirectIfTermsPending } from '@/app/(app)/[tenantSlug]/_lib/terms-gate';
 import { housekeepingBoard } from '@/modules/housekeeping/status';
 import { can } from '@/server/auth/permissions';
 import { getTenantContext, hotelDisplayName } from '@/server/tenant-context';
@@ -19,6 +20,7 @@ export async function generateMetadata({
 export default async function GovernancaPage({ params }: PageProps<'/[tenantSlug]/governanca'>) {
   const { tenantSlug } = await params;
   const ctx = await getTenantContext(tenantSlug);
+  await redirectIfTermsPending(ctx);
   if (!can(ctx.role, 'housekeeping.update')) forbidden();
 
   const board = await housekeepingBoard(await headers(), tenantSlug, new Date());

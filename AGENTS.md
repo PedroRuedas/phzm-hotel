@@ -43,13 +43,20 @@ todo trabalho novo parte dela.
   **Fase 6A (assinatura e onboarding)**: planos, assinatura por Pix da conta Mercado Pago da
   plataforma, estados de atraso, administração em `/admin`, "Primeiros passos", landing com
   preços e preparo do deploy no Railway. Spec e plano em `docs/superpowers/` (2026-12-18).
-- **Próximas: Fase 5B e Fase 6B**, ambas dependem de contas externas. A 5B (WhatsApp, FNRH e
-  documentos) precisa da WhatsApp Cloud API (Meta), da API da FNRH (gov.br com Cadastur) e de um
-  bucket R2: templates e lembretes pelo WhatsApp, envio da ficha à FNRH por fila com os domínios da
-  API, upload de documentos e os dados sensíveis (spec da 5A, §1). A 6B (ir ao ar, cobrança
-  recorrente no cartão e revisão jurídica) precisa do domínio, da conta de produção do Mercado
-  Pago e de um advogado. Cada uma começa pela spec e pelo plano em `docs/superpowers/`, numa
-  branch nova a partir da `main`.
+  **Fase 6B (cobrança no cartão, e-mails, operação e jurídico)**: backup cifrado no R2,
+  heartbeats, Sentry com commit e runbook do piloto (`docs/operacao/runbook.md`); e-mails de
+  cobrança pela outbox e fila `billing.notify`; esqueci minha senha; termos versionados com
+  reaceite e pacote para o advogado (`docs/legal/`); cartão recorrente pelo `/preapproval` do MP da
+  plataforma, com webhook, varredura `billing.card-sweep`, troca de plano e cancelamento. O cartão
+  fica **desligado** (`MP_PLATFORM_CARD_ENABLED`) até a aplicação de produção do Mercado Pago e o
+  roteiro do sandbox (runbook, "Ligar o cartão em produção"). Spec e plano em
+  `docs/superpowers/` (2026-12-22).
+- **Próxima: Fase 5B**, se ainda não entrou. Depende de contas externas: WhatsApp Cloud API
+  (Meta), API da FNRH (gov.br com Cadastur) e um bucket R2 para templates e lembretes pelo
+  WhatsApp, envio da ficha à FNRH por fila com os domínios da API, upload de documentos e os dados
+  sensíveis (spec da 5A, §1). Pendências manuais da 6B, fora do código: a revisão do advogado, a
+  aplicação de produção do MP com o roteiro do sandbox e as verificações de produção do runbook
+  (§15).
 - Depois: o que restar do roadmap (ver "Fases do roadmap" no `README.md` e a spec geral
   `docs/superpowers/specs/2026-12-01-phzm-hotel-design.md`). Cada fase nova ganha spec e plano em
   `docs/superpowers/` antes do código.

@@ -14,20 +14,24 @@
 import { z } from 'zod';
 
 import { getEnv } from '@/env';
+import type { TenantStatus } from '@/generated/prisma/enums';
 import { recordAudit } from '@/modules/audit/audit';
 import { MpError } from '@/modules/payments/mp/client';
 import { parseTaxDocument } from '@/modules/payments/cpf';
 import { requireMembership } from '@/server/auth/session';
 import { db } from '@/server/db/client';
-import { withTenant, type TenantTx } from '@/server/db/tenant';
+import { withTenant } from '@/server/db/tenant';
 import { openSecret, sealSecret } from '@/server/security/secrets';
 
+import { pixBlockedByCard } from './card-rules';
 import { RoomLimitError } from './gates';
 import { chargeAmount, PLANS, ROOM_TOLERANCE, type BillingCycle, type PlanKey } from './plans';
 import { getPlatformMp, type PlatformMp } from './platform-mp';
+import { cancelPending } from './subscription-sync';
 
 export {
   approveSubscriptionPayment,
+  cancelPending,
   syncSubscriptionPayment,
   sweepSubscriptionPayments,
 } from './subscription-sync';
@@ -60,6 +64,15 @@ export class PlatformPaymentsUnavailableError extends Error {
   constructor() {
     super('O Pix automático da assinatura não está disponível agora. Use o pagamento manual.');
     this.name = 'PlatformPaymentsUnavailableError';
+  }
+}
+
+export class PixBlockedByCardError extends Error {
+  constructor() {
+    super(
+      'A cobrança automática no cartão já está ativa: não é preciso gerar Pix. Para pagar por Pix, cancele antes a cobrança no cartão.',
+    );
+    this.name = 'PixBlockedByCardError';
   }
 }
 
@@ -171,33 +184,11 @@ const CHARGE_SELECT = {
   providerPaymentId: true,
 } as const;
 
-/** Encerra um `PENDING` local (o Pix no MP é cancelado fora da transação, por quem chama). */
-async function cancelPending(
-  tx: TenantTx,
-  tenantId: string,
-  paymentId: string,
-  reason: string,
-): Promise<boolean> {
-  const { count } = await tx.subscriptionPayment.updateMany({
-    where: { id: paymentId, tenantId, status: 'PENDING' },
-    data: { status: 'CANCELLED' },
-  });
-  if (count > 0) {
-    await recordAudit(tx, {
-      actorUserId: null,
-      action: 'subscription.pix_cancelled',
-      entity: 'subscription_payment',
-      entityId: paymentId,
-      metadata: { reason },
-    });
-  }
-  return count > 0;
-}
-
 /**
  * Gera (ou devolve) o Pix da assinatura no plano e ciclo escolhidos. Valem quando o pagamento
- * for aprovado. Recusas: sem plataforma, sem documento, ou quartos ativos acima do plano com a
- * tolerância (em todo status, teste incluído).
+ * for aprovado. Recusas: sem plataforma, cartão `AUTHORIZED` com o hotel em dia
+ * (`pixBlockedByCard`), sem documento, ou quartos ativos acima do plano com a tolerância (em todo
+ * status, teste incluído).
  */
 export async function createSubscriptionCharge(
   headers: Headers,
@@ -222,11 +213,21 @@ export async function createSubscriptionCharge(
 
   // 1. Intenção, numa transação curta com o hotel travado (cobranças simultâneas se enfileiram).
   const intent = await withTenant(tenantId, async (tx) => {
-    await tx.$queryRaw`select id from tenant where id = ${tenantId}::uuid for update`;
+    const locked = await tx.$queryRaw<{ status: TenantStatus }[]>`
+      select status::text as status from tenant where id = ${tenantId}::uuid for update`;
     const subscription = await tx.subscription.findUnique({
       where: { tenantId },
-      select: { founderDiscount: true, billingDocumentEnc: true, billingDocumentType: true },
+      select: {
+        founderDiscount: true,
+        billingDocumentEnc: true,
+        billingDocumentType: true,
+        cardPreapproval: { select: { status: true } },
+      },
     });
+    // Mesma regra da página: com o cartão autorizado e o hotel em dia, o MP cobra sozinho.
+    if (pixBlockedByCard(subscription?.cardPreapproval?.status, locked[0]!.status)) {
+      throw new PixBlockedByCardError();
+    }
     if (!subscription?.billingDocumentEnc || !subscription.billingDocumentType) {
       throw new BillingDocumentMissingError();
     }

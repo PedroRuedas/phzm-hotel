@@ -183,6 +183,26 @@ describe('auth HTTP surface', () => {
     expect(await db.organization.count()).toBe(orgsBefore);
   });
 
+  it('password reset stays off HTTP: only the Server Actions call it (spec 6B §5.6)', async () => {
+    const { GET, POST } = await import('@/app/api/auth/[...all]/route');
+    const verificationsBefore = await db.verification.count();
+    const request = await POST(
+      post('/request-password-reset', { email: 'duda@example.com', redirectTo: '/' }),
+    );
+    expect(request.status).toBe(404);
+    const reset = await POST(
+      post('/reset-password', { token: 'abc', newPassword: 'x'.repeat(12) }),
+    );
+    expect(reset.status).toBe(404);
+    const callback = await GET(
+      new Request('http://localhost:3000/api/auth/reset-password/abc?callbackURL=/', {
+        headers: { origin: 'http://localhost:3000' },
+      }),
+    );
+    expect(callback.status).toBe(404);
+    expect(await db.verification.count()).toBe(verificationsBefore);
+  });
+
   it('allowlisted paths still reach Better Auth', async () => {
     const { GET } = await import('@/app/api/auth/[...all]/route');
     const res = await GET(new Request('http://localhost:3000/api/auth/ok'));

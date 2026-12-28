@@ -225,6 +225,10 @@ describe('Fase 6A: assinatura, cobranças, RLS e funções da plataforma', () =>
     });
     expect(Object.keys(rows[0]).sort()).toEqual([
       'active_rooms',
+      // Fase 6B: o cartão vigente.
+      'card_amount',
+      'card_amount_pending',
+      'card_status',
       'current_period_end',
       'founder_discount',
       'name',

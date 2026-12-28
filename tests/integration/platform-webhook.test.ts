@@ -1,12 +1,15 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
 import pg from 'pg';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 process.env.PAYMENTS_ENCRYPTION_KEY = randomBytes(32).toString('base64');
 process.env.MP_PLATFORM_WEBHOOK_SECRET = 'segredo-da-plataforma';
 
 import { POST as webhookRoute } from '@/app/api/webhooks/mercadopago/plataforma/route';
+import type { PrismaClient } from '@/generated/prisma/client';
+import { startCardSubscription } from '@/modules/billing/card-subscription';
+import { syncAuthorizedPayment, syncCardSubscription } from '@/modules/billing/card-sync';
 import { setPlatformMpForTests } from '@/modules/billing/platform-mp';
 import { createSubscriptionCharge, saveBillingDocument } from '@/modules/billing/subscription';
 import { addCalendarMonths } from '@/modules/billing/subscription-sync';
@@ -66,7 +69,7 @@ function signed(
 }
 
 function notify(dataId: string, headers: Record<string, string>, type = 'payment') {
-  const url = `http://localhost/api/webhooks/mercadopago/plataforma?data.id=${dataId}&type=${type}`;
+  const url = `http://localhost/api/webhooks/mercadopago/plataforma?data.id=${encodeURIComponent(dataId)}&type=${type}`;
   return webhookRoute(
     new Request(url, {
       method: 'POST',
@@ -99,12 +102,15 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  process.env.MP_PLATFORM_CARD_ENABLED = '1';
   mp = new FakeMp({ idBase: 3_000_000_000 + Math.floor(Math.random() * 1_000_000_000) });
   setPlatformMpForTests({ client: mp, accessToken: 'AT-PLATAFORMA' });
 });
 
 afterEach(() => {
   setPlatformMpForTests(undefined);
+  delete process.env.MP_PLATFORM_CARD_ENABLED;
+  vi.restoreAllMocks();
 });
 
 afterAll(async () => {
@@ -188,5 +194,148 @@ describe('POST /api/webhooks/mercadopago/plataforma', () => {
       }),
     );
     expect(res.status).toBe(413);
+  });
+});
+
+/** Hotel em teste com CPF e o cartão ativado (PENDING no MP). */
+async function carded(tag: string) {
+  const suffix = `pwc-${tag}-${randomUUID().slice(0, 6)}`;
+  const email = `${suffix}@example.com`;
+  const slug = `hotel-${suffix}`;
+  const reg = await registerHotel({
+    acceptTerms: true,
+    ownerName: 'Maria Souza',
+    email,
+    password: PASSWORD,
+    hotelName: `Hotel ${suffix}`,
+    slug,
+  });
+  const headers = await signInHeaders(email, PASSWORD);
+  await saveBillingDocument(headers, slug, { document: '529.982.247-25' });
+  await startCardSubscription(headers, slug, {
+    plan: 'POUSADA',
+    cycle: 'MONTHLY',
+    payerEmail: 'dono@mp.com',
+  });
+  const { rows } = await owner.query<{ id: string; preapproval_id: string }>(
+    `select id::text as id, preapproval_id from card_preapproval where tenant_id = $1`,
+    [reg.tenantId],
+  );
+  return { tenantId: reg.tenantId, cardId: rows[0]!.id, preapprovalId: rows[0]!.preapproval_id };
+}
+
+async function cardStatus(cardId: string): Promise<string> {
+  const { rows } = await owner.query<{ status: string }>(
+    `select status::text from card_preapproval where id = $1`,
+    [cardId],
+  );
+  return rows[0]!.status;
+}
+
+async function cardPayment(tenantId: string) {
+  const { rows } = await owner.query<{
+    id: string;
+    reversed_at: Date | null;
+    reversal_status: string | null;
+  }>(
+    `select id::text as id, reversed_at, reversal_status from subscription_payment
+      where tenant_id = $1 and method = 'CARD_MP'`,
+    [tenantId],
+  );
+  return rows;
+}
+
+async function periodEndOf(tenantId: string): Promise<Date | null> {
+  const { rows } = await owner.query<{ current_period_end: Date | null }>(
+    `select current_period_end from subscription where tenant_id = $1`,
+    [tenantId],
+  );
+  return rows[0]?.current_period_end ?? null;
+}
+
+describe('webhook da plataforma: tópicos do cartão', () => {
+  it('assinatura inválida → 401 sem nenhuma consulta ao banco', async () => {
+    const c = await carded('nodb');
+    mp.fakeAuthorizePreapproval(c.preapprovalId);
+    // O `db` é um Proxy: espia o cliente de verdade (criado no primeiro uso, acima).
+    const client = (globalThis as { __phzmDb?: PrismaClient }).__phzmDb!;
+    const queryRaw = vi.spyOn(client, '$queryRaw');
+    const transaction = vi.spyOn(client, '$transaction');
+    const res = await notify(
+      c.preapprovalId,
+      signed(c.preapprovalId, { secret: 'outro' }),
+      'subscription_preapproval',
+    );
+    expect(res.status).toBe(401);
+    expect(queryRaw).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(mp.callsTo('getPreapproval')).toHaveLength(0);
+  });
+
+  it('subscription_preapproval assinado → AUTHORIZED', async () => {
+    const c = await carded('auth');
+    mp.fakeAuthorizePreapproval(c.preapprovalId);
+    const res = await notify(c.preapprovalId, signed(c.preapprovalId), 'subscription_preapproval');
+    expect(res.status).toBe(200);
+    expect(await cardStatus(c.cardId)).toBe('AUTHORIZED');
+  });
+
+  it('subscription_authorized_payment aprovado → período estendido', async () => {
+    const c = await carded('charge');
+    mp.fakeAuthorizePreapproval(c.preapprovalId);
+    await syncCardSubscription(c.tenantId, c.preapprovalId);
+    const ap = mp.fakeChargePreapproval(c.preapprovalId, { outcome: 'approved' });
+    const res = await notify(ap.id, signed(ap.id), 'subscription_authorized_payment');
+    expect(res.status).toBe(200);
+    expect(await cardPayment(c.tenantId)).toHaveLength(1);
+    expect(await periodEndOf(c.tenantId)).not.toBeNull();
+    expect(mp.callsTo('getAuthorizedPayment').every((x) => x.accessToken === 'AT-PLATAFORMA')).toBe(
+      true,
+    );
+  });
+
+  it('id alfanumérico em maiúsculas na query, assinado em minúsculas → aceito', async () => {
+    const c = await carded('upper');
+    const id = `PA-${randomUUID().slice(0, 8).toUpperCase()}`;
+    const remote = mp.preapprovals.get(c.preapprovalId)!;
+    mp.preapprovals.set(id, { ...remote, id, status: 'authorized' });
+    await owner.query(`update card_preapproval set preapproval_id = $2 where id = $1`, [
+      c.cardId,
+      id,
+    ]);
+    const res = await notify(id, signed(id.toLowerCase()), 'subscription_preapproval');
+    expect(res.status).toBe(200);
+    expect(await cardStatus(c.cardId)).toBe('AUTHORIZED');
+  });
+
+  it('id malformado nos tópicos novos, ou outro tópico → 200 sem ação', async () => {
+    const c = await carded('bad');
+    mp.fakeAuthorizePreapproval(c.preapprovalId);
+    for (const type of ['subscription_preapproval', 'subscription_authorized_payment']) {
+      expect((await notify('a b', signed('a b'), type)).status).toBe(200);
+    }
+    expect((await notify(c.preapprovalId, signed(c.preapprovalId), 'merchant_order')).status).toBe(
+      200,
+    );
+    expect(mp.callsTo('getPreapproval')).toHaveLength(0);
+    expect(mp.callsTo('getAuthorizedPayment')).toHaveLength(0);
+    expect(await cardStatus(c.cardId)).toBe('PENDING');
+  });
+
+  it('payment de uma linha CARD_MP estornada → reversed_at gravado', async () => {
+    const c = await carded('refund');
+    mp.fakeAuthorizePreapproval(c.preapprovalId);
+    await syncCardSubscription(c.tenantId, c.preapprovalId);
+    const ap = mp.fakeChargePreapproval(c.preapprovalId, { outcome: 'approved' });
+    await syncAuthorizedPayment(c.tenantId, ap.id);
+    const end = await periodEndOf(c.tenantId);
+    mp.fakeRefundCardPayment(ap.paymentId!, 'refunded');
+
+    const res = await notify(ap.paymentId!, signed(ap.paymentId!));
+    expect(res.status).toBe(200);
+    const [row] = await cardPayment(c.tenantId);
+    expect(row!.reversal_status).toBe('refunded');
+    expect(row!.reversed_at).not.toBeNull();
+    expect(await periodEndOf(c.tenantId)).toEqual(end);
   });
 });

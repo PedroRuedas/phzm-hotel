@@ -14,8 +14,13 @@ export interface SubscriptionDates {
   currentPeriodEnd: Date | null;
 }
 
+/** O vencimento que o status usa: o fim do período pago ou, sem ele, o fim do teste. */
+export function paidUntilFrom(dates: SubscriptionDates): Date {
+  return dates.currentPeriodEnd ?? dates.trialEndsAt;
+}
+
 export function subscriptionState(now: Date, dates: SubscriptionDates, tz: string): TenantStatus {
-  const paidUntil = dates.currentPeriodEnd ?? dates.trialEndsAt;
+  const paidUntil = paidUntilFrom(dates);
   if (now.getTime() < paidUntil.getTime()) {
     return dates.currentPeriodEnd ? 'ACTIVE' : 'TRIAL';
   }
