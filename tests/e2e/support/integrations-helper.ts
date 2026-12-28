@@ -38,6 +38,8 @@ async function main(): Promise<unknown> {
     }
     const secret = process.env.E2E_WA_SECRET;
     if (!secret) throw new Error('E2E_WA_SECRET ausente');
+    // Só monta o corpo do webhook (não gera `wamid`). Os envios do `run-messages-send` usam o
+    // fake do processo (`getProcessFakeWhatsApp`), com ids numa faixa própria por processo.
     const fake = new FakeWhatsApp();
     const body = JSON.stringify(
       status === 'delivered' ? fake.deliver(messageId) : fake.read(messageId),

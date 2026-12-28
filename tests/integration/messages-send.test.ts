@@ -3,13 +3,16 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { anonymizeGuestsCore } from '@/modules/guests/lgpd';
 import { createRoomType } from '@/modules/inventory/inventory';
 import { createDeskReservation } from '@/modules/reservations/desk';
 import { registerHotel } from '@/modules/tenants/register-hotel';
+import type { SendTemplateInput, WhatsAppClient } from '@/modules/whatsapp/api/client';
 import { FakeWhatsApp } from '@/modules/whatsapp/api/fake-client';
 import { setWhatsAppClientForTests } from '@/modules/whatsapp/api/get-client';
 import { db } from '@/server/db/client';
 import type { OwnerQuery } from '@/server/db/owner';
+import { withTenant } from '@/server/db/tenant';
 import { sentEmails, type EmailMessage, type EmailSender } from '@/server/email/email';
 import { lookupHash } from '@/server/security/secrets';
 import { runMessagesSend } from '@/worker/jobs/messages-send';
@@ -293,6 +296,44 @@ describe('messages.send: envio', () => {
     expect([mail?.status, mail?.last_error]).toEqual(['CANCELLED', 'ANONYMIZED']);
     expect(fake.sent).toEqual([]);
     expect(emails).toEqual([]);
+  });
+
+  it('anonimizado durante a chamada à Meta: SENT sem regravar to_lookup e to_last4 (§5.6)', async () => {
+    setup();
+    const { tenantId, reservationId, guestId } = await confirmedReservation();
+    // A linha já está SENDING e a Meta está sendo chamada (fora de transação) quando o hotel
+    // anonimiza o hóspede; a anonimização termina antes de o envio voltar.
+    const racing: WhatsAppClient = {
+      async sendTemplate(input: SendTemplateInput) {
+        const during = await owner.query<{ status: string }>(
+          `select status::text from message_log where reservation_id = $1 and channel = 'WHATSAPP'`,
+          [reservationId],
+        );
+        expect(during.rows[0]?.status).toBe('SENDING');
+        await withTenant(tenantId, (tx) =>
+          anonymizeGuestsCore(tx, tenantId, [guestId], {
+            actorUserId: null,
+            reason: 'MANUAL',
+            now: NOW,
+          }),
+        );
+        return fake.sendTemplate(input);
+      },
+      sendText: (input) => fake.sendText(input),
+    };
+
+    await runMessagesSend({ ...deps(), whatsapp: racing }, only(tenantId));
+
+    const { WHATSAPP } = await rowsOf(reservationId);
+    expect(WHATSAPP.status).toBe('SENT');
+    expect(WHATSAPP.provider_message_id).toBe('wamid.FAKE-1');
+    expect(WHATSAPP.to_lookup).toBeNull();
+    expect(WHATSAPP.to_last4).toBeNull();
+    const guest = await owner.query<{ anonymized_at: Date | null }>(
+      'select anonymized_at from guest where id = $1',
+      [guestId],
+    );
+    expect(guest.rows[0]?.anonymized_at).not.toBeNull();
   });
 
   it('stale_at no passado: CANCELLED STALE sem enviar', async () => {

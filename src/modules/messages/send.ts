@@ -34,7 +34,7 @@ import { isPanelLocked } from '@/modules/billing/gates';
 import { phoneLookupOf, whatsappOptInState } from '@/modules/messages/consent';
 import { WaError, type WhatsAppClient } from '@/modules/whatsapp/api/client';
 import { normalizeWaId } from '@/modules/whatsapp/phone';
-import { withTenant } from '@/server/db/tenant';
+import { withTenant, type TenantTx } from '@/server/db/tenant';
 import type { EmailSender } from '@/server/email/email';
 import { openBound, SecretError } from '@/server/security/secrets';
 
@@ -346,6 +346,23 @@ async function deliver(
 
 type Final = 'sent' | 'failed' | 'cancelled' | 'retried' | 'released' | 'skipped';
 
+/**
+ * O hóspede da linha ainda pode ter o rastro do número (`to_lookup`, `to_last4`)? Não, se foi
+ * anonimizado durante a chamada à Meta (§5.6): a anonimização limpa a linha `SENDING`, e o
+ * `finish` não pode regravar o hash. `FOR SHARE` no hóspede espera a anonimização em curso
+ * terminar (ela atualiza o hóspede antes do `message_log`, na mesma transação) e lê o valor já
+ * gravado; se o `finish` trava primeiro, a anonimização espera e limpa a linha depois.
+ */
+async function guestKeepsTrace(tx: TenantTx, tenantId: string, rowId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ anonymized: boolean }[]>`
+    select g.anonymized_at is not null as anonymized
+      from message_log m
+      join guest g on g.tenant_id = m.tenant_id and g.id = m.guest_id
+     where m.tenant_id = ${tenantId}::uuid and m.id = ${rowId}::uuid
+       for share of g`;
+  return rows.length === 1 && !rows[0]!.anonymized;
+}
+
 /** Grava o resultado numa transação nova; só mexe na linha que ainda está `SENDING`. */
 async function finish(
   tenantId: string,
@@ -359,6 +376,10 @@ async function finish(
       o.metaCode === undefined || o.metaCode === null ? null : String(o.metaCode);
 
     if (outcome.kind === 'sent') {
+      const trace =
+        outcome.toLookup && (await guestKeepsTrace(tx, tenantId, row.id))
+          ? { toLookup: outcome.toLookup, toLast4: outcome.toLast4 }
+          : {};
       const { count } = await tx.messageLog.updateMany({
         where,
         data: {
@@ -366,7 +387,7 @@ async function finish(
           providerMessageId: outcome.providerMessageId,
           sentAt: now,
           lastError: null,
-          ...(outcome.toLookup ? { toLookup: outcome.toLookup, toLast4: outcome.toLast4 } : {}),
+          ...trace,
         },
       });
       return count === 1 ? 'sent' : 'skipped';
